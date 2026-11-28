@@ -11,7 +11,7 @@ from typing import Any
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
-from fastapi import FastAPI, Form, Request
+from fastapi import FastAPI, Form, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -178,7 +178,7 @@ templates = Jinja2Templates(directory="templates")
 def _compute_asset_version() -> str:
     """Hash local static assets to produce a short cache-busting token."""
     h = hashlib.md5()
-    for name in sorted(["style.css", "alerts.js"]):
+    for name in sorted(["style.css", "alerts.js", "freshness.js"]):
         p = Path("static") / name
         if p.exists():
             h.update(p.read_bytes())
@@ -395,6 +395,10 @@ async def get_next_sailings_html(request: Request):
                     "routes": processed_routes,
                     "last_updated": current_time().strftime("%I:%M:%S %p").lstrip("0"),
                 },
+                headers={
+                    "X-Snapshot-Time": current_time().isoformat(),
+                    "X-Poll-Seconds": "30",
+                },
             )
         except Exception as e:
             return templates.TemplateResponse(
@@ -409,6 +413,10 @@ async def get_next_sailings_html(request: Request):
             "routes": _sailings_cache["routes"],
             "last_updated": _sailings_cache["last_updated"],
         },
+        headers={
+            "X-Snapshot-Time": _sailings_cache["cached_at"].isoformat(),
+            "X-Poll-Seconds": "30",
+        },
     )
 
 
@@ -419,10 +427,13 @@ async def get_map_tab(request: Request):
 
 
 @app.get("/ferry-data")
-async def get_ferry_positions():
+async def get_ferry_positions(response: Response):
     """Return enriched ferry position data as JSON for the map"""
     try:
-        return build_ferry_data(get_vessels_with_delays())
+        data = build_ferry_data(get_vessels_with_delays())
+        response.headers["X-Snapshot-Time"] = current_time().isoformat()
+        response.headers["X-Poll-Seconds"] = "30"
+        return data
     except Exception as e:
         return {"error": str(e)}
 

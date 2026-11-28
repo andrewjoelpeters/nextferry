@@ -78,6 +78,14 @@ def test_r2_publisher_uploads_live_objects(artifacts):
 
     publisher.publish(artifacts)
 
+    assert client.objects["live/ferry-data.json"]["Metadata"] == {
+        "generated-at": artifacts["meta.json"]["generated_at"],
+        "interval-seconds": "60",
+    }
+    assert (
+        client.objects["live/next-sailings.html"]["Metadata"]
+        == client.objects["live/ferry-data.json"]["Metadata"]
+    )
     assert set(client.objects) == {
         "live/ferry-data.json",
         "live/next-sailings.html",

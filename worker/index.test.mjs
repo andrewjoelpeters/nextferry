@@ -18,6 +18,8 @@ function makeEnv({ objects = {}, assets } = {}) {
         if (!object) return null;
         return {
           body: object.body,
+          customMetadata: object.customMetadata,
+          uploaded: object.uploaded,
           httpEtag: object.etag,
           httpMetadata: { contentType: object.contentType },
           writeHttpMetadata(headers) {
@@ -203,3 +205,20 @@ test("redirects prediction reports to a prefilled GitHub issue", async () => {
   assert.match(issueUrl.searchParams.get("title"), /Prediction error/);
   assert.match(issueUrl.searchParams.get("body"), /Walla Walla/);
 });
+
+for (const [path, key] of [["/ferry-data", "ferry-data.json"], ["/next-sailings", "next-sailings.html"]]) {
+  test(`preserves snapshot time on cache hits and legacy uploads for ${path}`, async () => {
+    const generated = "2026-11-28T10:00:00Z";
+    const object = { body: "[]", etag: '"same"', uploaded: new Date(generated) };
+    const env = makeEnv({ objects: { [`live/${key}`]: object } });
+    const request = new Request(`https://example.com${path}`);
+    const legacy = await worker.fetch(request, env);
+    assert.equal(legacy.headers.get("X-Poll-Seconds"), "600");
+    assert.equal(legacy.headers.get("X-Snapshot-Time"), object.uploaded.toISOString());
+    object.customMetadata = { "generated-at": generated, "interval-seconds": "60" };
+    const cached = await worker.fetch(new Request(request, { headers: { "If-None-Match": object.etag } }), env);
+    assert.equal(cached.status, 304);
+    assert.equal(cached.headers.get("X-Poll-Seconds"), "60");
+    assert.equal(cached.headers.get("X-Snapshot-Time"), generated);
+  });
+}

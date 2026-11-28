@@ -242,7 +242,7 @@ class R2Publisher:
             raise RuntimeError("Missing R2 environment variable: R2_BUCKET")
         return cls(bucket=bucket, prefix=os.getenv("R2_PREFIX", "live"))
 
-    def publish(self, artifacts: dict[str, Any]) -> None:
+    def publish(self, artifacts: dict[str, Any], interval=ACTIVE_SECONDS) -> None:
         for name in LIVE_OBJECTS:
             key = f"{self.prefix}/{name}" if self.prefix else name
             self.client.put_object(
@@ -251,6 +251,12 @@ class R2Publisher:
                 Body=_artifact_body(artifacts[name]),
                 ContentType=CONTENT_TYPES[name],
                 CacheControl=CACHE_CONTROL,
+                Metadata={
+                    "generated-at": artifacts["meta.json"]["generated_at"],
+                    "interval-seconds": str(interval),
+                }
+                if name in ("ferry-data.json", "next-sailings.html")
+                else {},
             )
 
 
@@ -318,7 +324,12 @@ def main(argv: list[str] | None = None) -> None:
                 next_history = started + HISTORY_SECONDS
             write_local(artifacts, args.output_dir)
             if publisher:
-                publisher.publish(artifacts)
+                publisher.publish(
+                    artifacts,
+                    max(1, args.interval)
+                    if args.interval is not None
+                    else suggested_interval,
+                )
             interval = suggested_interval
             logger.info(
                 "Published %s vessels across %s routes",

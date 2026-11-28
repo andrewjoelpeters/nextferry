@@ -29,12 +29,6 @@ async function serveR2(request, env, key, fallbackType) {
   }
 
   const etag = object.httpEtag;
-  if (etag && request.headers.get("if-none-match") === etag) {
-    return new Response(null, {
-      status: 304,
-      headers: { etag, "cache-control": CACHE_CONTROL },
-    });
-  }
 
   const headers = new Headers();
   if (typeof object.writeHttpMetadata === "function") {
@@ -46,7 +40,16 @@ async function serveR2(request, env, key, fallbackType) {
     headers.set("content-type", fallbackType);
   }
   headers.set("cache-control", CACHE_CONTROL);
+  if (key.endsWith("/ferry-data.json") || key.endsWith("/next-sailings.html")) {
+    const generatedAt = object.customMetadata?.["generated-at"] ?? object.uploaded?.toISOString();
+    if (generatedAt) headers.set("X-Snapshot-Time", generatedAt);
+    // Older collectors can legitimately idle for ten minutes.
+    headers.set("X-Poll-Seconds", object.customMetadata?.["interval-seconds"] ?? "600");
+  }
   if (etag) headers.set("etag", etag);
+  if (etag && request.headers.get("if-none-match") === etag) {
+    return new Response(null, { status: 304, headers });
+  }
 
   return new Response(request.method === "HEAD" ? null : object.body, {
     headers,

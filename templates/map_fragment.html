@@ -1,5 +1,6 @@
 <!-- Map Tab Content -->
 <div class="map-container">
+    <p class="snapshot-warning" data-subject="Vessel positions" role="status" hidden></p>
     <!-- The map div -->
     <div id="map" class="ferry-map"></div>
     
@@ -88,11 +89,13 @@ async function loadFerryPositions() {
             return;
         }
 
+        if (!loadingEl.isConnected || !response.ok) return;
         updateFerryMarkers(ferries);
-        loadingEl.style.display = 'none';
-
+        setSnapshotTime(loadingEl.parentElement.querySelector(".snapshot-warning"),
+            response.headers.get("X-Snapshot-Time"), response.headers.get("X-Poll-Seconds"));
     } catch (error) {
         console.error('Error fetching ferry positions:', error);
+    } finally {
         loadingEl.style.display = 'none';
     }
 }

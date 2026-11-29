@@ -88,6 +88,7 @@ jobs:
             site/
             wrangler.toml
             worker/index.mjs
+            worker/alerts.mjs
             scripts/check_production.py
           if-no-files-found: error
           retention-days: 90

@@ -416,6 +416,16 @@ def process_routes_for_display(
                     "vessel_info": vessel_info,
                     "events": events,
                     "inbound_arrival": inbound_arrival,
+                    "alert_trip": (
+                        f"{schedule.departing_terminal_id}-{schedule.arriving_terminal_id}-{int(sailing.scheduled_departure.timestamp())}"
+                        if sailing.scheduled_departure
+                        and not sailing.departed
+                        and not cancelled
+                        else None
+                    ),
+                    "alert_eta": int(sailing.inbound_vessel_eta.timestamp())
+                    if inbound_arrival and sailing.inbound_vessel_eta
+                    else None,
                     "cancelled": cancelled,
                     "capacity": capacity,
                     "space_outlook": space_outlook,

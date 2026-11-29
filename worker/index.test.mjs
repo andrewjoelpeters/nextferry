@@ -203,3 +203,30 @@ test("redirects prediction reports to a prefilled GitHub issue", async () => {
   assert.match(issueUrl.searchParams.get("title"), /Prediction error/);
   assert.match(issueUrl.searchParams.get("body"), /Walla Walla/);
 });
+
+test("scopes private alert registration, update and deletion to a bearer handle", async () => {
+  const origin = "https://example.com";
+  const trip = "3-7-1800000000";
+  const records = new Map();
+  const env = {LIVE_BUCKET: {
+    get: async () => ({json: async () => ({generated_at: new Date().toISOString(), push_key: "public", alert_trips: {[trip]: {}}})}),
+    put: (key, value) => records.set(key, value), head: key => records.has(key) ? {size: records.get(key).length} : null, delete: key => records.delete(key)
+  }};
+  const data = {action: "set", trip, handle: crypto.randomUUID(), minutes: 10, subscription: {
+    endpoint: "https://fcm.googleapis.com/fcm/send/abc", keys: {p256dh: "B" + "a".repeat(86), auth: "a".repeat(22)}
+  }};
+  const send = (overrides, from = origin) => worker.fetch(new Request(origin + "/api/arrival-alert", {
+    method: "POST", headers: {origin: from, "content-type": "application/json"}, body: JSON.stringify({...data, ...overrides})
+  }), env);
+  assert.equal((await send({}, "https://other.test")).status, 403);
+  assert.equal((await send({subscription: {...data.subscription, endpoint: "http://localhost/"}})).status, 400);
+  assert.equal((await send({trip: "3-7-1800000001"})).status, 409);
+  assert.equal((await send({})).status, 200);
+  assert.equal((await send({minutes: 5})).status, 200);
+  assert.equal(records.size, 1);
+  assert.equal((await send({action: "status"})).status, 200);
+  assert.equal(JSON.parse(records.get(`private-alerts/live/${trip}/${data.handle}`)).minutes, 5);
+  assert.equal((await send({action: "status", handle: crypto.randomUUID()})).status, 404);
+  assert.equal((await send({action: "remove"})).status, 200);
+  assert.equal(records.size, 0);
+});

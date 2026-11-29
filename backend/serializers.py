@@ -277,6 +277,7 @@ class RouteSailing(BaseModel):
     # Structured prediction metadata explaining how delay_in_minutes was derived
     prediction_trace: PredictionTrace | None = None
     # Live vessel state for the current/next sailing
+    live_vessel_id: int | None = None
     vessel_at_dock: bool | None = None
     vessel_left_dock: datetime | None = None
     vessel_eta: datetime | None = None

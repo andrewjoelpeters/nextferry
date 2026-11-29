@@ -5,6 +5,7 @@ import zlib
 from datetime import datetime, timedelta
 from statistics import median
 
+from .inbound_dwell import live_candidate
 from .replay import PT
 from .sailing_space import reported_count, space_reports
 
@@ -164,6 +165,12 @@ def build_outlook(conn, routes, terminals, now):
                         observed=now,
                         departure=predicted,
                         **({"dock_candidate": shadow} if shadow is not None else {}),
+                        **(
+                            {"dock_vessel_id": sailing.live_vessel_id}
+                            if shadow is not None
+                            and getattr(sailing, "live_vessel_id", None) is not None
+                            else {}
+                        ),
                         remaining=count,
                         capacity=capacity,
                         state=state,
@@ -200,6 +207,18 @@ def record_outlook(conn, rows):
     """,
         (row for row in rows if "dock_candidate" in row),
     )
+    for row in rows:
+        if "dock_vessel_id" in row and "dock_candidate" in row:
+            candidate = live_candidate(conn, row)
+            if candidate is not None:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO inbound_dwell_shadow
+                    (origin,destination,scheduled,vessel,observed,candidate,version)
+                    VALUES (:origin,:destination,:scheduled,:vessel,:observed,:candidate,'inbound-dwell-v1')
+                    """,
+                    dict(row, candidate=candidate),
+                )
 
 
 def outcome(samples, when, actual):

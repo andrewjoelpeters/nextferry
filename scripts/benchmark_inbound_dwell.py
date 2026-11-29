@@ -1,0 +1,140 @@
+"""Fit on pre-embargo polls and compare departure errors on later service dates."""
+
+import argparse
+import json
+import sqlite3
+from collections import defaultdict
+from contextlib import closing
+from datetime import datetime
+from itertools import groupby
+from pathlib import Path
+from statistics import mean
+
+from backend.inbound_dwell import features, zoned_epoch_sql
+from backend.next_sailings import _TURNAROUND_FLOOR
+from backend.replay import PT
+
+TRAIN_END = int(datetime(2025, 12, 29, 3, tzinfo=PT).timestamp())
+TEST_START = int(datetime(2026, 1, 5, 3, tzinfo=PT).timestamp())
+
+
+def observations(db):
+    db.execute(f"""CREATE TEMP VIEW IF NOT EXISTS inbound_observations AS
+        SELECT vessel_id AS vessel,route_abbrev AS route,departing_terminal_id AS a,
+               arriving_terminal_id AS b,at_dock AS dock,
+               {zoned_epoch_sql("scheduled_departure")} AS scheduled,
+               {zoned_epoch_sql("eta")} AS eta,{zoned_epoch_sql("left_dock")} AS left_at,
+               {zoned_epoch_sql("collected_at")} AS received
+        FROM vessel_snapshots WHERE in_service""")
+    labels = defaultdict(set)
+    for vessel, a, b, scheduled, left, received in db.execute("""
+        SELECT vessel,a,b,scheduled,left_at,received FROM inbound_observations
+        WHERE NOT dock AND left_at <= received AND scheduled IS NOT NULL"""):
+        if scheduled >= TRAIN_END or received < TRAIN_END:
+            labels[vessel, a, b, scheduled].add(left)
+    latest = {}
+    ordered = db.execute(
+        "SELECT * FROM inbound_observations WHERE received IS NOT NULL ORDER BY received"
+    )
+    for received, polls in groupby(ordered, key=lambda row: row[-1]):
+        pending = {}
+        for vessel, route, a, b, dock, scheduled, eta, left, _ in polls:
+            if not dock:
+                # A tie at SQLite second precision has no unique latest observation.
+                pending[vessel] = (
+                    None if vessel in pending else (a, b, scheduled, left, received)
+                )
+                continue
+            if route not in _TURNAROUND_FLOOR or not scheduled or scheduled >= received:
+                continue
+            if eta and eta <= received < eta + 60 * _TURNAROUND_FLOOR[route]:
+                continue
+            band = features(a, b, scheduled, received, latest.get(vessel))
+            actual = labels[vessel, a, b, scheduled]
+            clock = scheduled + ((received - scheduled) // 60) * 60
+            yield (
+                route,
+                (vessel, a, b, scheduled),
+                received,
+                clock,
+                band,
+                next(iter(actual)) if len(actual) == 1 else None,
+            )
+        latest.update(pending)
+
+
+def fit(rows):
+    groups = defaultdict(list)
+    for route, trip, received, clock, band, actual in rows:
+        if band and actual and max(received, actual, trip[-1]) < TRAIN_END:
+            _, age, delay = band
+            for key in ((route,), (route, age), (route, age, delay)):
+                groups[key].append((actual - clock) / 60)
+
+    def offset(key):
+        values = sorted(groups[key])
+        if len(values) < 40:
+            if len(key) == 1:
+                raise ValueError("Insufficient route history")
+            return offset(key[:-1])
+        return min(8, max(0, round(values[(len(values) - 1) // 3])))
+
+    return {
+        r: [[offset((r, a, d)) for d in range(5)] for a in range(6)]
+        for r in _TURNAROUND_FLOOR
+    }
+
+
+def evaluate(rows, offsets):
+    results = []
+    for route in _TURNAROUND_FLOOR:
+        eligible = [r for r in rows if r[0] == route and r[1][-1] >= TEST_START]
+        paired = [r for r in eligible if r[4] and r[5] is not None]
+        for model in ("clock", "fixed", "inbound"):
+            errors = []
+            for _, _, _, clock, (_, age, delay), actual in paired:
+                extra = {
+                    "clock": 0,
+                    "fixed": 2 if route == "sea-bi" else 5,
+                    "inbound": offsets[route][age][delay],
+                }[model]
+                errors.append((clock - actual) / 60 + extra)
+            results.append(
+                dict(
+                    route=route,
+                    model=model,
+                    eligible=len(eligible),
+                    with_inbound=sum(bool(r[4]) for r in eligible),
+                    paired=len(paired),
+                    sailings=len({r[1] for r in paired}),
+                    mae=round(mean(map(abs, errors)), 2) if errors else None,
+                    late_over_10=sum(e > 10 for e in errors),
+                    late_over_2=sum(e > 2 for e in errors),
+                    early_over_10=sum(e < -10 for e in errors),
+                )
+            )
+    return results
+
+
+def load(path):
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        return list(observations(db))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("training_index", type=Path)
+    parser.add_argument("--test-index", type=Path)
+    args = parser.parse_args()
+    training = load(args.training_index)
+    offsets = fit(training)
+    print(
+        json.dumps(
+            dict(
+                offsets=offsets,
+                results=evaluate(
+                    load(args.test_index) if args.test_index else training, offsets
+                ),
+            )
+        )
+    )

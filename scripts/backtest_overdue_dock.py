@@ -107,6 +107,15 @@ def prospective(conn):
                     THEN min(pacific_epoch(actual_departure)) END AS actual
         FROM sailing_events GROUP BY 1,2,3,4
     """)
+    candidates = "SELECT *, candidate AS fixed FROM dock_dwell_shadow"
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='inbound_dwell_shadow'"
+    ).fetchone():
+        candidates += """
+          UNION ALL
+          SELECT i.origin,i.destination,i.scheduled,i.vessel,i.observed,d.departure,i.candidate,i.version,d.candidate AS fixed
+          FROM inbound_dwell_shadow i JOIN dock_dwell_shadow d USING(origin,destination,scheduled,vessel,observed)
+        """
     return [
         dict(
             zip(
@@ -122,26 +131,33 @@ def prospective(conn):
                     "candidate_mae",
                     "published_late_over_10",
                     "candidate_late_over_10",
+                    "matched_fixed_mae",
+                    "matched_fixed_late_over_10",
+                    "published_late_over_2",
+                    "matched_fixed_late_over_2",
+                    "candidate_late_over_2",
                 ),
                 row,
                 strict=True,
             )
         )
-        for row in conn.execute("""
-        WITH paired AS (
+        for row in conn.execute(f"""
+        WITH candidates AS ({candidates}), paired AS (
           SELECT s.*, CASE WHEN NOT EXISTS (
             SELECT 1 FROM drive_on_history h WHERE h.origin=s.origin AND h.destination=s.destination
             AND h.scheduled=s.scheduled
             AND h.observed BETWEEN min(s.observed,o.actual) AND max(s.observed,o.actual)
             AND (h.vessel<>s.vessel OR h.availability IN ('ambiguous','reassigned') OR h.state='cancelled')
-          ) THEN o.actual END AS actual FROM dock_dwell_shadow s
+          ) THEN o.actual END AS actual FROM candidates s
           LEFT JOIN dock_outcomes o USING(origin,destination,scheduled,vessel)
         )
         SELECT origin,destination,version,count(*),count(actual),
                count(DISTINCT CASE WHEN actual IS NOT NULL THEN scheduled || '/' || vessel END),
                sum(actual<=observed), round(avg(abs(departure-actual))/60,2),
                round(avg(abs(candidate-actual))/60,2),
-               sum(departure-actual>600),sum(candidate-actual>600)
+               sum(departure-actual>600),sum(candidate-actual>600),
+               round(avg(abs(fixed-actual))/60,2),sum(fixed-actual>600),
+               sum(departure-actual>120),sum(fixed-actual>120),sum(candidate-actual>120)
         FROM paired GROUP BY origin,destination,version ORDER BY origin,destination,version
     """)
     ]

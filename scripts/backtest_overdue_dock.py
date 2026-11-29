@@ -14,6 +14,11 @@ from backend.next_sailings import _TURNAROUND_FLOOR
 from backend.replay import PT
 
 
+def local_time(text):
+    value = datetime.fromisoformat(text)
+    return value if value.tzinfo else value.replace(tzinfo=PT)
+
+
 def samples(conn):
     rows = conn.execute("""
         SELECT s.route_abbrev, s.collected_at, s.eta, s.scheduled_departure,
@@ -25,25 +30,23 @@ def samples(conn):
         WHERE s.in_service=1 AND s.at_dock=1 AND s.route_abbrev IN ('ed-king','sea-bi')
     """)
     for route, issue_text, eta, scheduled_text, actual_text, vessel in rows:
-        issue = datetime.fromisoformat(issue_text)
-        scheduled = datetime.fromisoformat(scheduled_text)
-        if scheduled >= issue:
+        issue = local_time(issue_text).timestamp()
+        scheduled = local_time(scheduled_text)
+        if scheduled.timestamp() >= issue:
             continue
         if eta:
-            arrival = datetime.fromisoformat(eta)
-            if arrival <= issue < arrival + timedelta(minutes=_TURNAROUND_FLOOR[route]):
+            arrival = local_time(eta).timestamp()
+            if arrival <= issue < arrival + 60 * _TURNAROUND_FLOOR[route]:
                 continue
         # Match whole minutes shown on the board for the clock-based estimate.
-        clock = scheduled + timedelta(
-            minutes=(issue - scheduled) // timedelta(minutes=1)
-        )
-        actual = datetime.fromisoformat(actual_text)
+        clock = scheduled.timestamp() + 60 * floor((issue - scheduled.timestamp()) / 60)
+        actual = local_time(actual_text)
         service_day = (scheduled.astimezone(PT) - timedelta(hours=3)).date()
         yield (
             route,
             service_day,
             (vessel, scheduled),
-            clock.timestamp(),
+            clock,
             actual.timestamp(),
         )
 
@@ -90,13 +93,18 @@ def compare(conn, split):
 
 def prospective(conn):
     """Score both issued times on identical polls with an unambiguous assignment."""
+    conn.create_function(
+        "pacific_epoch",
+        1,
+        lambda text: int(local_time(text).timestamp()) if text else None,
+    )
     conn.execute("DROP TABLE IF EXISTS temp.dock_outcomes")
     conn.execute("""
         CREATE TEMP TABLE dock_outcomes AS
         SELECT departing_terminal_id AS origin, arriving_terminal_id AS destination,
-               unixepoch(scheduled_departure) AS scheduled, vessel_name AS vessel,
-               CASE WHEN count(DISTINCT unixepoch(actual_departure))=1
-                    THEN min(unixepoch(actual_departure)) END AS actual
+               pacific_epoch(scheduled_departure) AS scheduled, vessel_name AS vessel,
+               CASE WHEN count(DISTINCT pacific_epoch(actual_departure))=1
+                    THEN min(pacific_epoch(actual_departure)) END AS actual
         FROM sailing_events GROUP BY 1,2,3,4
     """)
     return [
@@ -123,7 +131,8 @@ def prospective(conn):
         WITH paired AS (
           SELECT s.*, CASE WHEN NOT EXISTS (
             SELECT 1 FROM drive_on_history h WHERE h.origin=s.origin AND h.destination=s.destination
-            AND h.scheduled=s.scheduled AND h.observed>s.observed AND h.observed<=o.actual
+            AND h.scheduled=s.scheduled
+            AND h.observed BETWEEN min(s.observed,o.actual) AND max(s.observed,o.actual)
             AND (h.vessel<>s.vessel OR h.availability IN ('ambiguous','reassigned') OR h.state='cancelled')
           ) THEN o.actual END AS actual FROM dock_dwell_shadow s
           LEFT JOIN dock_outcomes o USING(origin,destination,scheduled,vessel)

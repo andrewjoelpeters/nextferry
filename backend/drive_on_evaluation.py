@@ -96,7 +96,7 @@ def score(db, lead=15, since=None, source="published", until=None):
                 if n is not None and state != "cancelled"
                 else ("unknown", None)
             )
-        if state not in ("space", "filling"):
+        if state not in ("space", "filling", "tight"):
             counts["abstain_or_already_full"] += 1
             continue
         if actual and any(t < stamp <= actual for stamp in barriers):
@@ -108,7 +108,13 @@ def score(db, lead=15, since=None, source="published", until=None):
             continue
         counts["scored"] += 1
         counts["observed_full" if filled else "observed_space"] += 1
-        counts["predicted_space" if state == "space" else "predicted_full"] += 1
+        if state == "tight":
+            counts["conditional_calls"] += 1
+            counts[
+                "conditional_observed_full" if filled else "conditional_observed_space"
+            ] += 1
+        else:
+            counts["predicted_space" if state == "space" else "predicted_full"] += 1
         if state == "space" and filled:
             counts["false_reassurance"] += 1
         if state == "filling" and not filled:

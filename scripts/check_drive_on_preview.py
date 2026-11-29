@@ -23,6 +23,7 @@ def main():
         for scenario, selector, label in [
             ("Late boat · archived observations", ".space-trend", "Last report"),
             ("Filling quickly", ".deck-forecast", "Est. full"),
+            ("Tight if delayed", ".deck-forecast", "Tight if delayed"),
             ("Room likely", ".deck-forecast", "Room likely"),
             ("Reported full", ".deck-signal", "0"),
             ("Vessel swap", ".deck-signal", "48"),
@@ -30,6 +31,10 @@ def main():
         ]:
             page.select_option("#replay", scenario)
             expect(page.locator("#rows " + selector).first).to_contain_text(label)
+        page.select_option("#replay", "Tight if delayed")
+        expect(page.locator("#rows details[open] .projection").first).to_contain_text(
+            "If delayed: full"
+        )
         page.select_option("#replay", "Late boat · archived observations")
         historical = page.locator("#rows details[open] .space-figure").first
         expect(historical).to_contain_text("1 reported")
@@ -89,7 +94,7 @@ def main():
         assert page.locator(".srow").count() > 0
         browser.close()
     print(
-        "Seven replay states, date navigation, direction changes and sailing selection passed."
+        "Eight replay states, date navigation, direction changes and sailing selection passed."
     )
 
 

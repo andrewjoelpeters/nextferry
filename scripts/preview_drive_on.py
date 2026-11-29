@@ -27,6 +27,7 @@ def cases():
     examples = [
         ("Late boat · archived observations", dep + 300, None, history, "unknown"),
         ("Filling quickly", dep - 900, 12, [], None),
+        ("Tight if delayed", dep - 900, 42, [], None),
         ("Room likely", dep - 900, 75, [], None),
         ("Reported full", dep - 900, 0, [], None),
         ("Display suppressed", dep - 900, None, [], "unknown"),
@@ -37,7 +38,11 @@ def cases():
     for label, now, count, points, state in examples:
         departure = dep  # The archive does not contain a published departure estimate.
         if count is not None:
-            changes = [36, 24, 12, 0] if label == "Filling quickly" else [3, 2, 1, 0]
+            changes = (
+                [36, 24, 12, 0]
+                if label in ("Filling quickly", "Tight if delayed")
+                else [3, 2, 1, 0]
+            )
             points = [(now - 300 * (3 - i), count + v) for i, v in enumerate(changes)]
             if label == "Vessel swap":
                 points = points[-1:]

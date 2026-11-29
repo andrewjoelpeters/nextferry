@@ -7,10 +7,11 @@ function spaceHistoryChart(s) {
   const [lastTime, lastCount] = points.at(-1);
   const filling = s.state === "filling" && Number.isFinite(s.fill) && s.fill >= lastTime;
   const rate = s.evidence?.spaces_per_minute;
+  const tight = s.state === "tight" && Number.isFinite(s.evidence?.full_if_delayed) && s.evidence.full_if_delayed > s.departure;
   const room = s.state === "space" && Number.isFinite(rate) && rate >= 0;
-  const projected = (filling || room) && s.departure > lastTime;
-  const projectedTime = filling ? s.fill : s.departure;
-  const projectedCount = filling ? 0 : Math.max(0, lastCount - rate * (s.departure - lastTime) / 60);
+  const projected = (filling || room || tight) && s.departure > lastTime;
+  const projectedTime = filling ? s.fill : tight ? s.evidence.full_if_delayed : s.departure;
+  const projectedCount = filling || tight ? 0 : Math.max(0, lastCount - rate * (s.departure - lastTime) / 60);
   const start = points[0][0],
     end = projected ? Math.max(s.departure, projectedTime) : lastTime + (start === lastTime ? 1 : 0);
   const top = Math.max(
@@ -36,10 +37,10 @@ function spaceHistoryChart(s) {
     ? `<g data-live-space><path d="M${x(lastTime)} ${y(lastCount)} L${x(projectedTime)} ${y(projectedCount)}" fill="none" stroke="#a6470a" stroke-width="2" stroke-dasharray="4 4"/><circle cx="${x(projectedTime)}" cy="${y(projectedCount)}" r="3.5" fill="#a6470a"/></g>`
     : "";
   const baseline = projected
-    ? `<g data-live-space><rect x="${x(lastTime)}" y="14" width="${370-x(lastTime)}" height="60" fill="#fbf3e9"/><path d="M370 14V74" stroke="#7f756a" stroke-dasharray="2 3"/></g>`
+    ? `<g data-live-space><rect x="${x(lastTime)}" y="14" width="${370-x(lastTime)}" height="60" fill="#fbf3e9"/><path d="M${x(s.departure)} 14V74" stroke="#7f756a" stroke-dasharray="2 3"/></g>`
     : "";
   const summary = `Reported spaces: ${points[0][1]} at ${clock(start)}, ${lastCount} at ${clock(lastTime)}.`;
-  const forecastLabel = filling && projected ? "Est. full " + clock(s.fill) : "Projected";
+  const forecastLabel = filling && projected ? "Est. full " + clock(s.fill) : tight ? "If delayed: full " + clock(projectedTime) : "Projected";
   const minutes = (s.evidence?.last_observed - s.evidence?.first_observed) / 60;
   const detail = Number.isFinite(minutes) && minutes >= 5 && Number.isFinite(rate)
     ? `Over ${Math.round(minutes)} min: ${rate === 0 ? "flat trend" : "about " + (rate < 0.1 ? "0.1 or fewer" : Number(rate.toFixed(1))) + " spaces/min used"}.` : "";
@@ -57,7 +58,7 @@ function spaceHistoryChart(s) {
       <circle cx="${x(lastTime)}" cy="${y(lastCount)}" r="3" fill="#256493"/>
       <g fill="#256493" font-size="11" font-weight="600"><text x="${x(lastTime) > 340 ? x(lastTime)-4 : x(lastTime)+4}" text-anchor="${x(lastTime) > 340 ? "end" : "start"}" y="${Math.max(12,y(lastCount)-6)}">${lastCount} reported</text></g>
       <g fill="#44546a" font-size="11"><text x="34" y="97">${clock(start)}</text>
-      <text x="370" y="97" text-anchor="end" ${projected ? "data-live-space" : ""}>${projected ? "Departure " : ""}${clock(end)}</text></g>
+      <text x="${projected ? x(s.departure) : 370}" y="97" text-anchor="end" ${projected ? "data-live-space" : ""}>${projected ? "Departure " : ""}${clock(projected ? s.departure : end)}</text></g>
     </svg>
     ${projected && detail ? `<small data-live-space>${detail}</small>` : ""}
     ${withheldReason ? `<small data-live-space>${withheldReason}</small>` : ""}

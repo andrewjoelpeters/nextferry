@@ -461,3 +461,25 @@ def test_fill_explanation_uses_only_observations_in_current_loading_window():
     assert forecast_with_evidence(points, 1100, 1800)[2] == {
         "reason": "no_fresh_reading"
     }
+
+
+def test_near_zero_after_departure_is_a_conditional_forecast():
+    from backend.drive_on import forecast_with_evidence
+
+    # Three observations imply one space per minute and a zero at t=1500.
+    points = [(0, 25), (300, 20), (600, 15)]
+    assert forecast_with_evidence(points, 600, 1200) == (
+        "tight",
+        None,
+        dict(
+            first_observed=0,
+            last_observed=600,
+            readings=3,
+            departure=1200,
+            spaces_per_minute=1,
+            reason="sensitive_to_departure",
+            full_if_delayed=1500,
+        ),
+    )
+    assert forecast(points, 600, 1199)[0] == "space"
+    assert forecast(points, 600, 1500)[0] == "filling"

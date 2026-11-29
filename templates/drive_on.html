@@ -103,6 +103,7 @@
     const style = n === 0 ? " deck-full" : "";
     const forecast = s.state === "filling"
       ? "Est. full " + clock(s.fill)
+      : s.state === "tight" ? "Tight if delayed"
       : s.state === "space" ? "Room likely" : "";
     return (
       '<span class="deck-reading"><span class="deck-signal' +

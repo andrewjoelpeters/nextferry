@@ -301,11 +301,9 @@ class TestPredictEtaBoundedDelay:
 
     def test_high_delay_ceiling_fires(self):
         """Delay > threshold: ceiling caps the prediction."""
-        eta = datetime(2026, 4, 9, 15, 40, tzinfo=PT)
+        eta = datetime(2026, 4, 9, 15, 40, 45, tzinfo=PT)
         sched = datetime(2026, 4, 9, 15, 45, tzinfo=PT)
-        # floor = (15:40 + 9.3 - 15:45) = 4.3 min
-        # ceiling = (15:40 + 22 - 15:45) = 17 min
-        # delay=18 > 4 → result = max(4.3, min(18, 17)) = max(4.3, 17) = 17
+        # The p75 ceiling is 16:02:45. Rounding to 16:03 would exceed it.
         trace = predict_eta_bounded_delay(18, eta, sched, "sea-bi")
         assert trace is not None
         assert trace.delay_minutes == 17

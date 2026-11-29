@@ -162,7 +162,7 @@ def preview_app(folder, vendor=None):
                 ).decode()
                 now = sample["outlook.json"]["now"]
                 clock = f"""<script>window.NEXTFERRY_REPLAY_NOW={now};
-if (sessionStorage.getItem("replay-case") !== "{case}") {{
+if (new URLSearchParams(location.search).has("replay") || sessionStorage.getItem("replay-case") !== "{case}") {{
   const dirs = JSON.parse(localStorage.getItem("nextferry_direction") || "{{}}");
   dirs["Seattle - Bainbridge"] = "{"Bainbridge Island" if case == "crossing" else "Seattle"}";
   localStorage.setItem("nextferry_direction", JSON.stringify(dirs));
@@ -170,10 +170,7 @@ if (sessionStorage.getItem("replay-case") !== "{case}") {{
   sessionStorage.removeItem("nextferry_sailings_view");
   sessionStorage.setItem("replay-case", "{case}");
 }}
-const RealDate=window.Date; window.Date=class extends RealDate {{
-  constructor(...args) {{ super(...(args.length ? args : [{now}000])); }}
-  static now() {{ return {now}000; }}
-}};</script>"""
+</script>"""
                 options = "".join(
                     f'<option value="{key}" {"selected" if key == case else ""}>{label}</option>'
                     for key, (label, _) in CASES.items()

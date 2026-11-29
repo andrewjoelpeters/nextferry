@@ -182,7 +182,8 @@ function showFerryDetails(ferry) {
         const dockTime = ferry.Eta || ferry.DockedSince;
         if (dockTime) {
             const dockDate = new Date(dockTime);
-            const minutesAgo = Math.floor((new Date() - dockDate) / 60000);
+            const now = window.NEXTFERRY_REPLAY_NOW !== undefined ? window.NEXTFERRY_REPLAY_NOW * 1000 : Date.now();
+            const minutesAgo = Math.floor((now - dockDate.getTime()) / 60000);
             let durationStr = '';
             if (minutesAgo >= 0 && minutesAgo < 60) {
                 durationStr = ` (${minutesAgo}m ago)`;

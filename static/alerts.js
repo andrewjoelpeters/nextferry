@@ -127,7 +127,7 @@
       return;
     }
 
-    const now = new Date();
+    const now = window.NEXTFERRY_REPLAY_NOW !== undefined ? new Date(window.NEXTFERRY_REPLAY_NOW * 1000) : new Date();
 
     for (const alert of alerts) {
       // Clean up alerts for sailings that have already departed

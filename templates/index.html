@@ -39,13 +39,15 @@
     <script>
         // Returning from the map should reopen the same sailing date and direction.
         {% if view == 'map' %}
-        window.addEventListener('pageshow', () => {
+        function restoreSailingsLink() {
             try {
                 const last = new URL(sessionStorage.getItem('nextferry_sailings_view') || '/', location.origin);
                 if (last.origin === location.origin && ['/', '/drive-on'].includes(last.pathname))
                     document.getElementById('sailings-link').href = last.pathname + last.search;
             } catch {}
-        });
+        }
+        restoreSailingsLink();
+        window.addEventListener('pageshow', restoreSailingsLink);
         {% else %}
         window.addEventListener('pagehide', () => {
             try {

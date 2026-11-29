@@ -1,7 +1,7 @@
 import logging
 from collections import defaultdict
 from datetime import datetime, timedelta
-from math import ceil
+from math import ceil, floor
 from zoneinfo import ZoneInfo
 
 from backend.config import CROSSING_TIME_MINUTES, ROUTES
@@ -175,7 +175,7 @@ def predict_eta_bounded_delay(
     )
     ceiling_delay = max(
         0,
-        round(
+        floor(
             (eta + timedelta(minutes=p75) - scheduled_departure).total_seconds() / 60
         ),
     )

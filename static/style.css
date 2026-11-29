@@ -65,7 +65,8 @@ header {
     box-shadow: var(--shadow-floating);
     z-index: 100;
     transition: opacity 0.3s ease;
-    max-width: 320px;
+    width: max-content;
+    max-width: calc(100vw - 88px);
 }
 
 header.hidden {
@@ -104,10 +105,12 @@ header h1 {
     font-weight: 600;
     color: var(--deck-gray);
     cursor: pointer;
-    transition: all 0.3s var(--ease-out);
+    transition: background 0.15s var(--ease-out);
+    text-decoration: none;
+    white-space: nowrap;
 }
 
-.tab-button.active {
+.tab-button[aria-current="page"] {
     background: var(--ocean-deep);
     color: white;
 }
@@ -115,7 +118,7 @@ header h1 {
 /* Main container */
 .next-sailings-container {
     padding: calc(60px + var(--xl)) var(--lg) calc(80px + var(--xl));
-    max-width: 1200px;
+    max-width: 1040px;
     margin: 0 auto;
 }
 
@@ -241,7 +244,6 @@ header h1 {
 /* Scheduled time is the faded anchor; estimated is the actionable time */
 .display-time .scheduled-part {
     color: var(--deck-gray);
-    opacity: 0.6;
 }
 
 .display-time .arrow-part {
@@ -255,15 +257,15 @@ header h1 {
 
 /* Delay severity: yellow 5-10m, orange 10-20m, red 20m+ */
 .display-time.delay-moderate .estimated-part {
-    color: var(--warning-orange);
+    color: #845600;
 }
 
 .display-time.delay-significant .estimated-part {
-    color: #ea580c; /* orange-600 */
+    color: #984000;
 }
 
 .display-time.delay-severe .estimated-part {
-    color: var(--danger-red);
+    color: #a53434;
 }
 
 /* Row 2: vessel status text */
@@ -278,7 +280,7 @@ header h1 {
 }
 
 .vessel-at_dock {
-    color: var(--warning-orange);
+    color: #845600;
 }
 
 .vessel-en_route {
@@ -305,6 +307,7 @@ header h1 {
 /* Row 3: capacity */
 .sailing-row-capacity {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--sm);
 }
@@ -773,5 +776,95 @@ header h1 {
     padding: var(--xl);
 }
 
-.tab-nav .drive-link { text-decoration: none; white-space: nowrap; }
-.tab-nav:has(.drive-link) .tab-button { white-space: nowrap; padding-inline: clamp(10px, 3vw, 20px); }
+.tab-button:hover:not([aria-current]) { background: var(--wave-foam); }
+.tab-nav { bottom: max(var(--lg), env(safe-area-inset-bottom)); }
+.tab-nav .tab-button { padding-inline: clamp(10px, 3vw, 20px); }
+:where(a, button, summary, select):focus-visible {
+    outline: 3px solid #3679b3;
+    outline-offset: -3px;
+}
+.full-timetable {
+    display: block;
+    padding: var(--md) var(--lg);
+    color: var(--ocean-deep);
+    font-size: var(--text-sm);
+    font-weight: 600;
+    text-underline-offset: 3px;
+}
+.space-outlook, .space-history { color: #43566a; font-size: var(--text-sm); }
+.space-history { flex-basis: 100%; }
+.space-trend { display: block; }
+.timetable { max-width: 760px; }
+.timetable .route-title { text-align: left; }
+.timetable-heading, .tt-main, .tt-secondary {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--sm);
+    flex-wrap: wrap;
+}
+.timetable-heading { margin: 0 var(--xs) var(--md); }
+.timetable-heading h2 { font-size: var(--text-xl); letter-spacing: -.025em; }
+.timetable-heading small, .tt-secondary, .stamp { color: #495d70; font-size: var(--text-sm); }
+.timetable #route {
+    font: inherit;
+    color: white;
+    border: 0;
+    background: var(--ocean-deep);
+    max-width: 100%;
+    cursor: pointer;
+}
+.dates {
+    display: flex;
+    overflow-x: auto;
+    background: var(--wave-foam);
+    padding: var(--xs) var(--sm);
+    gap: var(--xs);
+}
+.dates button, .earlier {
+    border: 0;
+    font: inherit;
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--ocean-deep);
+    cursor: pointer;
+    background: transparent;
+    min-height: 44px;
+    padding: var(--xs) var(--md);
+}
+.dates button { flex: 1 0 auto; border-radius: 8px; }
+.dates button[aria-pressed="true"] { background: var(--ocean-deep); color: white; }
+.dates button:hover:not([aria-pressed="true"]) { background: #cde6f6; }
+.tt-main { justify-content: flex-start; font-variant-numeric: tabular-nums; }
+.tt-main strong { font-size: var(--text-lg); }
+.tt-delay { color: #934108; font-size: var(--text-sm); font-weight: 600; }
+.timetable div.srow { cursor: default; }
+.timetable details > summary::after { content: none; }
+.timetable details > summary .tt-secondary span:last-child::after { content: "⌄"; margin-left: .5em; }
+.timetable details[open] > summary .tt-secondary span:last-child::after { content: "⌃"; }
+.tt-detail { background: #f4f9fc; padding: var(--md) var(--lg); }
+.tt-detail .signal { font-weight: 600; }
+.tt-detail .plot { display: block; width: min(100%, 380px); height: auto; margin-top: var(--sm); }
+.earlier { text-decoration: underline; text-underline-offset: 3px; }
+.unavailable, #feed-status { padding: var(--md) var(--lg); }
+#feed-status, .space-warning { background: #fff3d9; color: #714009; font-size: var(--text-sm); }
+
+@media (min-width: 880px) {
+    #sailings-content {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        align-items: start;
+        gap: var(--xl);
+    }
+    #sailings-content > :not(.route-section) { grid-column: 1 / -1; }
+    #sailings-content > .route-section { margin: 0; }
+}
+
+.space-warning { padding: var(--md) var(--lg); border-radius: 8px; margin-bottom: var(--md); }
+
+.fixture { display: block; margin: 4.5rem auto 0; padding-inline: var(--lg); max-width: 760px; }
+.fixture select { max-width: 100%; }
+.fixture ~ .timetable { padding-top: var(--lg); }
+
+.sailing-row-status { display: flex; align-items: baseline; gap: var(--sm); }
+.delay-offset { font-weight: 600; }

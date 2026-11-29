@@ -43,7 +43,12 @@ def build() -> None:
         templates.get_template("sailings_tab_fragment.html").render()
     )
 
-    shutil.copyfile(TEMPLATES_DIR / "drive_on.html", SITE_DIR / "drive-on.html")
+    for view, filename in [("map", "map.html"), ("timetable", "drive-on.html")]:
+        (SITE_DIR / filename).write_text(
+            templates.get_template("index.html").render(
+                asset_version=version, drive_on_enabled=True, view=view
+            )
+        )
 
     print(f"Built static site in {SITE_DIR} (asset version {version})")
 

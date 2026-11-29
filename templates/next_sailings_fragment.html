@@ -1,9 +1,12 @@
+{% if snapshot_time is defined %}
+<p id="space-freshness" class="space-warning" role="status" hidden data-snapshot-time="{{ snapshot_time }}" data-poll-seconds="{{ poll_seconds }}"{% if replay_now %} data-replay-now="{{ replay_now }}"{% endif %}>Live updates delayed · last updated {{ last_updated }}</p>
+{% endif %}
 {% for route in routes %}
 <div class="route-section" data-route="{{ route.route_name }}">
     <h3 class="route-title">{{ route.route_name }}</h3>
     <div class="direction-toggle">
         {% for schedule in route.schedules %}
-        <button class="direction-btn" data-terminal="{{ schedule.departing_terminal_name }}">From {{ schedule.departing_terminal_name }}</button>
+        <button class="direction-btn" data-terminal="{{ schedule.departing_terminal_name }}" data-origin="{{ schedule.departing_terminal_id }}">From {{ schedule.departing_terminal_name }}</button>
         {% endfor %}
     </div>
     <div class="terminals-grid">
@@ -40,17 +43,36 @@
                                 <span class="time-until-prominent">{{ sailing.time_until }}</span>
                                 <span class="display-time{% if sailing.delay_minutes and sailing.delay_minutes > 20 %} delay-severe{% elif sailing.delay_minutes and sailing.delay_minutes > 10 %} delay-significant{% elif sailing.delay_minutes and sailing.delay_minutes > 5 %} delay-moderate{% endif %}">{{ sailing.display_time_html | safe }}</span>
                             </div>
-                            {% if sailing.vessel_info and sailing.vessel_info.vessel_status %}
+                            {% if sailing.delay_minutes or (sailing.vessel_info and sailing.vessel_info.vessel_status) %}
                             <div class="sailing-row-status">
+                                {% if sailing.delay_minutes %}
+                                <span class="delay-offset">{{ sailing.delay_minutes | abs }} min {{ 'late' if sailing.delay_minutes > 0 else 'early' }}</span>
+                                {% endif %}
+                                {% if sailing.vessel_info and sailing.vessel_info.vessel_status %}
                                 <span class="vessel-status vessel-{{ sailing.vessel_info.vessel_status_key }}{% if sailing.vessel_info.overdue %} vessel-overdue{% endif %}">{% if sailing.vessel_info.overdue %}⚠ Overdue{% else %}{{ sailing.vessel_info.vessel_status }}{% endif %}</span>
+                                {% endif %}
                             </div>
                             {% endif %}
-                            {% if sailing.capacity %}
-                            <div class="sailing-row-capacity">
-                                <div class="capacity-bar">
+                            {% set outlook = sailing.space_outlook %}
+                            {% set missing_space = not outlook and not sailing.capacity and sailing.delay_minutes > 0 %}
+                            {% if sailing.capacity or (outlook and outlook.label) or missing_space %}
+                            <div class="sailing-row-capacity"{% if sailing.capacity %} data-live-space{% endif %}>
+                                {% if sailing.capacity %}
+                                {% if sailing.capacity.total %}
+                                <div class="capacity-bar" aria-hidden="true">
                                     <div class="capacity-fill {% if sailing.capacity.percent > 80 %}capacity-full{% elif sailing.capacity.percent > 50 %}capacity-low{% else %}capacity-ok{% endif %}" style="width: {{ sailing.capacity.percent }}%"></div>
                                 </div>
-                                <span class="capacity-text">{{ sailing.capacity.spaces }} spaces</span>
+                                {% endif %}
+                                <span class="capacity-text">{{ sailing.capacity.spaces }} car space{{ '' if sailing.capacity.spaces == 1 else 's' }}</span>
+                                {% endif %}
+                                {% if outlook and outlook.label %}
+                                <span class="space-outlook{% if outlook.history %} space-history{% endif %}">{{ outlook.label }}</span>
+                                {% if outlook.history and outlook.detail %}
+                                <span class="space-history">{{ outlook.detail }}</span>
+                                {% endif %}
+                                {% elif missing_space %}
+                                <span class="space-outlook space-history">Current car space unknown</span>
+                                {% endif %}
                             </div>
                             {% endif %}
                             {% endif %}
@@ -66,15 +88,18 @@
                             {% for line in sailing.inbound_detail_lines %}
                             <span class="detail-item{% if line.css_class %} {{ line.css_class }}{% endif %}">{{ line.text }}</span>
                             {% endfor %}
-                            {% if sailing.capacity %}
+                            {% if sailing.capacity and sailing.capacity.total %}
                                 {% if sailing.departed %}
                             <span class="detail-item">Cars on board: {{ sailing.capacity.cars_on_board }} / {{ sailing.capacity.total }} cars</span>
                                 {% else %}
-                            <span class="detail-item">Capacity: {{ sailing.capacity.spaces }} / {{ sailing.capacity.total }} drive-up</span>
+                            <span class="detail-item" data-live-space>Capacity: {{ sailing.capacity.spaces }} / {{ sailing.capacity.total }} drive-up</span>
                                 {% endif %}
                             {% endif %}
-                            {% if sailing.fill_risk %}
-                            <span class="detail-item fill-risk fill-risk-{{ sailing.fill_risk.risk_level }}">{{ sailing.fill_risk.label }}</span>
+                            {% if sailing.space_outlook and sailing.space_outlook.detail and not sailing.space_outlook.history %}
+                            <span class="detail-item space-trend">{{ sailing.space_outlook.detail }}</span>
+                            {% endif %}
+                            {% if sailing.fill_risk and not (sailing.space_outlook and sailing.space_outlook.label) %}
+                            <span class="detail-item fill-risk fill-risk-{{ sailing.fill_risk.risk_level }}" data-live-space>{{ sailing.fill_risk.label }}</span>
                             {% endif %}
                             {% if show_actions %}
                             <div class="sailing-actions">
@@ -119,6 +144,9 @@
                 {% endif %}
 
             </div>
+            {% if drive_on_enabled %}
+            <a class="full-timetable" href="/drive-on?origin={{ schedule.departing_terminal_id }}" aria-label="Full timetable from {{ schedule.departing_terminal_name }}">Full timetable <span aria-hidden="true">→</span></a>
+            {% endif %}
         </div>
         {% endfor %}
 
@@ -160,7 +188,9 @@
             }
 
             buttons.forEach(function(btn) {
-                btn.classList.toggle('active', btn.dataset.terminal === selected);
+                const active = btn.dataset.terminal === selected;
+                btn.classList.toggle('active', active);
+                btn.setAttribute('aria-pressed', String(active));
             });
 
             cards.forEach(function(card) {
@@ -169,10 +199,8 @@
         });
     }
 
-    // Handle toggle clicks (use event delegation for HTMX-replaced content)
-    document.addEventListener('click', function(e) {
-        var btn = e.target.closest('.direction-btn');
-        if (!btn) return;
+    const root = document.querySelector('#sailings-content') || document.body;
+    root.querySelectorAll('.direction-btn').forEach(btn => btn.onclick = function() {
 
         var route = btn.closest('.route-section');
         var routeName = route.dataset.route;
@@ -181,12 +209,25 @@
         var prefs = getPrefs();
         prefs[routeName] = terminal;
         savePrefs(prefs);
+        sessionStorage.setItem("nextferry_origin", btn.dataset.origin);
 
         applyToggles();
     });
 
-    // Apply on initial load and after every HTMX swap
     applyToggles();
-    document.body.addEventListener('htmx:afterSwap', applyToggles);
+    clearTimeout(window.nextFerrySpaceExpiry);
+    const warning = root.querySelector('#space-freshness');
+    if (!warning) return;
+    const expires = Number(warning.dataset.snapshotTime) + 2 * Number(warning.dataset.pollSeconds);
+    const frozen = window.NEXTFERRY_REPLAY_NOW ?? warning.dataset.replayNow;
+    const now = frozen == null ? Date.now() / 1000 : Number(frozen);
+    function expire() {
+        if (!warning.isConnected) return;
+        warning.hidden = false;
+        root.querySelectorAll('[data-live-space]').forEach(el => el.style.display = 'none');
+    }
+    if (expires <= now) expire();
+    else if (frozen == null)
+        window.nextFerrySpaceExpiry = setTimeout(expire, (expires - now) * 1000);
 })();
 </script>

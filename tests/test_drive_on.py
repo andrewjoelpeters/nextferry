@@ -180,7 +180,8 @@ def test_drive_on_entry_uses_only_local_collector_artifacts(
     assert client.get("/live/outlook.json").status_code == 503
     (tmp_path / "outlook.json").write_text('{"sailings":[]}')
     assert 'href="/drive-on"' in client.get("/").text
-    assert "Selected sailing" in client.get("/drive-on").text
+    assert 'aria-label="Full timetable"' in client.get("/drive-on").text
+    assert 'id="map"' in client.get("/map").text
     assert client.get("/live/outlook.json").json() == {"sailings": []}
     assert client.get("/live/ferry.db").status_code == 404
 

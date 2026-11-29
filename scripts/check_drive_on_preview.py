@@ -35,11 +35,9 @@ def main():
         if args.screenshot:
             page.screenshot(path=args.screenshot)
         page.locator(".dates button").nth(2).click()
-        expect(page.locator("#hero")).to_be_empty()
+        expect(page.locator("#rows details")).to_have_count(0)
         page.select_option("#route", "8")
-        page.locator(".srow").nth(4).click()
-        expect(page.locator(".srow").nth(4)).to_have_attribute("aria-pressed", "true")
-        expect(page.locator("#hero")).to_be_focused()
+        expect(page.locator(".srow").nth(4)).to_be_visible()
         assert page.locator(".srow").count() > 3
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         page.evaluate("""() => {

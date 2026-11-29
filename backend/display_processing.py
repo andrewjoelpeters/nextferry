@@ -1,11 +1,11 @@
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from .config import ROUTES
 from .database import get_departed_sailing_space
 from .fill_predictor import fill_predictor
-from .replay import current_time
+from .replay import PT, current_time
 from .serializers import EtaBoundedTrace, RouteSchedule
 from .utils import format_delay_text, format_time_until
 
@@ -250,10 +250,56 @@ def _format_vessel_status(sailing) -> dict:
         return result
 
 
+def _space_outlook(row, delayed):
+    """Keep a reported count, estimate and historical reading distinguishable."""
+
+    def clock(stamp):
+        return datetime.fromtimestamp(stamp, PT).strftime("%I:%M %p").lstrip("0")
+
+    state, points = row["state"], row.get("points", [])
+    label = ""
+    detail = ""
+    historical = row["remaining"] is None
+    if state == "cancelled":
+        label = "Cancelled"
+    elif historical:
+        if points:
+            stamp, count = points[-1]
+            label = "Current car space unknown"
+            detail = f"Last reported: {count} car space{'s' if count != 1 else ''} at {clock(stamp)}"
+        elif delayed or row.get("availability") == "withheld":
+            label = "Current car space unknown"
+    elif state == "filling" and row["fill"]:
+        label = "Est. full " + clock(row["fill"])
+    elif state == "space":
+        label = "Space likely at departure"
+    elif state == "full":
+        label = "Reported full"
+
+    if not historical and points:
+        stamp, count = points[-1]
+        detail = (
+            f"WSDOT · {count} car space{'s' if count != 1 else ''} at {clock(stamp)}"
+        )
+        start, first_count = stamp, count
+        breaks = set(row.get("breaks", []))
+        for t, n in reversed(points[:-1]):
+            if start in breaks or start - t > 420 or stamp - t > 1800:
+                break
+            start, first_count = t, n
+        if first_count != count:
+            detail += f" ({first_count} at {clock(start)})"
+    return {"label": label, "history": historical, "detail": detail}
+
+
 def process_routes_for_display(
     routes_data: list[RouteSchedule],
     space_lookup: dict[tuple[int, int, str, str], dict] | None = None,
+    outlook=(),
 ):
+    signals = {
+        (r["origin"], r["destination"], r["scheduled"], r["vessel"]): r for r in outlook
+    }
     processed_routes = []
     for route in routes_data:
         processed_schedules = []
@@ -297,6 +343,23 @@ def process_routes_for_display(
                 # Final status prioritizes delay status if there is a delay
                 final_status = delay_status if sailing.delay_in_minutes else base_status
 
+                signal = (
+                    signals.get(
+                        (
+                            schedule.departing_terminal_id,
+                            schedule.arriving_terminal_id,
+                            int(sailing.scheduled_departure.timestamp()),
+                            sailing.vessel_name,
+                        )
+                    )
+                    if sailing.scheduled_departure and not sailing.departed
+                    else None
+                )
+                space_outlook = (
+                    _space_outlook(signal, (sailing.delay_in_minutes or 0) > 0)
+                    if signal
+                    else None
+                )
                 # Look up drive-up capacity
                 capacity = None
                 if sailing.departed and sailing.scheduled_departure:
@@ -332,6 +395,12 @@ def process_routes_for_display(
                             "cars_on_board": cars_on_board,
                             "percent": pct,
                         }
+                elif signal:
+                    count, total = signal["remaining"], signal.get("capacity")
+                    if count is not None:
+                        capacity = {"spaces": count, "total": total}
+                        if total:
+                            capacity["percent"] = round(100 * (1 - count / total))
                 elif space_lookup and sailing.scheduled_departure:
                     time_key = sailing.scheduled_departure.strftime("%Y-%m-%d %H:%M")
                     space_info = space_lookup.get(
@@ -409,7 +478,7 @@ def process_routes_for_display(
                     display_time_html = (
                         f'<span class="scheduled-part">{scheduled_time_str}</span>'
                         f' <span class="arrow-part">→</span> '
-                        f'<span class="estimated-part">{estimated_time_str}</span>'
+                        f'<span class="estimated-part">Est. {estimated_time_str}</span>'
                     )
                 else:
                     display_time = scheduled_time_str
@@ -446,6 +515,7 @@ def process_routes_for_display(
                     "vessel_detail_lines": vessel_detail_lines,
                     "inbound_detail_lines": inbound_detail_lines,
                     "capacity": capacity,
+                    "space_outlook": space_outlook,
                     "departing_terminal_name": schedule.departing_terminal_name,
                     "scheduled_departure_iso": (
                         sailing.scheduled_departure.isoformat()
@@ -466,6 +536,7 @@ def process_routes_for_display(
                 {
                     "departing_terminal_name": schedule.departing_terminal_name,
                     "arriving_terminal_name": schedule.arriving_terminal_name,
+                    "departing_terminal_id": schedule.departing_terminal_id,
                     "direction_header": f"{schedule.departing_terminal_name} → {schedule.arriving_terminal_name}",
                     "sailings": processed_sailings,
                 }

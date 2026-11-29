@@ -43,6 +43,31 @@ GITHUB_NEW_ISSUE_URL = "https://github.com/andrewjoelpeters/nextferry/issues/new
 _sailings_cache: dict[str, Any] | None = None
 
 
+def _build_sailings_cache() -> dict[str, Any]:
+    routes = get_next_sailings()
+    path = collector_output() / "outlook.json"
+    now = current_time()
+    stamp, interval = int(now.timestamp()), 30
+    rows = []
+    try:
+        snapshot = json.loads(path.read_text())
+        age = now.timestamp() - snapshot["now"]
+        if 0 <= age <= 2 * snapshot.get("interval", 60):
+            rows = snapshot["sailings"]
+            stamp, interval = snapshot["now"], snapshot.get("interval", 60)
+    except FileNotFoundError:
+        pass
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        logger.warning("Drive-on snapshot unavailable: %s", exc)
+    return {
+        "routes": process_routes_for_display(routes, get_sailing_space_lookup(), rows),
+        "last_updated": now.strftime("%I:%M:%S %p").lstrip("0"),
+        "cached_at": now,
+        "snapshot_time": stamp,
+        "poll_seconds": interval,
+    }
+
+
 async def update_sailings_cache():
     """Background task to update sailings cache every 30 seconds"""
     global _sailings_cache
@@ -51,19 +76,8 @@ async def update_sailings_cache():
         try:
             logger.info("Updating shared sailings cache")
 
-            def _build_cache():
-                routes_data = get_next_sailings()
-                space_lookup = get_sailing_space_lookup()
-                return process_routes_for_display(routes_data, space_lookup)
-
-            processed_routes = await asyncio.to_thread(_build_cache)
-
-            _sailings_cache = {
-                "routes": processed_routes,
-                "last_updated": current_time().strftime("%I:%M:%S %p").lstrip("0"),
-                "cached_at": current_time(),
-            }
-            logger.info(f"Cache updated with {len(processed_routes)} routes")
+            _sailings_cache = await asyncio.to_thread(_build_sailings_cache)
+            logger.info("Cache updated with %d routes", len(_sailings_cache["routes"]))
 
         except Exception as e:
             logger.error(f"Error updating sailings cache: {e}")
@@ -376,8 +390,23 @@ def collector_output():
 
 
 @app.get("/drive-on", response_class=HTMLResponse)
-async def drive_on_page():
-    return FileResponse("templates/drive_on.html", media_type="text/html")
+async def drive_on_page(request: Request):
+    return templates.TemplateResponse(
+        "index.html",
+        {"request": request, "view": "timetable", "drive_on_enabled": True},
+    )
+
+
+@app.get("/map", response_class=HTMLResponse)
+async def map_page(request: Request):
+    return templates.TemplateResponse(
+        "index.html",
+        {
+            "request": request,
+            "view": "map",
+            "drive_on_enabled": (collector_output() / "outlook.json").is_file(),
+        },
+    )
 
 
 @app.get("/live/{artifact}")
@@ -409,32 +438,25 @@ async def get_next_sailings_html(request: Request):
     """Return cached sailings data - same for all users"""
     logger.info("Serving shared sailings cache")
 
-    # If cache isn't ready yet (app just started), do one sync fetch
-    if _sailings_cache is None:
-        logger.info("Cache not ready, doing initial fetch")
-        try:
-            routes_data = get_next_sailings()
-            processed_routes = process_routes_for_display(routes_data)
-            return templates.TemplateResponse(
-                "next_sailings_fragment.html",
-                {
-                    "request": request,
-                    "routes": processed_routes,
-                    "last_updated": current_time().strftime("%I:%M:%S %p").lstrip("0"),
-                },
-            )
-        except Exception as e:
-            return templates.TemplateResponse(
-                "error_fragment.html", {"request": request, "error": str(e)}
-            )
+    try:
+        cache = (
+            _sailings_cache
+            if _sailings_cache is not None
+            else await asyncio.to_thread(_build_sailings_cache)
+        )
+    except Exception as exc:
+        return templates.TemplateResponse(
+            "error_fragment.html", {"request": request, "error": str(exc)}
+        )
 
-    # Serve from shared cache
+    replay_time = get_replay_time()
     return templates.TemplateResponse(
         "next_sailings_fragment.html",
         {
+            **cache,
             "request": request,
-            "routes": _sailings_cache["routes"],
-            "last_updated": _sailings_cache["last_updated"],
+            "replay_now": int(replay_time.timestamp()) if replay_time else None,
+            "drive_on_enabled": (collector_output() / "outlook.json").is_file(),
         },
     )
 

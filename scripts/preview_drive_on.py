@@ -102,15 +102,17 @@ def main():
             args.database.resolve().as_uri() + "?mode=ro", uri=True
         ) as db:
             samples = {"Recorded outlook": load_replay(db, int(dt.timestamp()))}
-    template = (ROOT / "templates/drive_on.html").read_text()
-    template = template.replace('<a href="/">Next sailings</a>', "")
+    # Standalone fixture for offline timetable checks. The interactive app replay
+    # uses the regular navigation and server routes.
+    styles = (ROOT / "static/style.css").read_text()
+    fragment = (ROOT / "templates/drive_on.html").read_text()
     data = json.dumps(samples).replace("<", "\\u003c")
-    template = template.replace(
-        "<!-- REPLAY_CONTROLS -->",
-        '<div class="fixture"><label>Replay scenario <select id="replay"></select></label></div><script>window.REPLAYS='
-        + data
-        + "</script>",
-    )
+    template = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Timetable replay · Next Ferry</title><style>{styles}</style></head>
+<body><header><h1>When's the Next Ferry?</h1></header>
+<main><label class="fixture">Replay scenario <select id="replay"></select></label>
+<script>window.REPLAYS={data}</script>{fragment}</main></body></html>"""
     script = """const select=document.getElementById('replay');
 for(const label of Object.keys(REPLAYS)) select.add(new Option(label,label));
 select.onchange=()=>{({live,week}=REPLAYS[select.value]);day=live.day;selected=null;route.value='3';

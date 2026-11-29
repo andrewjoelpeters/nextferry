@@ -113,7 +113,7 @@ def collect_once(*, persist_history: bool = True) -> dict[str, Any]:
     return artifacts
 
 
-def _collect_cycle(persist_history):
+def _collect_cycle(persist_history, interval_override=None):
     """Fetch WSDOT data and build the live artifacts.
 
     Raises if vessel or sailing data cannot be fetched so the caller can keep
@@ -133,22 +133,29 @@ def _collect_cycle(persist_history):
     routes_data = get_next_sailings(
         vessel_positions=vessels, schedules_by_route=schedules
     )
-    processed_routes = process_routes_for_display(routes_data, space_lookup)
-
     generated_at = current_time()
     last_updated = generated_at.strftime("%I:%M:%S %p").lstrip("0")
-
-    html = _templates.get_template("next_sailings_fragment.html").render(
-        routes=processed_routes,
-        last_updated=last_updated,
-        report_url="/report-prediction-error",
-    )
-    ferry_data = build_ferry_data(vessels)
 
     with closing(get_connection()) as conn:
         outlook = build_outlook(
             conn, routes_data, terminals, int(generated_at.timestamp())
         )
+
+    interval = (
+        max(1, interval_override)
+        if interval_override is not None
+        else poll_interval(generated_at, vessels, schedules, schedule_requested_at)
+    )
+    processed_routes = process_routes_for_display(routes_data, space_lookup, outlook)
+    html = _templates.get_template("next_sailings_fragment.html").render(
+        routes=processed_routes,
+        last_updated=last_updated,
+        drive_on_enabled=True,
+        snapshot_time=int(generated_at.timestamp()),
+        poll_seconds=interval,
+        report_url="/report-prediction-error",
+    )
+    ferry_data = build_ferry_data(vessels)
 
     history_written = False
     if persist_history:
@@ -170,6 +177,7 @@ def _collect_cycle(persist_history):
     artifacts = {
         "outlook.json": {
             "now": int(generated_at.timestamp()),
+            "interval": interval,
             "day": service_day,
             "sailings": outlook,
             "today": timetable_rows(schedules.values()),
@@ -185,7 +193,7 @@ def _collect_cycle(persist_history):
     }
     return (
         artifacts,
-        poll_interval(generated_at, vessels, schedules, schedule_requested_at),
+        interval,
         history_written,
     )
 
@@ -366,15 +374,10 @@ def main(argv: list[str] | None = None) -> None:
             timetable_job = timetable_executor.submit(publish_week)
         try:
             artifacts, suggested_interval, history_written = _collect_cycle(
-                not args.no_history and started >= next_history
+                not args.no_history and started >= next_history, args.interval
             )
             if history_written:
                 next_history = started + HISTORY_SECONDS
-            artifacts["outlook.json"]["interval"] = (
-                max(1, args.interval)
-                if args.interval is not None
-                else suggested_interval
-            )
             write_local(artifacts, args.output_dir)
             if publisher:
                 publisher.publish(artifacts)

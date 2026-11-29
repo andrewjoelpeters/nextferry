@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Next Ferry</title>
+    <title>{% if view == 'map' %}Map · {% elif view == 'timetable' %}Timetable · {% endif %}Next Ferry</title>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>⛴️</text></svg>">
     <link rel="manifest" href="/static/manifest.json">
     <meta name="theme-color" content="#00643c">
@@ -13,9 +13,11 @@
     <meta name="apple-mobile-web-app-title" content="Next Ferry">
     <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
     <link rel="stylesheet" href="/static/style.css?v={{ asset_version }}">
-    <!-- Leaflet CSS for mapping -->
+    {% if view == 'map' %}
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-    <!-- HTMX - this is the magic! -->
+    {% endif %}
+    <!-- HTMX refreshes live sailings -->
     <script src="https://unpkg.com/htmx.org@1.9.10"></script>
     <!-- Ferry arrival alerts -->
     <script src="/static/alerts.js?v={{ asset_version }}" defer></script>
@@ -25,62 +27,18 @@
         <h1>When's the Next Ferry?</h1>
     </header>
 
-    <!-- Sync group: ensures a tab click cancels any in-flight request -->
-    <div id="tab-sync" hx-sync="this:replace">
-
-    <!-- Tab Navigation using HTMX -->
-    <nav class="tab-nav">
-        <button class="tab-button active"
-                hx-get="/sailings-tab"
-                hx-target="#tab-content"
-                hx-indicator="#tab-loading"
-                onclick="setActiveTab(this)">
-            Next Sailings
-        </button>
-        <button class="tab-button"
-                hx-get="/map-tab"
-                hx-target="#tab-content"
-                hx-indicator="#tab-loading"
-                onclick="setActiveTab(this)">
-            Map
-        </button>
-        {% if drive_on_enabled %}<a class="tab-button drive-link" href="/drive-on">Drive-on</a>{% endif %}
+    <nav class="tab-nav" aria-label="Ferry views">
+        <a href="/" class="tab-button"{% if view not in ['map', 'timetable'] %} aria-current="page"{% endif %}>Next Sailings</a>
+        <a href="/map" class="tab-button"{% if view == 'map' %} aria-current="page"{% endif %}>Map</a>
+        {% if drive_on_enabled %}<a href="/drive-on" class="tab-button"{% if view == 'timetable' %} aria-current="page"{% endif %}>Timetable</a>{% endif %}
     </nav>
-
-    <!-- Tab loading indicator -->
-    <div id="tab-loading" class="htmx-indicator loading-state">
-        <div>Loading...</div>
-    </div>
-
-    <!-- Main content area where tabs will be loaded -->
-    <div id="tab-content"
-         hx-get="/sailings-tab"
-         hx-trigger="load">
-        <!-- Loading state - HTMX will replace this -->
-        <div class="loading-state">
-            <div>Loading...</div>
-        </div>
-    </div>
-
-    </div> <!-- /tab-sync -->
-    <!-- Leaflet JavaScript for mapping -->
-    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-    
+    <main id="tab-content">
+        {% if view == 'map' %}{% include "map_fragment.html" %}
+        {% elif view == 'timetable' %}{% include "drive_on.html" %}
+        {% else %}{% include "sailings_tab_fragment.html" %}{% endif %}
+    </main>
     <script>
-        // Register service worker for PWA installability
-        if ('serviceWorker' in navigator) {
-            navigator.serviceWorker.register('/sw.js');
-        }
-
-        // Simple tab switching function
-        function setActiveTab(clickedButton) {
-            // Remove active class from all tab buttons
-            document.querySelectorAll('.tab-button').forEach(btn => {
-                btn.classList.remove('active');
-            });
-            // Add active class to clicked button
-            clickedButton.classList.add('active');
-        }
+        if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js');
     </script>
 </body>
 </html>

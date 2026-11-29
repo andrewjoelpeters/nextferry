@@ -518,3 +518,48 @@ class TestBuildInboundDetailLines:
         eta_str = eta_time.strftime("%I:%M %p").lstrip("0")
         assert eta_str in lines[0]["text"]
         assert "Seattle" in lines[0]["text"]
+
+
+def test_drive_on_outlook_in_sailing_row():
+    from backend.collector import _templates
+
+    departure = datetime(2026, 6, 21, 15, tzinfo=PT)
+    sailing = _make_sailing(30, delay=10)
+    sailing.scheduled_departure = departure
+    route = _make_route([sailing])
+    stamp = int(departure.timestamp())
+    signal = {
+        "origin": 3,
+        "destination": 7,
+        "scheduled": stamp,
+        "vessel": sailing.vessel_name,
+        "remaining": 12,
+        "capacity": 144,
+        "state": "filling",
+        "fill": stamp - 600,
+        "points": [(stamp - 1200, 24), (stamp - 900, 12)],
+    }
+    template = _templates.get_template("next_sailings_fragment.html")
+
+    def render():
+        return template.render(
+            routes=process_routes_for_display([route], outlook=[signal]),
+            drive_on_enabled=True,
+        )
+
+    html = render()
+    assert 'href="/drive-on?origin=3"' in html
+    assert "12 car spaces" in html and "Est. full 2:50 PM" in html
+    assert "Est. 3:10 PM" in html and "10 min late" in html
+    assert "Report prediction issue" in html
+    assert "WSDOT · 12 car spaces at 2:45 PM (24 at 2:40 PM)" in html
+
+    signal.update(remaining=None, fill=None, state="unknown")
+    html = render()
+    assert "Current car space unknown" in html
+    assert "Last reported: 12 car spaces at 2:45 PM" in html
+    assert '<div class="capacity-bar"' not in html and "Est. full" not in html
+
+    signal["vessel"] = "Different vessel"
+    assert "Last reported:" not in render()
+    assert "Current car space unknown" in render()

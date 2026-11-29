@@ -153,7 +153,7 @@ def test_history_uses_elapsed_time_through_idle_and_active_polls(monkeypatch, tm
     attempts = []
     intervals = iter([600, 60, 60, 60, 60, 60, 60])
 
-    def cycle(due):
+    def cycle(due, interval_override):
         attempts.append((elapsed, due))
         return (
             {
@@ -184,3 +184,13 @@ def test_history_uses_elapsed_time_through_idle_and_active_polls(monkeypatch, tm
     with pytest.raises(StopIteration):
         collector.main(["--no-upload"])
     assert [seconds for seconds, due in attempts if due] == [0, 600, 900]
+
+
+def test_forecast_fragment_expires_with_configured_cadence(replay_collector):
+    from backend.collector import _collect_cycle
+
+    artifacts, interval, _ = _collect_cycle(False, interval_override=27)
+    outlook = artifacts["outlook.json"]
+    assert interval == outlook["interval"] == 27
+    assert f'data-snapshot-time="{outlook["now"]}"' in artifacts["next-sailings.html"]
+    assert 'data-poll-seconds="27"' in artifacts["next-sailings.html"]

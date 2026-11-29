@@ -100,7 +100,15 @@ Railway will then automatically build and deploy the application. The `startComm
 
 ### Drive-on outlook and replay
 
-Open a standalone local preview with no WSDOT key or map tiles:
+Start the full rider app with simulated sailings, vehicle-space observations, delay predictions and vessel positions. The preview uses a temporary database and needs no WSDOT key.
+
+```sh
+uv run python -m scripts.replay_app
+```
+
+Open [the local app](http://127.0.0.1:8765/). Switch between an overdue boat, a filling boat and a delayed crossing using the replay selector at the bottom. The case carries across Next Sailings, Map and Timetable. The basemap uses online tiles.
+
+To inspect an individual drive-on replay offline:
 
 ```sh
 uv run python -m scripts.preview_drive_on --output /tmp/nextferry-drive-on-preview.html

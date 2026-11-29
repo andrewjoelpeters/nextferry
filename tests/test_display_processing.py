@@ -352,9 +352,9 @@ class TestProcessRoutesForDisplay:
         assert "Departs · Est." in lines[1]["text"]
 
 
-class TestBuildVesselDetailLines:
-    def test_at_dock_formats_single_line(self):
-        from backend.display_processing import _build_vessel_detail_lines
+class TestVesselEvents:
+    def test_at_dock_pairs_events_and_times(self):
+        from backend.display_processing import _vessel_events
 
         vessel_info = {
             "vessel_status_key": "at_dock",
@@ -363,53 +363,43 @@ class TestBuildVesselDetailLines:
             "predicted_departure": "10:20 AM",
             "departure_time_label": "Est.",
         }
-        lines = _build_vessel_detail_lines(
-            vessel_info, "Seattle", "Bainbridge Island", False
-        )
-        assert len(lines) == 1
-        assert "9:55 AM" in lines[0]["text"]
-        assert "15m" in lines[0]["text"]
-        assert "Seattle" in lines[0]["text"]
-        assert "10:20 AM" in lines[0]["text"]
+        lines = _vessel_events(vessel_info, "Seattle", "Bainbridge Island", False)
+        assert lines == [
+            ("Docked Seattle", "9:55 AM (15m ago)"),
+            ("Departs Seattle", "Est. 10:20 AM"),
+        ]
 
-    def test_overdue_shows_three_lines(self):
-        from backend.display_processing import _build_vessel_detail_lines
+    def test_overdue_preserves_estimated_departure(self):
+        from backend.display_processing import _vessel_events
 
         vessel_info = {
             "vessel_status_key": "at_dock",
             "docked_at": "9:55 AM",
             "docked_duration": "30m",
             "predicted_departure": "10:05 AM",
+            "departure_time_label": "Est.",
             "overdue": True,
             "minutes_overdue": 20,
         }
-        lines = _build_vessel_detail_lines(
-            vessel_info, "Seattle", "Bainbridge Island", False
-        )
-        assert len(lines) == 3
-        assert lines[1]["css_class"] == "detail-overdue"
-        assert lines[2]["css_class"] == "overdue-alert"
-        assert "20m ago" in lines[2]["text"]
+        lines = _vessel_events(vessel_info, "Seattle", "Bainbridge Island", False)
+        assert lines[-1] == ("Departs Seattle", "Est. 10:05 AM")
 
     def test_en_route_names_arriving_terminal(self):
-        from backend.display_processing import _build_vessel_detail_lines
+        from backend.display_processing import _vessel_events
 
         vessel_info = {
             "vessel_status_key": "en_route",
             "left_dock": "9:30 AM",
             "departure_delay": "5 min late",
         }
-        lines = _build_vessel_detail_lines(
-            vessel_info, "Seattle", "Bainbridge Island", False
-        )
+        lines = _vessel_events(vessel_info, "Seattle", "Bainbridge Island", False)
         assert len(lines) == 1
-        assert "Bainbridge Island" in lines[0]["text"]
-        assert "5 min late" in lines[0]["text"]
+        assert lines[0] == ("Departed Bainbridge Island", "9:30 AM (5 min late)")
 
     def test_empty_vessel_info_returns_no_lines(self):
-        from backend.display_processing import _build_vessel_detail_lines
+        from backend.display_processing import _vessel_events
 
-        lines = _build_vessel_detail_lines({}, "Seattle", "Bainbridge Island", False)
+        lines = _vessel_events({}, "Seattle", "Bainbridge Island", False)
         assert lines == []
 
 

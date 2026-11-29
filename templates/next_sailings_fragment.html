@@ -84,18 +84,25 @@
                             {% if sailing.vessel_name %}
                             <span class="detail-item"><strong>{{ sailing.vessel_name }}</strong></span>
                             {% endif %}
-                            {% for line in sailing.vessel_detail_lines %}
-                            <span class="detail-item{% if line.css_class %} {{ line.css_class }}{% endif %}">{{ line.text }}</span>
-                            {% endfor %}
-                            {% if sailing.inbound_eta_display %}
+                            {% if sailing.inbound_eta_display or sailing.vessel_events %}
                             <dl class="leg-timeline">
+                                {% if sailing.inbound_eta_display %}
                                 {% if sailing.inbound_left_display %}
                                 <dt>Departed {{ sailing.inbound_origin|replace('Bainbridge Island', 'Bainbridge') }}</dt><dd>{{ sailing.inbound_left_display }}</dd>
                                 {% endif %}
                                 <dt>Arrives {{ schedule.departing_terminal_name|replace('Bainbridge Island', 'Bainbridge') }}</dt><dd>Est. {{ sailing.inbound_eta_display }}</dd>
                                 <dt>Departs {{ schedule.departing_terminal_name|replace('Bainbridge Island', 'Bainbridge') }}</dt><dd>Est. {{ sailing.estimated_departure }}</dd>
+                                {% else %}
+                                {% for event, time in sailing.vessel_events %}
+                                <dt>{{ event|replace('Bainbridge Island', 'Bainbridge') }}</dt><dd>{{ time }}</dd>
+                                {% endfor %}
+                                {% endif %}
                             </dl>
-                            {% else %}
+                            {% endif %}
+                            {% if sailing.vessel_info and sailing.vessel_info.overdue %}
+                            <span class="detail-item overdue-alert">Expected to depart {{ sailing.vessel_info.minutes_overdue }}m ago — status uncertain</span>
+                            {% endif %}
+                            {% if not sailing.inbound_eta_display %}
                             {% for line in sailing.inbound_detail_lines %}
                             <span class="detail-item{% if line.css_class %} {{ line.css_class }}{% endif %}">{{ line.text }}</span>
                             {% endfor %}

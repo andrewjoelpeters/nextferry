@@ -20,81 +20,33 @@ def _get_route_abbrev(departing_terminal_id: int) -> str:
     return "unknown"
 
 
-def _build_vessel_detail_lines(
+def _vessel_events(
     vessel_info: dict,
     departing_terminal_name: str,
     arriving_terminal_name: str,
     departed: bool,
-) -> list[dict]:
-    """Build pre-formatted detail lines for the outbound vessel's live status.
-
-    Returns a list of dicts with keys:
-      - ``text``: the display string
-      - ``css_class``: optional extra CSS class(es) for the span (empty string = none)
-    """
-    lines: list[dict] = []
-    if not vessel_info:
-        return lines
-
-    key = vessel_info.get("vessel_status_key")
-
-    if key == "at_dock":
-        docked_at = vessel_info.get("docked_at")
-        docked_duration = vessel_info.get("docked_duration")
-        predicted_departure = vessel_info.get("predicted_departure")
-        overdue = vessel_info.get("overdue")
-        minutes_overdue = vessel_info.get("minutes_overdue")
-
-        if overdue:
-            # Show dock time without expected departure, then two overdue lines
-            if docked_at:
-                dock_str = f"Docked at {docked_at}"
-                if docked_duration:
-                    dock_str += f" ({docked_duration} ago)"
-            else:
-                dock_str = "Docked"
-            lines.append({"text": dock_str, "css_class": ""})
-            if predicted_departure:
-                lines.append(
-                    {
-                        "text": f"Departs {departing_terminal_name} · Est. {predicted_departure}",
-                        "css_class": "detail-overdue",
-                    }
+) -> list[tuple[str, str]]:
+    """Pair each reported vessel event with its observed or expected time."""
+    events = []
+    if vessel_info.get("vessel_status_key") == "at_dock":
+        docked = vessel_info.get("docked_at")
+        if docked:
+            if duration := vessel_info.get("docked_duration"):
+                docked += f" ({duration} ago)"
+            events.append((f"Docked {departing_terminal_name}", docked))
+        if departure := vessel_info.get("predicted_departure"):
+            events.append(
+                (
+                    f"Departs {departing_terminal_name}",
+                    f"{vessel_info['departure_time_label']} {departure}",
                 )
-            lines.append(
-                {
-                    "text": f"Expected to depart {departing_terminal_name} {minutes_overdue}m ago — status uncertain",
-                    "css_class": "overdue-alert",
-                }
             )
-        else:
-            if docked_at:
-                dock_str = f"Docked at {docked_at}"
-                if docked_duration:
-                    dock_str += f" ({docked_duration} ago)"
-            else:
-                dock_str = "Docked"
-            if predicted_departure:
-                time_label = vessel_info["departure_time_label"]
-                dock_str += f". Departs {departing_terminal_name} · {time_label} {predicted_departure}"
-            lines.append({"text": dock_str, "css_class": ""})
-
-    elif key == "en_route":
-        left_dock = vessel_info.get("left_dock")
-        departure_delay = vessel_info.get("departure_delay")
-
-        if left_dock:
-            # Departed sailings left from the departing terminal; upcoming sailings
-            # have the vessel crossing from the arriving terminal toward us.
-            other_terminal = (
-                departing_terminal_name if departed else arriving_terminal_name
-            )
-            line = f"Departed {other_terminal} at {left_dock}"
-            if departure_delay:
-                line += f" ({departure_delay})"
-            lines.append({"text": line, "css_class": ""})
-
-    return lines
+    elif left := vessel_info.get("left_dock"):
+        origin = departing_terminal_name if departed else arriving_terminal_name
+        if delay := vessel_info.get("departure_delay"):
+            left += f" ({delay})"
+        events.append((f"Departed {origin}", left))
+    return events
 
 
 def _build_inbound_detail_lines(
@@ -488,7 +440,7 @@ def process_routes_for_display(
                     display_time_html = scheduled_time_str
 
                 vessel_info = _format_vessel_status(sailing)
-                vessel_detail_lines = _build_vessel_detail_lines(
+                vessel_events = _vessel_events(
                     vessel_info,
                     schedule.departing_terminal_name,
                     schedule.arriving_terminal_name,
@@ -515,7 +467,7 @@ def process_routes_for_display(
                     "departed": sailing.departed,
                     "has_delay": has_delay,
                     "vessel_info": vessel_info,
-                    "vessel_detail_lines": vessel_detail_lines,
+                    "vessel_events": vessel_events,
                     "inbound_detail_lines": inbound_detail_lines,
                     "inbound_origin": sailing.inbound_vessel_from_terminal,
                     "inbound_left_display": sailing.inbound_vessel_left_dock.strftime(

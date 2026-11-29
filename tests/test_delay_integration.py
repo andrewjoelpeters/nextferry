@@ -115,6 +115,8 @@ class TestEnRouteDelayed:
         assert "<dt>Departed Seattle</dt><dd>1:15 PM</dd>" in html
         assert "<dt>Arrives Bainbridge</dt><dd>Est. 2:20 PM</dd>" in html
         assert "<dt>Departs Bainbridge</dt><dd>Est. 2:30 PM</dd>" in html
+        assert "<dt>Docked Bainbridge</dt><dd>1:45 PM (15m ago)</dd>" in html
+        assert "<dt>Departs Bainbridge</dt><dd>Scheduled 2:55 PM</dd>" in html
         predictions = replay_client.get("/debug/predictions").json()["70"]["sailings"]
         returning = next(
             s for s in predictions if s["departing"] == "Bainbridge Island"

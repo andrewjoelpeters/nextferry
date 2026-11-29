@@ -23,6 +23,10 @@ final class Flow: XCTestCase {
         if label(safari,"Not Now").exists { label(safari,"Not Now").tap() }
         sleep(2)
         note(safari,"01-safari")
+        if !label(safari,"When's the Next Ferry?").exists && !safari.webViews.firstMatch.exists {
+            let field=safari.textFields.firstMatch
+            if field.exists { field.tap(); field.typeText("https://localhost:8443/\n");sleep(3) }
+        }
         let share = safari.buttons["ShareButton"].exists ? safari.buttons["ShareButton"] : safari.buttons["Share"]
         XCTAssertTrue(share.waitForExistence(timeout:8)); share.tap()
         sleep(2)
@@ -54,12 +58,15 @@ final class Flow: XCTestCase {
             if error.exists { note(web,"08-subscription-error") }
             web.terminate()
             XCUIDevice.shared.press(.home)
-            icon.tap()
-            sleep(3)
-            if !label(web,"Set arrival alert").isHittable { board.tap() }
-            label(web,"Set arrival alert").tap()
-            label(web,"Set alert").tap()
-            if allow.waitForExistence(timeout:2) { allow.tap() }
+            for _ in 0..<3 where !icon.isHittable { spring.swipeLeft() }
+            if icon.isHittable {
+                icon.tap()
+                sleep(3)
+                if !label(web,"Set arrival alert").isHittable && board.isHittable { board.tap() }
+                if label(web,"Set arrival alert").isHittable { label(web,"Set arrival alert").tap() }
+                if label(web,"Set alert").isHittable { label(web,"Set alert").tap() }
+                if allow.waitForExistence(timeout:2) { allow.tap() }
+            }
         }
         let ready = saved.waitForExistence(timeout:4)
         note(web,"08-registration-retry")

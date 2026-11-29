@@ -35,7 +35,7 @@ jobs:
           for i in {1..60}; do curl -fsS http://localhost:8789/ >/dev/null && break; sleep 1; done
           PYTHONPATH=. uv run --with playwright python ios-test/serve.py >/tmp/nf-test.log 2>&1 &
           for i in {1..30}; do curl -kfsS https://localhost:8443/ >/dev/null && break; sleep 1; done
-          xcrun simctl openurl "$PHONE" https://localhost:8443/
+          for i in 1 2 3; do xcrun simctl openurl "$PHONE" https://localhost:8443/ && break; sleep 3; done
           cd ios-test
           xcodegen generate
           xcodebuild -quiet -scheme Rider -destination "platform=iOS Simulator,id=$PHONE" -parallel-testing-enabled NO -resultBundlePath /tmp/nf-result test

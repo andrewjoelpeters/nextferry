@@ -63,7 +63,7 @@ def observations(db):
         latest.update(pending)
 
 
-def fit(rows):
+def fit(rows, *, guard_late_calls=False):
     groups = defaultdict(list)
     for route, trip, received, clock, band, actual in rows:
         if band and actual and max(received, actual, trip[-1]) < TRAIN_END:
@@ -77,6 +77,18 @@ def fit(rows):
             if len(key) == 1:
                 raise ValueError("Insufficient route history")
             return offset(key[:-1])
+        if guard_late_calls:
+            # Clock errors already over two minutes late do not cross the threshold again.
+            allowed = [
+                minutes
+                for minutes in range(9)
+                if not any(
+                    -remaining <= 2 < minutes - remaining for remaining in values
+                )
+            ]
+            return min(
+                allowed, key=lambda minutes: sum(abs(minutes - r) for r in values)
+            )
         return min(8, max(0, round(values[(len(values) - 1) // 3])))
 
     return {
@@ -85,19 +97,25 @@ def fit(rows):
     }
 
 
-def evaluate(rows, offsets):
+def evaluate(rows, offsets, guarded=None):
     results = []
     for route in _TURNAROUND_FLOOR:
         eligible = [r for r in rows if r[0] == route and r[1][-1] >= TEST_START]
         paired = [r for r in eligible if r[4] and r[5] is not None]
-        for model in ("clock", "fixed", "inbound"):
+        models = ["clock", "fixed", "inbound"]
+        if guarded is not None:
+            models.extend(["one_minute", "guarded"])
+        for model in models:
             errors = []
             for _, _, _, clock, (_, age, delay), actual in paired:
-                extra = {
+                choices = {
                     "clock": 0,
                     "fixed": 2 if route == "sea-bi" else 5,
                     "inbound": offsets[route][age][delay],
-                }[model]
+                }
+                if guarded is not None:
+                    choices.update(one_minute=1, guarded=guarded[route][age][delay])
+                extra = choices[model]
                 errors.append((clock - actual) / 60 + extra)
             results.append(
                 dict(
@@ -125,16 +143,24 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("training_index", type=Path)
     parser.add_argument("--test-index", type=Path)
+    parser.add_argument(
+        "--tradeoff",
+        action="store_true",
+        help="Compare one minute and a fit constrained by training late calls",
+    )
     args = parser.parse_args()
     training = load(args.training_index)
     offsets = fit(training)
-    print(
-        json.dumps(
-            dict(
-                offsets=offsets,
-                results=evaluate(
-                    load(args.test_index) if args.test_index else training, offsets
-                ),
-            )
+    guarded = fit(training, guard_late_calls=True) if args.tradeoff else None
+    test = load(args.test_index) if args.test_index else training
+    report = dict(offsets=offsets, results=evaluate(test, offsets, guarded))
+    if guarded is not None:
+        first = {}
+        for row in test:  # observations() yields rows in receipt order.
+            if row[4] and row[5] is not None:
+                first.setdefault((row[0], row[1]), row)
+        report["guarded_offsets"] = guarded
+        report["first_paired_poll_per_sailing"] = evaluate(
+            first.values(), offsets, guarded
         )
-    )
+    print(json.dumps(report))

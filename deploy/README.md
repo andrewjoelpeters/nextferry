@@ -31,3 +31,14 @@ Using visudo, allow the deploy identity's OS Login POSIX username to execute thi
 In GitHub Actions choose **CI → Run workflow**, use the main branch and enter the numeric run ID of a previous successful production push. The workflow deploys that run's saved bundle and exact collector SHA. A run can be retried after credentials or network issues are fixed.
 
 If dependency sync or service startup fails, the VM helper restores its previous checkout and starts the service. A later publication or browser failure marks the deployment failed. Inspect the failed step and use the previous successful run to restore both components. Before the first automated release, or after artifact expiry, use the existing manual process: activate the previous merge commit on the VM, rebuild the Worker from that same commit, run Wrangler, and check fresh live data. Recovery preserves SQLite data and requires backward-compatible schema changes.
+
+## Arrival alerts
+
+The collector creates its VAPID signing key in the existing persistent SQLite database.
+Preserve this database across releases and backups. The public key and dated sailing
+IDs travel with the live snapshot. The Worker saves browser subscriptions under
+`private-alerts/` in the existing R2 bucket. Keep direct public bucket access
+disabled and serve only the Worker’s public live routes. The collector lists the
+private prefix once per feed cycle, reads subscriptions for inbound trips, and
+replaces accepted or invalid subscriptions with empty markers until expiry.
+This uses the existing VM, Worker, and R2 quotas with no additional service.

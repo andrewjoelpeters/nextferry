@@ -17,6 +17,8 @@ CAMERAS = {
     "toll_booths": "104vc02466",
     "terminal": "104vc02465",
 }
+# Observed WSDOT "image is currently unavailable" JPEG, returned with HTTP 200.
+UNAVAILABLE_FRAME = "4ec5b923ec73aa4452364598e206cc7f32f665d7a9c28b0903e0d74c9c8a2bc1"
 RETENTION_SECONDS = 14 * 86400
 MAX_FRAME_BYTES = 256 * 1024
 MIN_FREE_BYTES = 2 * 1024**3
@@ -73,8 +75,11 @@ def archive_cameras(path):
                 frame = None
             received = int(time.time())
             digest = hashlib.sha256(frame).hexdigest() if frame else None
+            if digest == UNAVAILABLE_FRAME:
+                digest = None
+                logger.warning("Kingston %s camera displays the WSDOT outage card", camera)
             with db:
-                if frame:
+                if digest:
                     db.execute(
                         "INSERT OR IGNORE INTO frames VALUES (?,?)", (digest, frame)
                     )

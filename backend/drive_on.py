@@ -115,6 +115,19 @@ def build_outlook(conn, routes, terminals, now):
                 )
                 if cancelled:
                     state, fill, count, points = "cancelled", None, None, []
+                # Evaluate the overdue-clock challenger only when the published
+                # estimate is in the current minute and the live assignment is docked.
+                shadow = None
+                if (
+                    sailing.vessel_at_dock
+                    and dep < now
+                    and 0 <= now - predicted < 60
+                    and not cancelled
+                    and availability not in ("ambiguous", "reassigned")
+                ):
+                    extra = {(3, 7): 2, (7, 3): 2, (8, 12): 5, (12, 8): 5}.get(key[:2])
+                    if extra is not None:
+                        shadow = predicted + extra * 60
                 result.append(
                     dict(
                         origin=key[0],
@@ -123,6 +136,7 @@ def build_outlook(conn, routes, terminals, now):
                         vessel=key[3],
                         observed=now,
                         departure=predicted,
+                        **({"dock_candidate": shadow} if shadow is not None else {}),
                         remaining=count,
                         capacity=capacity,
                         state=state,
@@ -149,6 +163,14 @@ def record_outlook(conn, rows):
         VALUES (:origin,:destination,:scheduled,:vessel,:observed,:departure,:remaining,:capacity,:state,:fill,:version,:availability)
     """,
         rows,
+    )
+    conn.executemany(
+        """
+        INSERT OR IGNORE INTO dock_dwell_shadow
+          (origin,destination,scheduled,vessel,observed,departure,candidate,version)
+        VALUES (:origin,:destination,:scheduled,:vessel,:observed,:departure,:dock_candidate,'remaining-dwell-v1')
+    """,
+        (row for row in rows if "dock_candidate" in row),
     )
 
 

@@ -37,6 +37,7 @@ def test_real_late_boat_replay_keeps_last_valid_observation(tmp_path, monkeypatc
         vessel_name="Wenatchee",
         delay_in_minutes=10,
         departed=False,
+        vessel_at_dock=True,
     )
     routes = [
         S(
@@ -73,6 +74,36 @@ def test_real_late_boat_replay_keeps_last_valid_observation(tmp_path, monkeypatc
     arrival.drive_up_space_count = 0
     hidden = build_outlook(conn, routes, terminals, now)[0]
     assert hidden["remaining"] is None and hidden["availability"] == "withheld"
+    shadow_row = build_outlook(conn, routes, [], int(dep.timestamp()) + 600)[0]
+    assert shadow_row["dock_candidate"] == shadow_row["departure"] + 120
+    record_outlook(conn, [shadow_row])
+    assert (
+        conn.execute("SELECT candidate-departure FROM dock_dwell_shadow").fetchone()[0]
+        == 120
+    )
+    from scripts.backtest_overdue_dock import prospective
+
+    assert prospective(conn)[0]["resolved"] == 0
+    conn.execute(
+        """INSERT INTO sailing_events(vessel_id,vessel_name,departing_terminal_id,
+        arriving_terminal_id,scheduled_departure,actual_departure,delay_minutes,
+        day_of_week,hour_of_day) VALUES(37,'Wenatchee',3,7,?,?,22,0,15)""",
+        (
+            dep.isoformat(),
+            datetime.fromtimestamp(int(dep.timestamp()) + 1320, dep.tzinfo).isoformat(),
+        ),
+    )
+    scored = prospective(conn)[0]
+    assert (
+        scored["resolved"] == 1
+        and scored["published_mae"] == 12
+        and scored["candidate_mae"] == 10
+    )
+    sailing.vessel_at_dock = False
+    assert (
+        "dock_candidate"
+        not in build_outlook(conn, routes, [], int(dep.timestamp()) + 600)[0]
+    )
     sailing.vessel_name = "Tacoma"
     assert build_outlook(conn, routes, terminals, now)[0]["points"] == []
     conn.close()
@@ -290,6 +321,7 @@ def _capacity_sailing(epoch, vessel="Wenatchee"):
         scheduled_departure=datetime.fromtimestamp(epoch, PT),
         vessel_name=vessel,
         departed=False,
+        vessel_at_dock=True,
         delay_in_minutes=0,
     )
 

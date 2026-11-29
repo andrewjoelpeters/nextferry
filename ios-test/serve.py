@@ -33,12 +33,15 @@ class Proxy(BaseHTTPRequestHandler):
     def serve(self):
         if self.path=='/_dispatch':
             raw['vessels'][0]['Eta']=f'/Date({int((time.time()+240)*1000)}{datetime.now(PT):%z})/'
+            active=sum(row['Size']>0 for page in bucket.paginate(Prefix="private-alerts/live/") for row in page['Contents'])
+            print("Closed-app dispatch; active subscriptions:", active, flush=True)
             dispatch(SimpleNamespace(client=bucket,prefix='live',bucket='nextferry-live'),key,snapshot()['meta.json'],time.time)
             self.send_response(200);self.end_headers();return
         body=self.rfile.read(int(self.headers.get('Content-Length',0)))
         headers={k:v for k,v in self.headers.items() if k.lower() not in ('host','accept-encoding')}
         if headers.get('Origin')=='https://localhost:8443':headers['Origin']='http://localhost:8789'
         r=requests.request(self.command,'http://localhost:8789'+self.path,data=body,headers=headers)
+        if self.path == "/api/arrival-alert": print("Worker alert endpoint:",r.status_code,flush=True)
         self.send_response(r.status_code)
         for k in ('Content-Type','Cache-Control','ETag','Service-Worker-Allowed'):
             if k in r.headers:self.send_header(k,r.headers[k])

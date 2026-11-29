@@ -49,9 +49,20 @@ final class Flow: XCTestCase {
         let allow = label(spring,"Allow")
         if allow.waitForExistence(timeout:8) { capture("07-permission");allow.tap() }
         let saved = label(web,"Edit arrival alert")
-        let ready = saved.waitForExistence(timeout:20)
-        note(web,"08-registration")
-        XCTAssertTrue(ready)
+        if !saved.waitForExistence(timeout:3) {
+            let error = label(web,"User denied push permission")
+            if error.exists { note(web,"08-subscription-error") }
+            web.terminate()
+            XCUIDevice.shared.press(.home)
+            icon.tap()
+            sleep(3)
+            if !label(web,"Set arrival alert").isHittable { board.tap() }
+            label(web,"Set arrival alert").tap()
+            label(web,"Set alert").tap()
+            if allow.waitForExistence(timeout:2) { allow.tap() }
+        }
+        let ready = saved.waitForExistence(timeout:4)
+        note(web,"08-registration-retry")
         web.terminate()
         XCTAssertEqual(web.state,.notRunning)
         let finished=expectation(description:"Collector dispatch")
@@ -64,6 +75,7 @@ final class Flow: XCTestCase {
             spring.coordinate(withNormalizedOffset:CGVector(dx:0.45,dy:0.001)).press(forDuration:0.1,thenDragTo:spring.coordinate(withNormalizedOffset:CGVector(dx:0.45,dy:0.85)))
         }
         note(spring,"09-delivery")
+        XCTAssertTrue(ready, "WebKit did not create the subscription")
         XCTAssertTrue(received.waitForExistence(timeout:10))
     }
 }

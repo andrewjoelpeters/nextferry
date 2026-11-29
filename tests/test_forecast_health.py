@@ -39,6 +39,26 @@ def test_monitor_compares_costly_errors_only_at_matching_lead(tmp_path):
     html, alerts = render(days)
     assert "<td>2 / 3</td>" in html
     assert len(alerts) == 1 and "15-minute false room rate 10.0%" in alerts[0]
+    for leads in days.values():
+        for row in leads.values():
+            row.update(
+                source="published",
+                timetable_slots=2,
+                timetable_issued=0,
+                timetable_no_recent_publication=0,
+                timetable_no_recent_row=2,
+                timetable_direction_minutes=5760,
+                timetable_possible_direction_minutes=5760,
+            )
+    days[last][15]["timetable_direction_minutes"] = 0
+    _, no_timetable = render(days)
+    assert any(
+        "No dated timetable evidence at 15-minute" in warning
+        for warning in no_timetable
+    )
+    assert not any(
+        "No dated timetable evidence at 5-minute" in warning for warning in no_timetable
+    )
     days[last][5].update(fill_time_bracketed=1, fill_time_issued=1)
     _, incomplete = render(days)
     assert any("fill_time_median_bracket_minutes" in warning for warning in incomplete)

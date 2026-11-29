@@ -44,14 +44,14 @@
 
 body {
     font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif;
-    background: linear-gradient(to bottom, var(--wave-foam), #f8fafc);
+    background: #f6f8fa;
     color: var(--ocean-midnight);
     line-height: 1.4;
     -webkit-font-smoothing: antialiased;
     min-height: 100vh;
 }
 
-:root { --app-bar-height: 58px; }
+:root { --app-bar-height: 52px; }
 .app-bar {
     position: sticky;
     top: 0;
@@ -75,7 +75,7 @@ header h1 { font-size: var(--text-base); color: var(--ocean-deep); letter-spacin
     padding: var(--md) var(--xl);
     border: none;
     background: transparent;
-    border-radius: 50px;
+    border-radius: 0;
     font-size: var(--text-sm);
     font-weight: 600;
     color: var(--deck-gray);
@@ -86,8 +86,10 @@ header h1 { font-size: var(--text-base); color: var(--ocean-deep); letter-spacin
 }
 
 .tab-button[aria-current="page"] {
-    background: var(--ocean-deep);
-    color: white;
+    color: var(--ocean-deep);
+    text-decoration: underline;
+    text-decoration-thickness: 2px;
+    text-underline-offset: .45em;
 }
 
 /* Main container */
@@ -152,11 +154,40 @@ header h1 { font-size: var(--text-base); color: var(--ocean-deep); letter-spacin
 }
 
 .terminal-card {
-    border: 1px solid rgba(0, 0, 0, 0.05);
-    border-radius: var(--lg);
     background: white;
-    overflow: hidden;
 }
+
+.route-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem;
+    padding: .25rem var(--lg);
+    border-bottom: 1px solid #dce3e9;
+}
+.route-heading h2 {
+    font-size: 1.075rem;
+    line-height: 1.3;
+    font-weight: 650;
+    letter-spacing: -.02em;
+}
+.route-heading h2 span { color: #687d90; font-weight: 400; }
+.reverse-direction {
+    display: inline-flex;
+    align-items: center;
+    gap: .3rem;
+    min-height: 44px;
+    flex-shrink: 0;
+    border: 0;
+    padding: 0 .25rem;
+    background: transparent;
+    color: #385770;
+    font: inherit;
+    font-size: .8125rem;
+    cursor: pointer;
+}
+.reverse-direction:hover { text-decoration: underline; }
+#sailings-content > .deck-key { justify-content: flex-start; padding-inline: var(--lg); }
 
 .terminal-card.direction-hidden {
     display: none;
@@ -785,7 +816,7 @@ header h1 { font-size: var(--text-base); color: var(--ocean-deep); letter-spacin
 }
 .space-trend { display: block; }
 .timetable { max-width: 760px; }
-.timetable .route-title { text-align: left; }
+.timetable .route-title { text-align: left; background: white; color: var(--ocean-midnight); }
 .timetable-heading, .tt-main, .tt-secondary {
     display: flex;
     align-items: baseline;
@@ -798,9 +829,9 @@ header h1 { font-size: var(--text-base); color: var(--ocean-deep); letter-spacin
 .timetable-heading small, .tt-secondary, .stamp { color: #495d70; font-size: var(--text-sm); }
 .timetable #route {
     font: inherit;
-    color: white;
+    color: inherit;
     border: 0;
-    background: var(--ocean-deep);
+    background: white;
     max-width: 100%;
     cursor: pointer;
 }
@@ -989,8 +1020,6 @@ header h1 { font-size: var(--text-base); color: var(--ocean-deep); letter-spacin
 .departure-clock .delay-offset { color: #854516; }
 .deck-key { display: flex; justify-content: flex-end; align-items: center; gap: .5rem; color: #536578; font-size: .75rem; }
 .deck-key .deck-signal { font-size: inherit; font-weight: 550; }
-.board-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: .25rem 1rem; margin-bottom: .65rem; }
-.board-heading h2 { font-size: 1.125rem; letter-spacing: -.025em; }
 @media (max-width: 360px) {
     .app-bar-inner { padding-inline: .65rem; }
     .tab-nav .tab-button { padding-inline: .65rem; }
@@ -1035,5 +1064,4 @@ header h1 { font-size: var(--text-base); color: var(--ocean-deep); letter-spacin
 .time-until-prominent, .sailing-readings { font-variant-numeric: tabular-nums; }
 @media (max-width: 360px) {
     .direction-btn { padding-inline: .35rem; }
-    .board-heading { align-items: flex-start; row-gap: .35rem; }
 }

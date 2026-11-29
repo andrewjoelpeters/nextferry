@@ -3,17 +3,16 @@
 {% endif %}
 {% for route in routes %}
 <div class="route-section" data-route="{{ route.route_name }}">
-    <h3 class="route-title">{{ route.route_name }}</h3>
-    <div class="direction-toggle" role="group" aria-label="Departure terminal for {{ route.route_name }}">
-        <span class="from-label" aria-hidden="true">From</span>
-        {% for schedule in route.schedules %}
-        <button class="direction-btn" data-terminal="{{ schedule.departing_terminal_name }}" data-origin="{{ schedule.departing_terminal_id }}" aria-label="From {{ schedule.departing_terminal_name }}">{{ "Bainbridge" if schedule.departing_terminal_name == "Bainbridge Island" else schedule.departing_terminal_name }}</button>
-        {% endfor %}
-    </div>
     <div class="terminals-grid">
 
         {% for schedule in route.schedules %}
-        <div class="terminal-card" data-departing="{{ schedule.departing_terminal_name }}">
+        <div class="terminal-card{% if not loop.first %} direction-hidden{% endif %}" data-origin="{{ schedule.departing_terminal_id }}" data-departing="{{ schedule.departing_terminal_name }}">
+            <div class="route-heading">
+                <h2 aria-label="From {{ schedule.departing_terminal_name }} to {{ schedule.arriving_terminal_name }}">{{ schedule.departing_terminal_name|replace('Bainbridge Island', 'Bainbridge') }} <span aria-hidden="true">→</span> {{ schedule.arriving_terminal_name|replace('Bainbridge Island', 'Bainbridge') }}</h2>
+                {% for reverse in route.schedules if reverse.departing_terminal_name == schedule.arriving_terminal_name %}
+                <button type="button" class="reverse-direction" data-terminal="{{ reverse.departing_terminal_name }}" data-origin="{{ reverse.departing_terminal_id }}" aria-label="Reverse direction, from {{ reverse.departing_terminal_name }} to {{ schedule.departing_terminal_name }}"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h13l-3-3M17 14H4l3 3"/></svg>Reverse</button>
+                {% endfor %}
+            </div>
             <div class="sailings-list">
 
                 {% if schedule.sailings %}
@@ -171,7 +170,7 @@
 </div>
 {% endfor %}
 
-<!-- Footer with last updated time -->
+{% include "deck_key.html" %}
 <div class="last-updated">
     <p>By <a href="https://github.com/andrewjoelpeters/nextferry">@andrewjoelpeters</a></p>
     Last updated: {{ last_updated }}
@@ -193,37 +192,18 @@
 
     function applyToggles() {
         document.querySelectorAll('.route-section').forEach(function(route) {
-            var routeName = route.dataset.route;
-            var prefs = getPrefs();
-            var selected = prefs[routeName];
-            var buttons = route.querySelectorAll('.direction-btn');
-            var cards = route.querySelectorAll('.terminal-card');
-            // A direction chosen in the full timetable also applies to Upcoming.
-            try {
-                const origin = sessionStorage.getItem('nextferry_origin');
-                const fromTimetable = Array.from(buttons).find(btn => btn.dataset.origin === origin);
-                if (fromTimetable) selected = fromTimetable.dataset.terminal;
-            } catch {}
-
-            // If no preference saved, default to first terminal
-            if (!selected && buttons.length > 0) {
-                selected = buttons[0].dataset.terminal;
-            }
-
-            buttons.forEach(function(btn) {
-                const active = btn.dataset.terminal === selected;
-                btn.classList.toggle('active', active);
-                btn.setAttribute('aria-pressed', String(active));
-            });
-
-            cards.forEach(function(card) {
-                card.classList.toggle('direction-hidden', card.dataset.departing !== selected);
-            });
+            const cards = Array.from(route.querySelectorAll('.terminal-card'));
+            let origin;
+            try { origin = sessionStorage.getItem('nextferry_origin'); } catch {}
+            const selected = cards.find(card => card.dataset.origin === origin)
+                || cards.find(card => card.dataset.departing === getPrefs()[route.dataset.route])
+                || cards[0];
+            cards.forEach(card => card.classList.toggle('direction-hidden', card !== selected));
         });
     }
 
     const root = document.querySelector('#sailings-content') || document.body;
-    root.querySelectorAll('.direction-btn').forEach(btn => btn.onclick = function() {
+    root.querySelectorAll('.reverse-direction').forEach(btn => btn.onclick = function() {
 
         var route = btn.closest('.route-section');
         var routeName = route.dataset.route;
@@ -235,6 +215,7 @@
         sessionStorage.setItem("nextferry_origin", btn.dataset.origin);
 
         applyToggles();
+        route.querySelector('.terminal-card:not(.direction-hidden) .reverse-direction')?.focus({preventScroll: true});
     });
 
     applyToggles();

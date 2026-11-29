@@ -1,10 +1,9 @@
 <div class="next-sailings-container">
-    <div class="board-heading"><h2>Upcoming sailings</h2>{% include "deck_key.html" %}</div>
     <div class="loading-state" id="sailings-load-error" hidden>
         <p role="status">Couldn’t load the sailing board.</p>
         <button type="button">Try again</button>
     </div>
-    <div id="sailings-content"
+    <div id="sailings-content" role="region" aria-label="Upcoming sailings"
          hx-get="/next-sailings"
          hx-trigger="load, retry, every 30s"
          hx-target="#sailings-content">
@@ -44,7 +43,7 @@
     board.addEventListener('htmx:beforeSwap', () => {
         openRows = new Set([...board.querySelectorAll('.sailing-item[open]')].map(sailingKey));
         const active = document.activeElement;
-        focusedDirection = active.matches('.direction-btn') ? directionKey(active) : null;
+        focusedDirection = active.matches('.reverse-direction') ? directionKey(active) : null;
         focusedRow = sailingKey(active.closest('.sailing-item'));
         focusedControl = controls.find(selector => active.matches(selector));
     });
@@ -55,7 +54,7 @@
         }
         error.hidden = true;
         if (focusedDirection) {
-            const button = [...board.querySelectorAll('.direction-btn')].find(btn => directionKey(btn) === focusedDirection);
+            const button = [...board.querySelectorAll('.reverse-direction')].find(btn => directionKey(btn) === focusedDirection);
             button?.focus({preventScroll: true});
         }
         for (const row of board.querySelectorAll('.sailing-item')) {

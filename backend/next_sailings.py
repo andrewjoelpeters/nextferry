@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 from backend.config import CROSSING_TIME_MINUTES, ROUTES
 
 from .database import get_docked_since
-from .replay import current_time
+from .replay import PT, current_time
 from .serializers import (
     DirectionalSailing,
     DirectionalSchedule,
@@ -41,11 +41,20 @@ def get_last_predictions() -> dict[int, dict]:
 # ---------------------------------------------------------------------------
 
 
+def _delay_service_day(when):
+    local = when.astimezone(PT) if when.tzinfo else when.replace(tzinfo=PT)
+    return (local - timedelta(hours=3)).date()
+
+
 def update_cached_delay(vessel: Vessel, delay: timedelta):
     for route in vessel.route_name:
         if route not in CACHED_DELAYS:
             CACHED_DELAYS[route] = {}
-        CACHED_DELAYS[route][vessel.vessel_position_num] = delay
+        CACHED_DELAYS[route][vessel.vessel_position_num] = (
+            vessel.vessel_id,
+            _delay_service_day(vessel.scheduled_departure),
+            delay,
+        )
 
 
 def get_cached_delay(vessel: Vessel) -> timedelta | None:
@@ -54,8 +63,14 @@ def get_cached_delay(vessel: Vessel) -> timedelta | None:
         return None
 
     route = vessel.route_name[0]
-    if route in CACHED_DELAYS:
-        return CACHED_DELAYS[route].get(vessel.vessel_position_num, None)
+    entry = CACHED_DELAYS.get(route, {}).get(vessel.vessel_position_num)
+    if entry:
+        vessel_id, service_day, delay = entry
+        if vessel_id == vessel.vessel_id and service_day == _delay_service_day(
+            vessel.scheduled_departure or current_time()
+        ):
+            return delay
+    return None
 
 
 def get_vessels_with_delays():

@@ -16,6 +16,14 @@ def check(page, base, scenario):
     expect(terminal).to_be_visible()
     board_cards = terminal.locator("details.sailing-item:not(.sailing-departed)")
     expect(board_cards).to_have_count(3)
+    if scenario == "departed":
+        expect(
+            terminal.locator('.sailing-departed[data-vessel="Walla Walla"] summary')
+        ).to_contain_text("1:10 PM")
+    if scenario == "missing":
+        map_feed = page.request.get(f"{base}/ferry-data?replay=missing").json()
+        boat = next(v for v in map_feed if v["VesselName"] == "Walla Walla")
+        assert boat["AtDock"] is False and boat["PredictedDeparture"] is None
     board = board_cards.evaluate_all("(rows) => rows.map(row => row.outerHTML)")
     for summary in board_cards.locator("summary").all():
         summary.click()
@@ -55,7 +63,7 @@ def main():
         for width in (320, 1100):
             page = browser.new_page(viewport={"width": width, "height": 850})
             page.set_default_timeout(7000)
-            for scenario in ("crossing", "filling", "overdue"):
+            for scenario in ("crossing", "filling", "overdue", "departed", "missing"):
                 check(page, args.base.rstrip("/"), scenario)
             page.close()
         browser.close()

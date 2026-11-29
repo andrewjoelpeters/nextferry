@@ -536,7 +536,10 @@ async def debug_cache_status():
         "last_updated": _sailings_cache["last_updated"],
         "cache_age_seconds": cache_age_seconds,
         "routes_count": len(_sailings_cache["routes"]),
-        "cached_delays": CACHED_DELAYS,
+        "cached_delays": {
+            route: {position: delay for position, (_, _, delay) in entries.items()}
+            for route, entries in CACHED_DELAYS.items()
+        },
     }
 
 

@@ -74,6 +74,43 @@ def _make_directional_sailing(minutes_from_now, position_num=1, vessel="Walla Wa
     )
 
 
+def test_delay_fallback_survives_a_missing_poll_but_not_a_relief_boat_or_new_service_day(
+    monkeypatch,
+):
+    from backend import next_sailings
+
+    now = datetime(2026, 7, 2, 23, 30, tzinfo=PT)
+    monkeypatch.setattr(next_sailings, "current_time", lambda: now)
+    monkeypatch.setattr(next_sailings, "CACHED_DELAYS", {})
+    vessel = _make_vessel(
+        at_dock=False, scheduled_departure=now - timedelta(minutes=20)
+    )
+    vessel.left_dock = vessel.scheduled_departure + timedelta(minutes=10)
+    monkeypatch.setattr(next_sailings, "get_vessel_positions", lambda: [vessel])
+    assert next_sailings.get_vessels_with_delays()[0].delay == timedelta(minutes=10)
+
+    vessel.left_dock = None
+    vessel.scheduled_departure = None
+    now = now.replace(day=3, hour=0)
+    assert next_sailings.get_vessels_with_delays()[0].delay == timedelta(minutes=10)
+    original = vessel
+    vessel = vessel.model_copy(update={"vessel_id": 2, "vessel_name": "Spokane"})
+    assert next_sailings.get_vessels_with_delays()[0].delay is None
+    vessel = original
+    now = now.replace(hour=2, minute=58)
+    vessel.scheduled_departure = now + timedelta(minutes=12)
+    assert next_sailings.get_vessels_with_delays()[0].delay is None
+    now = now.replace(hour=3, minute=0)
+    # An underway final crossing can still report its prior-day departure after 3am.
+    vessel.scheduled_departure = now - timedelta(minutes=20)
+    vessel.left_dock = now - timedelta(minutes=10)
+    assert next_sailings.get_vessels_with_delays()[0].delay == timedelta(minutes=10)
+    vessel.scheduled_departure = now + timedelta(minutes=30)
+    vessel.left_dock = None
+    vessel.at_dock = True
+    assert next_sailings.get_vessels_with_delays()[0].delay is None
+
+
 class TestGetRouteVessels:
     def test_filters_by_route(self):
         v1 = _make_vessel(route="sea-bi")
@@ -584,6 +621,24 @@ class TestEtaBoundedTraces:
             assert later.prediction_trace.source == "flat_propagation"
             assert later.delay_in_minutes == 10
             assert later.inbound_prediction_trace is None
+
+    def test_previous_crossings_eta_does_not_constrain_return(self):
+        vessel = self._make_en_route_vessel(delay_minutes=5, eta_offset_minutes=20)
+        vessel.delay = timedelta(minutes=5)
+        vessel.eta = vessel.left_dock - timedelta(minutes=1)
+        next_leg = _make_directional_sailing(20, vessel="Tacoma").model_copy(
+            update={
+                "departing_terminal_id": vessel.arriving_terminal_id,
+                "arriving_terminal_id": vessel.departing_terminal_id,
+                "departing_terminal_name": vessel.arriving_terminal_name,
+                "arriving_terminal_name": vessel.departing_terminal_name,
+            }
+        )
+        [returning] = get_next_sailings_by_boat({1: [next_leg]}, [vessel])[1]
+        assert returning.inbound_vessel_left_dock == vessel.left_dock
+        assert returning.inbound_vessel_eta is None
+        assert returning.inbound_prediction_trace is None
+        assert returning.delay_in_minutes == 5
 
     def test_future_sailing_cannot_inherit_unrelated_leg_eta(self):
         vessel = self._make_en_route_vessel(delay_minutes=5, eta_offset_minutes=20)

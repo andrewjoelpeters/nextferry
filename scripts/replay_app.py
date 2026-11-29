@@ -27,36 +27,34 @@ from backend.utils import parse_ms_date
 from tests.scenarios import (
     scenario_at_dock_overdue,
     scenario_en_route_delayed,
+    scenario_just_departed,
     scenario_multi_route,
+    scenario_null_fields,
 )
 
 CASES = {
     "overdue": ("At dock · 50 min late", scenario_at_dock_overdue),
     "filling": ("Loading · filling quickly", scenario_multi_route),
     "crossing": ("Underway · delayed crossing", scenario_en_route_delayed),
+    "departed": ("Just departed · on time", scenario_just_departed),
+    "missing": ("Underway · timing unavailable", scenario_null_fields),
 }
 
 
 def snapshot(case, folder):
     _, make_case = CASES[case]
-    raw = scenario_multi_route()
-    case_data = make_case()
-    raw["vessels"][:2] = case_data["vessels"][:2]
-    raw["schedules"].update(case_data["schedules"])
-    # The delay-test fixtures transpose these two terminal IDs. Use WSDOT's
-    # actual terminal IDs so the route links agree with the timetable.
-    for item in [
-        *raw["vessels"],
-        *(d for sched in raw["schedules"].values() for d in sched["TerminalCombos"]),
-    ]:
-        for key in ["DepartingTerminalID", "ArrivingTerminalID"]:
-            item[key] = {3: 7, 7: 3}.get(item[key], item[key])
+    raw = make_case()
+    # Include the second route only when its observations share this capture clock.
+    if case != "filling":
+        other = scenario_multi_route()
+        if other["captured_at"] == raw["captured_at"]:
+            raw["vessels"].extend(
+                v for v in other["vessels"] if "ed-king" in v["OpRouteAbbrev"]
+            )
+            raw["schedules"][6] = other["schedules"][6]
 
     vessel = raw["vessels"][0]
     origin, dest = vessel["DepartingTerminalID"], vessel["ArrivingTerminalID"]
-    scheduled = int(parse_ms_date(vessel["ScheduledDeparture"]).timestamp())
-    now = int(parse_ms_date(vessel["TimeStamp"]).timestamp())
-    last_seen = min(now, scheduled - 60)
     count = 12 if case == "filling" else 1
     if case == "filling":
         raw["sailing_space"] = [
@@ -85,21 +83,25 @@ def snapshot(case, folder):
         ]
     with closing(get_connection()) as conn:
         conn.execute("DELETE FROM drive_on_history")
-        for earlier in range(4):
-            conn.execute(
-                "INSERT INTO drive_on_history "
-                "(origin,destination,scheduled,vessel,observed,remaining,capacity) "
-                "VALUES(?,?,?,?,?,?,?)",
-                (
-                    origin,
-                    dest,
-                    scheduled,
-                    vessel["VesselName"],
-                    last_seen - earlier * 300,
-                    count + earlier * 15,
-                    188,
-                ),
-            )
+        if case in {"overdue", "filling"}:
+            scheduled = int(parse_ms_date(vessel["ScheduledDeparture"]).timestamp())
+            now = int(parse_ms_date(vessel["TimeStamp"]).timestamp())
+            last_seen = min(now, scheduled - 60)
+            for earlier in range(4):
+                conn.execute(
+                    "INSERT INTO drive_on_history "
+                    "(origin,destination,scheduled,vessel,observed,remaining,capacity) "
+                    "VALUES(?,?,?,?,?,?,?)",
+                    (
+                        origin,
+                        dest,
+                        scheduled,
+                        vessel["VesselName"],
+                        last_seen - earlier * 300,
+                        count + earlier * 15,
+                        188,
+                    ),
+                )
         conn.commit()
     path = folder / f"{case}.json"
     path.write_text(json.dumps(raw))

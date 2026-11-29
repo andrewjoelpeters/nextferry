@@ -271,12 +271,19 @@ def scenario_en_route_delayed():
     """Vessel en route Seattle→Bainbridge with a 5-minute delay.
 
     LeftDock(13:15) - ScheduledDeparture(13:10) = 5 min delay.
-    Flat-propagated to all future sailings.
+    The next Bainbridge departure is scheduled for its 14:20 arrival.
     """
     now = _now()
     sched = now.replace(hour=13, minute=10)
     left = sched + timedelta(minutes=5)  # 13:15
     eta = now + timedelta(minutes=20)  # 14:20
+    schedule = _sea_bi_schedule(now)
+    seattle, bainbridge = schedule["TerminalCombos"]
+    # Both vessels alternate shores. Walla Walla leaves Seattle at 13:10;
+    # its 14:20 sailing departs Bainbridge, as does Spokane's at 14:55.
+    slots = list(zip(seattle["Times"], bainbridge["Times"], strict=True))
+    seattle["Times"] = [trip for pair in slots[1::2] for trip in pair]
+    bainbridge["Times"] = [trip for pair in slots[::2] for trip in pair]
     return _scenario(
         vessels=[
             _vessel(
@@ -312,7 +319,7 @@ def scenario_en_route_delayed():
                 "sea-bi",
             ),
         ],
-        schedules={5: _sea_bi_schedule(now)},
+        schedules={5: schedule},
     )
 
 

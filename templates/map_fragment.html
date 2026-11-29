@@ -7,7 +7,7 @@
     <div id="ferry-info-panel" class="ferry-info-panel hidden">
         <div class="panel-header">
             <h3 id="ferry-name">Ferry Details</h3>
-            <button id="close-panel" class="close-button">&times;</button>
+            <button id="close-panel" class="close-button" aria-label="Close vessel details">&times;</button>
         </div>
         <div id="ferry-details" class="panel-content">
             <!-- Ferry details will be populated here -->
@@ -115,57 +115,15 @@ function updateFerryMarkers(ferries) {
 }
 
 function createFerryMarker(ferry) {
-    // Determine marker color based on ferry status
-    let markerColor = '#666';
-    
-    if (!ferry.InService) {
-        markerColor = '#dc3545'; // Red for out of service
-    } else if (ferry.AtDock) {
-        markerColor = '#ffc107'; // Yellow for at dock
-    } else {
-        markerColor = '#28a745'; // Green for underway
-    }
-    
-    // Get heading for directional arrow (default to 0 if not available)
-    const heading = ferry.Heading || 0;
-    
+    const phase = !ferry.InService ? 'off-service' : ferry.AtDock ? 'at-dock' : 'underway';
+    const heading = Number(ferry.Heading) || 0;
     const markerIcon = L.divIcon({
-        html: `
-            <div class="ferry-marker-icon" style="
-                width: 24px;
-                height: 24px;
-                position: relative;
-                transform: rotate(${heading}deg);
-                transform-origin: center;
-            ">
-                <!-- Pointed bow -->
-                <div style="
-                    width: 0;
-                    height: 0;
-                    border-left: 4px solid transparent;
-                    border-right: 4px solid transparent;
-                    border-bottom: 12px solid ${markerColor};
-                    position: absolute;
-                    top: 2px;
-                    left: 8px;
-                    filter: drop-shadow(0 2px 4px rgba(0,0,0,0.3));
-                "></div>
-                <!-- Rectangular body -->
-                <div style="
-                    width: 8px;
-                    height: 8px;
-                    background-color: ${markerColor};
-                    position: absolute;
-                    top: 12px;
-                    left: 8px;
-                "></div>
-            </div>
-        `,
+        html: `<span class="vessel-pin pin-${phase}" style="--heading:${heading}deg" aria-hidden="true"></span>`,
         className: 'ferry-marker',
         iconSize: [24, 24],
         iconAnchor: [12, 12]
     });
-    
+
     const marker = L.marker([ferry.Latitude, ferry.Longitude], {
         icon: markerIcon,
         title: ferry.VesselName
@@ -182,24 +140,24 @@ function createFerryMarker(ferry) {
 function showFerryDetails(ferry) {
     // Determine status
     let status = 'Unknown';
-    let statusClass = 'status-unknown';
+    let statusClass = '';
 
     if (!ferry.InService) {
         status = 'Out of Service';
-        statusClass = 'status-delayed';
+        statusClass = 'vessel-off-service';
     } else if (ferry.AtDock) {
         status = 'At Dock';
-        statusClass = 'status-on-time';
+        statusClass = 'vessel-at_dock';
     } else {
         status = 'Underway';
-        statusClass = 'status-early';
+        statusClass = 'vessel-en_route';
     }
 
     const formatTime = (dateStr) => {
         if (!dateStr) return 'N/A';
         try {
             const date = new Date(dateStr);
-            return date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+            return date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'America/Los_Angeles' });
         } catch {
             return 'N/A';
         }
@@ -213,24 +171,10 @@ function showFerryDetails(ferry) {
     };
 
     // Build context-specific details
-    let detailsHtml = `
-        <div class="detail-row">
-            <span class="detail-label">Status:</span>
-            <span class="route-status ${statusClass}">${status}</span>
-        </div>
-        <div class="detail-row">
-            <span class="detail-label">Route:</span>
-            <span>${ferry.OpRouteAbbrev?.join(', ') || 'Unknown'}</span>
-        </div>
-        <div class="detail-row">
-            <span class="detail-label">From:</span>
-            <span>${ferry.DepartingTerminalName || 'Unknown'}</span>
-        </div>
-        <div class="detail-row">
-            <span class="detail-label">To:</span>
-            <span>${ferry.ArrivingTerminalName || 'Unknown'}</span>
-        </div>
-    `;
+    const direction = document.createElement('strong');
+    direction.className = 'vessel-direction';
+    direction.textContent = [ferry.DepartingTerminalName, ferry.ArrivingTerminalName].filter(Boolean).join(' → ');
+    let detailsHtml = `<div class="vessel-overview">${direction.outerHTML}<span class="vessel-status ${statusClass}">${status}</span></div>`;
 
     if (ferry.InService && ferry.AtDock) {
         // At dock: show docked time, scheduled departure, predicted departure

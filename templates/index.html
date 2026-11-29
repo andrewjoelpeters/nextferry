@@ -28,9 +28,8 @@
     </header>
 
     <nav class="tab-nav" aria-label="Ferry views">
-        <a href="/" class="tab-button"{% if view not in ['map', 'timetable'] %} aria-current="page"{% endif %}>Next Sailings</a>
+        <a id="sailings-link" href="/" class="tab-button"{% if view != 'map' %} aria-current="page"{% endif %}>Sailings</a>
         <a href="/map" class="tab-button"{% if view == 'map' %} aria-current="page"{% endif %}>Map</a>
-        {% if drive_on_enabled %}<a href="/drive-on" class="tab-button"{% if view == 'timetable' %} aria-current="page"{% endif %}>Timetable</a>{% endif %}
     </nav>
     <main id="tab-content">
         {% if view == 'map' %}{% include "map_fragment.html" %}
@@ -38,6 +37,27 @@
         {% else %}{% include "sailings_tab_fragment.html" %}{% endif %}
     </main>
     <script>
+        // Returning from the map should reopen the same sailing date and direction.
+        {% if view == 'map' %}
+        window.addEventListener('pageshow', () => {
+            try {
+                const last = new URL(sessionStorage.getItem('nextferry_sailings_view') || '/', location.origin);
+                if (last.origin === location.origin && ['/', '/drive-on'].includes(last.pathname))
+                    document.getElementById('sailings-link').href = last.pathname + last.search;
+            } catch {}
+        });
+        {% else %}
+        window.addEventListener('pagehide', () => {
+            try {
+                const last = new URL(location.pathname, location.origin);
+                const selection = new URLSearchParams(location.search);
+                for (const key of ['origin', 'date']) {
+                    if (selection.has(key)) last.searchParams.set(key, selection.get(key));
+                }
+                sessionStorage.setItem('nextferry_sailings_view', last.pathname + last.search);
+            } catch {}
+        });
+        {% endif %}
         if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js');
     </script>
 </body>

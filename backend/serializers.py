@@ -169,9 +169,9 @@ class EtaBoundedTrace(BaseModel):
     turnaround_minutes: float
     """Turnaround constant used, in minutes."""
     turnaround_source: str
-    """Which turnaround bound was applied: 'p10_floor' or 'p75_ceiling'."""
+    """The active bound (p10/p75) or observed delay when neither bound applies."""
     predicted_departure: datetime
-    """Computed estimated departure time: predicted_arrival + turnaround."""
+    """The estimated departure, including any whole-minute rounding."""
     delay_minutes: int
     """Final predicted delay in whole minutes."""
 

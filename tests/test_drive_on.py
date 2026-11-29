@@ -179,8 +179,12 @@ def test_drive_on_entry_uses_only_local_collector_artifacts(
     monkeypatch.setenv("NEXTFERRY_LIVE_DIR", str(tmp_path))
     assert client.get("/live/outlook.json").status_code == 503
     (tmp_path / "outlook.json").write_text('{"sailings":[]}')
-    assert 'href="/drive-on"' in client.get("/").text
-    assert 'aria-label="Full timetable"' in client.get("/drive-on").text
+    home = client.get("/").text
+    assert 'id="sailings-link"' in home
+    assert 'class="tab-button">Timetable' not in home
+    planner = client.get("/drive-on").text
+    assert 'aria-label="Full timetable"' in planner
+    assert 'class="timetable-back" href="/"' in planner
     assert 'id="map"' in client.get("/map").text
     assert client.get("/live/outlook.json").json() == {"sailings": []}
     assert client.get("/live/ferry.db").status_code == 404

@@ -106,7 +106,7 @@ Start the full rider app with simulated sailings, vehicle-space observations, de
 uv run python -m scripts.replay_app
 ```
 
-Open [the local app](http://127.0.0.1:8765/). Switch between an overdue boat, a filling boat and a delayed crossing using the replay selector at the bottom. The case carries across Next Sailings, Map and Timetable. The basemap uses online tiles.
+Open [the local app](http://127.0.0.1:8765/). Switch between an overdue boat, a filling boat and a delayed crossing using the replay selector at the bottom. The case carries across Sailings and Map. Open **Full timetable** beneath a route to browse all seven service dates. The basemap uses online tiles.
 
 To inspect an individual drive-on replay offline:
 
@@ -137,4 +137,4 @@ uv run --script scripts/check_drive_on_preview.py /tmp/nextferry-drive-on-previe
 
 In continuous collection the previous completed service day's scores are written once to `backtests/YYYY-MM-DD.json` alongside the SQLite database. The report runs on the timetable worker, outside the live polling loop.
 
-The static build includes the rider page at `/drive-on` and links it from the main navigation. Update the collector before publishing the Worker so the two R2 objects exist for the first visit. To serve the same page locally with FastAPI, set `NEXTFERRY_LIVE_DIR` to the collector output directory (default `live/`). FastAPI shows the navigation link once that directory contains an outlook.
+The static build includes the full timetable at `/drive-on`. Each route on Sailings links to its selected direction. Update the collector before publishing the Worker so the two R2 objects exist for the first visit. To serve the same page locally with FastAPI, set `NEXTFERRY_LIVE_DIR` to the collector output directory (default `live/`). FastAPI shows the timetable links when a collector outlook is available.

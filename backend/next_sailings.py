@@ -1,6 +1,7 @@
 import logging
 from collections import defaultdict
 from datetime import datetime, timedelta
+from math import ceil
 from zoneinfo import ZoneInfo
 
 from backend.config import CROSSING_TIME_MINUTES, ROUTES
@@ -166,22 +167,29 @@ def predict_eta_bounded_delay(
     if p10 is None or p75 is None:
         return None
 
-    eta_floor = max(
-        0.0,
-        (eta + timedelta(minutes=p10) - scheduled_departure).total_seconds() / 60,
+    # Predictions are published in whole minutes. Rounding a minimum down
+    # would send riders an estimate earlier than the turnaround model permits.
+    floor_delay = max(
+        0,
+        ceil((eta + timedelta(minutes=p10) - scheduled_departure).total_seconds() / 60),
     )
-    if current_delay_minutes > _CEILING_THRESHOLD:
-        eta_ceiling = max(
-            0.0,
-            (eta + timedelta(minutes=p75) - scheduled_departure).total_seconds() / 60,
-        )
-        delay_minutes = round(max(eta_floor, min(current_delay_minutes, eta_ceiling)))
-        turnaround_used = p75
-        turnaround_source = "p75_ceiling"
+    ceiling_delay = max(
+        0,
+        round(
+            (eta + timedelta(minutes=p75) - scheduled_departure).total_seconds() / 60
+        ),
+    )
+    delay_minutes = round(current_delay_minutes)
+    if delay_minutes < floor_delay:
+        delay_minutes = floor_delay
+        turnaround_used, turnaround_source = p10, "p10_floor"
+    elif current_delay_minutes > _CEILING_THRESHOLD and delay_minutes > ceiling_delay:
+        delay_minutes = max(floor_delay, ceiling_delay)
+        turnaround_used, turnaround_source = p75, "p75_ceiling"
     else:
-        delay_minutes = round(max(current_delay_minutes, eta_floor))
-        turnaround_used = p10
-        turnaround_source = "p10_floor"
+        projected = scheduled_departure + timedelta(minutes=delay_minutes)
+        turnaround_used = (projected - eta).total_seconds() / 60
+        turnaround_source = "observed_delay"
 
     return EtaBoundedTrace(
         current_delay_minutes=current_delay_minutes,
@@ -190,7 +198,7 @@ def predict_eta_bounded_delay(
         arriving_terminal_name=arriving_terminal_name,
         turnaround_minutes=turnaround_used,
         turnaround_source=turnaround_source,
-        predicted_departure=eta + timedelta(minutes=turnaround_used),
+        predicted_departure=scheduled_departure + timedelta(minutes=delay_minutes),
         delay_minutes=delay_minutes,
     )
 
@@ -268,28 +276,14 @@ def _annotate_with_vessel_state(
 ) -> None:
     """Attach live vessel state to the first sailing.
 
-    Only annotates if the vessel's direction matches this sailing's direction.
-    At-dock vessels always match; en-route vessels must be heading toward this
-    sailing's departing terminal (guards against the WSDOT null-field edge case
-    where a vessel reports no direction data).
-
-    Additionally, an en-route vessel with no timing evidence (LeftDock and ETA
-    both null) is skipped unless the sailing is already flagged as departed.
-    Without timing data we cannot confirm the vessel is on *this specific*
-    sailing — it may be on an earlier untracked trip, which would cause a future
-    scheduled sailing to be incorrectly displayed as "en route".
+    The live position belongs to the assigned vessel's actual sailing. An
+    underway boat cannot supply its outbound ETA to a later sailing from the
+    same origin, even if the vessel name and schedule position still match.
     """
-    direction_matches = (
-        vessel.at_dock or sailing.departing_terminal_id == vessel.departing_terminal_id
-    )
-    if not direction_matches:
-        return
-
     if (
-        not vessel.at_dock
-        and not sailing.departed
-        and vessel.left_dock is None
-        and vessel.eta is None
+        sailing.vessel_name != vessel.vessel_name
+        or sailing.departing_terminal_id != vessel.departing_terminal_id
+        or (not vessel.at_dock and not sailing.departed)
     ):
         return
 
@@ -334,39 +328,7 @@ def get_next_sailings_by_boat(
         if next_sailings and vessel:
             _annotate_with_vessel_state(next_sailings[0], vessel)
 
-        # Step 2: WSDOT ETA note for first opposite-terminal sailing
-        # Flat propagation is always the default. When WSDOT ETA would predict
-        # an earlier departure than flat propagation, surface it as a note
-        # rather than overriding the prediction.
-        if vessel and not vessel.at_dock and vessel.eta and vessel.delay is not None:
-            delay_minutes = datetime_to_minutes(vessel.delay)
-            for s in next_sailings:
-                if (
-                    not s.departed
-                    and s.departing_terminal_id != vessel.departing_terminal_id
-                    and s.scheduled_departure
-                    and s.scheduled_departure >= vessel.eta
-                ):
-                    route_abbrev = _route_abbrev_for_terminal(s.departing_terminal_id)
-                    if route_abbrev:
-                        eta_trace = predict_eta_bounded_delay(
-                            delay_minutes,
-                            vessel.eta,
-                            s.scheduled_departure,
-                            route_abbrev,
-                            arriving_terminal_name=s.departing_terminal_name,
-                        )
-                        if eta_trace is not None:
-                            if eta_trace.delay_minutes < s.delay_in_minutes:
-                                s.wsdot_note = (
-                                    f"WSDOT expects departure at "
-                                    f"{_fmt(eta_trace.predicted_departure)} "
-                                    f"(+{eta_trace.delay_minutes} min), "
-                                    f"but observed delay suggests "
-                                    f"{s.delay_in_minutes} min delay."
-                                )
-                            s.inbound_prediction_trace = eta_trace
-                    break
+        upcoming = next((s for s in next_sailings if not s.departed), None)
 
         # Annotate the first opposite-direction sailing with info about the
         # immediately preceding sailing (the vessel heading toward that terminal).
@@ -382,7 +344,10 @@ def get_next_sailings_by_boat(
             for s in next_sailings:
                 if (
                     not s.departed
-                    and s.departing_terminal_id != vessel.departing_terminal_id
+                    and s.vessel_name == vessel.vessel_name
+                    and s.departing_terminal_id == vessel.arriving_terminal_id
+                    and s.arriving_terminal_id == vessel.departing_terminal_id
+                    and (vessel.at_dock or s is upcoming)
                 ):
                     s.inbound_vessel_name = vessel.vessel_name
                     s.inbound_vessel_at_dock = vessel.at_dock
@@ -427,9 +392,34 @@ def get_next_sailings_by_boat(
                             )
                     else:
                         s.inbound_vessel_left_dock = vessel.left_dock
-                        s.inbound_vessel_eta = vessel.eta
-                        # inbound_prediction_trace was set in Step 2 above
-                        # (the ETA-bounded trace computed for the WSDOT note)
+                        if vessel.eta and (
+                            not vessel.left_dock or vessel.eta >= vessel.left_dock
+                        ):
+                            s.inbound_vessel_eta = vessel.eta
+                            route_abbrev = _route_abbrev_for_terminal(
+                                s.departing_terminal_id
+                            )
+                            flat_delay = s.delay_in_minutes or 0
+                            if route_abbrev and s.scheduled_departure:
+                                trace = predict_eta_bounded_delay(
+                                    flat_delay,
+                                    vessel.eta,
+                                    s.scheduled_departure,
+                                    route_abbrev,
+                                    s.departing_terminal_name,
+                                )
+                                if trace:
+                                    s.inbound_prediction_trace = trace
+                                    # Enforce the minimum dwell; keep earlier recovery as advisory.
+                                    if trace.delay_minutes > flat_delay:
+                                        s.delay_in_minutes = trace.delay_minutes
+                                        s.prediction_trace = trace
+                                    elif trace.delay_minutes < flat_delay:
+                                        s.wsdot_note = (
+                                            f"WSDOT ETA suggests departure at {_fmt(trace.predicted_departure)} "
+                                            f"(+{trace.delay_minutes} min), but observed delay suggests "
+                                            f"{flat_delay} min delay."
+                                        )
                     break
 
         # Populate debug predictions from sailing traces for this vessel

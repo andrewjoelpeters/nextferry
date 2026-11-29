@@ -1,4 +1,5 @@
 <div class="next-sailings-container timetable">
+  <a class="timetable-back" href="/">← Upcoming sailings</a>
   <div class="timetable-heading">
     <h2>Full timetable</h2>
     <small>Pacific time</small>
@@ -16,7 +17,7 @@
 </div>
 <script>
   const names = {
-    3: "Bainbridge",
+    3: "Bainbridge Island",
     7: "Seattle",
     8: "Edmonds",
     12: "Kingston",
@@ -33,7 +34,8 @@
     rows = document.querySelector("#rows");
   for (const [a, b] of pairs)
     route.add(new Option(names[a] + " → " + names[b], a));
-  let initialOrigin = new URLSearchParams(location.search).get("origin");
+  const query = new URLSearchParams(location.search);
+  let initialOrigin = query.get("origin");
   try {
     initialOrigin ??= sessionStorage.getItem("nextferry_origin");
   } catch {}
@@ -66,9 +68,23 @@
     );
   let live,
     week = {},
+    requestedDay = query.get("date"),
     day,
     selected,
     showEarlier = false;
+  function rememberSelection() {
+    if (window.REPLAYS) return;
+    try {
+      sessionStorage.setItem("nextferry_origin", route.value);
+    } catch {}
+    const url = new URL(location.href);
+    url.searchParams.set("origin", route.value);
+    if (requestedDay) url.searchParams.set("date", requestedDay);
+    else url.searchParams.delete("date");
+    history.replaceState(null, "", url);
+  }
+  if (window.REPLAYS) document.querySelector(".timetable-back").hidden = true;
+  else rememberSelection();
   function countLabel(n) {
     return n + (n === 1 ? " car space" : " car spaces");
   }
@@ -81,17 +97,34 @@
     }).format(new Date(t * 1000));
     return clock(t) + (calendar > day ? " · next day" : "");
   }
-  function rowStatus(s, stale) {
-    if (!s) return "Scheduled";
-    if (s.state === "cancelled") return "Cancelled";
-    if (stale) return "Update delayed";
-    if (s.state === "filling")
-      return countLabel(s.remaining) + " · Est. full " + clock(s.fill);
-    if (s.state === "space")
-      return countLabel(s.remaining) + " · Space likely at departure";
-    if (s.state === "full") return "Reported full";
-    if (s.remaining != null) return countLabel(s.remaining);
-    return "Current car space unknown";
+  function deckReading(s, stale) {
+    if (s.state === "cancelled")
+      return '<span class="sailing-cancelled">Cancelled</span>';
+    const n = stale ? null : s.remaining;
+    const label = n == null ? "Current car space unknown" : countLabel(n);
+    const style = n == null ? " deck-unknown" : n === 0 ? " deck-full" : "";
+    const forecast = stale
+      ? ""
+      : s.state === "filling"
+        ? "Est. full " + clock(s.fill)
+        : s.state === "space"
+          ? "Room likely"
+          : "";
+    return (
+      '<span class="deck-reading"><span class="deck-signal' +
+      style +
+      '" role="img" title="' +
+      safe(label) +
+      '" aria-label="' +
+      safe(label) +
+      '">' +
+      (n == null ? "—" : n === 0 ? "Full" : safe(n)) +
+      "</span>" +
+      (forecast
+        ? '<span class="deck-forecast">' + safe(forecast) + "</span>"
+        : "") +
+      "</span>"
+    );
   }
   function graph(s) {
     const points = s.points || [];
@@ -152,6 +185,7 @@
       Object.entries(week).filter(([d]) => d >= today),
     );
     if (live?.day === today) choices[today] = live.today;
+    if (requestedDay && choices[requestedDay]) day = requestedDay;
     if (!choices[day])
       day = choices[today] ? today : Object.keys(choices).sort()[0];
     dates.replaceChildren(
@@ -159,11 +193,29 @@
         .sort()
         .map((d) => {
           const b = document.createElement("button");
-          b.textContent = d === today ? "Today" : dayLabel(d);
+          const date = new Date(d + "T12:00:00Z");
+          const weekday = date.toLocaleDateString("en-US", {
+            weekday: "short",
+            timeZone: "UTC",
+          });
+          const monthDay = date.toLocaleDateString("en-US", {
+            month: "short",
+            day: "numeric",
+            timeZone: "UTC",
+          });
+          b.setAttribute("aria-label", d === today ? "Today" : dayLabel(d));
+          b.innerHTML =
+            "<strong>" +
+            (d === today ? "Today" : weekday) +
+            "</strong><small>" +
+            monthDay +
+            "</small>";
           b.setAttribute("aria-pressed", String(d === day));
           b.dataset.focusKey = d;
           b.onclick = () => {
+            requestedDay = d === today ? null : d;
             day = d;
+            rememberSelection();
             selected = null;
             showEarlier = false;
             render();
@@ -229,7 +281,7 @@
         '</div><div class="tt-secondary"><span>' +
         [context, safe(t.vessel)].filter(Boolean).join(" · ") +
         "</span>" +
-        (s ? "<span>" + rowStatus(s, stale) + "</span>" : "") +
+        (s ? deckReading(s, stale) : "") +
         "</div>";
       item.append(row);
       if (s) {
@@ -299,12 +351,7 @@
   route.onchange = () => {
     selected = null;
     showEarlier = false;
-    const url = new URL(location.href);
-    url.searchParams.set("origin", route.value);
-    try {
-      sessionStorage.setItem("nextferry_origin", route.value);
-    } catch {}
-    if (location.protocol !== "file:") history.replaceState(null, "", url);
+    rememberSelection();
     render();
   };
   async function refresh() {

@@ -40,7 +40,9 @@ CASES = {
 def snapshot(case, folder):
     _, make_case = CASES[case]
     raw = scenario_multi_route()
-    raw["vessels"][:2] = make_case()["vessels"][:2]
+    case_data = make_case()
+    raw["vessels"][:2] = case_data["vessels"][:2]
+    raw["schedules"].update(case_data["schedules"])
     # The delay-test fixtures transpose these two terminal IDs. Use WSDOT's
     # actual terminal IDs so the route links agree with the timetable.
     for item in [
@@ -162,9 +164,10 @@ def preview_app(folder, vendor=None):
                 clock = f"""<script>window.NEXTFERRY_REPLAY_NOW={now};
 if (sessionStorage.getItem("replay-case") !== "{case}") {{
   const dirs = JSON.parse(localStorage.getItem("nextferry_direction") || "{{}}");
-  dirs["Seattle - Bainbridge"] = "Seattle";
+  dirs["Seattle - Bainbridge"] = "{"Bainbridge Island" if case == "crossing" else "Seattle"}";
   localStorage.setItem("nextferry_direction", JSON.stringify(dirs));
-  sessionStorage.setItem("nextferry_origin", "7");
+  sessionStorage.setItem("nextferry_origin", "{"3" if case == "crossing" else "7"}");
+  sessionStorage.removeItem("nextferry_sailings_view");
   sessionStorage.setItem("replay-case", "{case}");
 }}
 const RealDate=window.Date; window.Date=class extends RealDate {{
@@ -181,7 +184,7 @@ body:has(.map-container) .replay-controls {{position:fixed; z-index:3; bottom:5.
 left:50%; transform:translateX(-50%); background:white; color:#17384e; padding:0.5rem 0.75rem;
 border-radius:0.5rem; white-space:nowrap}}
 </style><footer class="replay-controls">
-<label>Simulated replay <select onchange="const url=new window.URL(window.location.href);url.searchParams.set('replay',this.value);window.location.href=url.href">{options}</select></label></footer>"""
+<label>Simulated replay <select onchange="const url=new window.URL(window.location.href);url.search='';url.searchParams.set('replay',this.value);window.location.href=url.href">{options}</select></label></footer>"""
                 html = html.replace("</head>", clock + "</head>").replace(
                     "</body>", controls + "</body>"
                 )

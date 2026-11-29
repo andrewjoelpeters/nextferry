@@ -109,6 +109,17 @@ class TestEnRouteDelayed:
         assert "Walla Walla" in html
         assert "Spokane" in html
 
+    def test_return_departure_allows_turnaround(self, replay_client):
+        html = replay_client.get("/next-sailings").text
+        assert "Est. 2:30 PM" in html and "10 min late" in html
+        assert "arriving Bainbridge Island ~2:20 PM" in html
+        predictions = replay_client.get("/debug/predictions").json()["70"]["sailings"]
+        returning = next(
+            s for s in predictions if s["departing"] == "Bainbridge Island"
+        )
+        assert returning["delay"] == 10
+        assert returning["trace"]["turnaround_source"] == "p10_floor"
+
     def test_predictions_debug(self, replay_client):
         replay_client.get("/next-sailings")  # trigger computation
         pred = replay_client.get("/debug/predictions").json()

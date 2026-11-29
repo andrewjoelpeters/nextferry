@@ -514,6 +514,13 @@ def process_routes_for_display(
                     "vessel_info": vessel_info,
                     "vessel_detail_lines": vessel_detail_lines,
                     "inbound_detail_lines": inbound_detail_lines,
+                    "inbound_eta_display": sailing.inbound_vessel_eta.strftime(
+                        "%I:%M %p"
+                    ).lstrip("0")
+                    if sailing.inbound_vessel_name
+                    and not sailing.inbound_vessel_at_dock
+                    and sailing.inbound_vessel_eta
+                    else None,
                     "capacity": capacity,
                     "space_outlook": space_outlook,
                     "departing_terminal_name": schedule.departing_terminal_name,

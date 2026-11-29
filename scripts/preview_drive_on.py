@@ -115,7 +115,7 @@ def main():
 <script>window.REPLAYS={data}</script>{fragment}</main></body></html>"""
     script = """const select=document.getElementById('replay');
 for(const label of Object.keys(REPLAYS)) select.add(new Option(label,label));
-select.onchange=()=>{({live,week}=REPLAYS[select.value]);day=live.day;selected=null;route.value='3';
+select.onchange=()=>{({live,week}=REPLAYS[select.value]);day=live.day;requestedDay=null;selected=null;route.value='3';
 if(live.sailings.length){const s=live.sailings[0];route.value=s.origin;selected=s.scheduled+'-'+s.vessel}render()};select.onchange();"""
     args.output.write_text(
         template.replace("</body>", "<script>" + script + "</script></body>")

@@ -556,8 +556,11 @@ def test_drive_on_outlook_in_sailing_row():
 
     signal.update(remaining=None, fill=None, state="unknown")
     html = render()
-    assert "Current car space unknown" in html
-    assert "Last reported: 12 car spaces at 2:45 PM" in html
+    summary, _, expanded = html.partition("</summary>")
+    assert 'aria-label="Current car space unknown"' in summary
+    assert ">Current car space unknown<" not in summary
+    assert "Last reported:" not in summary
+    assert "Last reported: 12 car spaces at 2:45 PM" in expanded
     assert '<div class="capacity-bar"' not in html and "Est. full" not in html
 
     signal["vessel"] = "Different vessel"

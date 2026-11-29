@@ -31,7 +31,15 @@ def main():
         for scenario, heading in cases.items():
             page.select_option("#replay", scenario)
             expect(page.locator(".signal")).to_contain_text(heading)
-        page.select_option("#replay", "Filling quickly")
+        for scenario, visible, accessible in [
+            ("Display suppressed", "—", "Current car space unknown"),
+            ("Reported full", "Full", "0 car spaces"),
+            ("Filling quickly", "12", "12 car spaces"),
+        ]:
+            page.select_option("#replay", scenario)
+            mark = page.locator("summary .deck-signal")
+            expect(mark).to_have_text(visible)
+            expect(mark).to_have_accessible_name(accessible)
         if args.screenshot:
             page.screenshot(path=args.screenshot)
         page.locator(".dates button").nth(2).click()
@@ -40,6 +48,7 @@ def main():
         expect(page.locator(".srow").nth(4)).to_be_visible()
         assert page.locator(".srow").count() > 3
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.get_by_role("button", name="Today", exact=True).click()
         page.evaluate("""() => {
             const old = live.day;
             const tomorrow = Object.keys(week).sort()[0];
@@ -51,7 +60,9 @@ def main():
             day = old;
             render();
         }""")
-        expect(page.locator('.dates [aria-pressed="true"]')).to_have_text("Today")
+        expect(page.locator('.dates [aria-pressed="true"]')).to_have_accessible_name(
+            "Today"
+        )
         expect(page.locator(".signal")).to_have_count(0)
         assert page.locator(".srow").count() > 0
         browser.close()

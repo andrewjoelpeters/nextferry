@@ -57,3 +57,22 @@ We retrieved the public CSV for each of the 21 vessels listed by VesselWatch for
 All four destination fields were blank. Mark these as evidence of activity with an unresolved destination. A strict join would discard them. WSF separately confirmed the route was out of service that day in a contemporaneous interview. The export cannot establish when suspension began, when service resumed, or whether an individual scheduled trip eventually ran. The dated schedule API returned HTTP 400 for the retrospective lookup. [WSF VesselWatch export](https://wsdot.com/ferries/vesselwatch/VesselWatchHis.aspx) · [October 5 reporting with WSF's account](https://www.kuow.org/governing/2026-10-05/ferry-service-snarled-across-puget-sound-region-amid-worker-sick-out)
 
 Use this case to test two distinct forecast failures. When a suspension bulletin is available at decision time, score whether the app still promises a departure or drive-on space during that suspension. When the only signal is a prolonged telemetry gap, score whether the app communicates that the next departure is unknown. This archive has no time-stamped decision-time bulletin or forecast snapshots for the incident, so these are acceptance criteria for replay, and the October 5 records supply outcome context only.
+
+## Comparing camera frames around a known departure
+
+With a Kingston camera archive and a departure verified from dated, offset-aware vessel telemetry, run `uv run python -m scripts.review_queue_frames cameras.db 2026-11-29T13:33:00-08:00 > kingston-review.html`. Open the self-contained file locally. This example uses the telemetry-confirmed departure below. An undated CSV clock alone is insufficient. The sheet groups WSDOT images by camera, shows local receipt times, preserves missing polls and marks exact image repeats. The displayed window spans the five minutes before the departure minute, that minute itself, and the following five minutes. Use the clock printed on each image to decide whether the scene falls before or after departure. An image stamped in the departure minute has uncertain event order.
+
+Label each fixed view for visible occupancy, the portion of the road or lot it covers, and uncertainty. Even when vehicles are visible on both sides of a departure, distinguishing carryover from new arrivals requires further evidence.
+
+### A Kingston sailing with zero reported drive-up spaces on November 29, 2026
+
+Walla Walla’s 1:30 p.m. scheduled trip to Edmonds showed zero of 186 drive-up spaces at 1:26:42 p.m. PST. The vessel feed later reported departure at **1:33:08**; its 1:33:57 position update showed it underway at 5.3 knots. At 1:34:08, the space feed still listed the departed trip. At 1:35:09 it listed Spokane’s 2:30 trip first, with 142 of 186 spaces. A forecast that selects the next boat purely from the first space row would have pointed to the wrong boat in the 1:34 poll. [WSF vessel locations](https://www.wsdot.wa.gov/ferries/api/vessels/documentation/rest.html) · [WSF terminal feeds](https://www.wsdot.wa.gov/ferries/api/terminals/documentation/rest.html)
+
+| Camera | Before departure | After departure |
+|---|---|---|
+| Terminal | The 1:28 frame showed multiple occupied rows. | The 1:34 frame also showed multiple occupied rows. |
+| Lindvog | The 1:28 frame showed separated vehicles and substantial visible gaps. | The 1:34 frame showed gaps along the visible stretch. |
+| Tollbooths | The 1:27 frame showed vehicles near the foreground. | The image received at 1:35 was stamped 1:33, so its order relative to departure was unresolved at that poll. A later frame stamped 1:35 showed a vehicle in the foreground and a largely open visible approach. |
+| Barber | WSDOT returned its outage image. | The camera still returned the outage image. |
+
+The visible terminal lanes were occupied on both sides of departure. Vehicle identity, the full upstream queue, and how many cars missed this boat remain unknown. WSDOT explains that vehicles waiting to pass a tollbooth are excluded from its published space count. The terminal and upstream views can therefore supply separate observations even when both are fresh. [WSF Kingston terminal and cameras](https://www.wsdot.com/ferries/vesselwatch/TerminalDetail.aspx?terminalid=12)

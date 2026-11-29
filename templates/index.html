@@ -23,14 +23,15 @@
     <script src="/static/alerts.js?v={{ asset_version }}" defer></script>
 </head>
 <body>
-    <header>
+    <header class="app-bar">
+      <div class="app-bar-inner">
         <h1>When's the Next Ferry?</h1>
-    </header>
-
     <nav class="tab-nav" aria-label="Ferry views">
         <a id="sailings-link" href="/" class="tab-button"{% if view != 'map' %} aria-current="page"{% endif %}>Sailings</a>
         <a href="/map" class="tab-button"{% if view == 'map' %} aria-current="page"{% endif %}>Map</a>
     </nav>
+      </div>
+    </header>
     <main id="tab-content">
         {% if view == 'map' %}{% include "map_fragment.html" %}
         {% elif view == 'timetable' %}{% include "drive_on.html" %}

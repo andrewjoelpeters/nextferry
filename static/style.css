@@ -49,53 +49,28 @@ body {
     line-height: 1.4;
     -webkit-font-smoothing: antialiased;
     min-height: 100vh;
-    padding-bottom: 80px; /* space for bottom nav */
 }
 
-/* Header (hidden after scroll) */
-header {
-    position: fixed;
-    top: var(--sm);
-    left: 50%;
-    transform: translateX(-50%);
-    background: rgba(255, 255, 255, 0.92);
-    backdrop-filter: blur(10px);
-    border-radius: 12px;
-    padding: var(--sm) var(--lg);
-    box-shadow: var(--shadow-floating);
+:root { --app-bar-height: 58px; }
+.app-bar {
+    position: sticky;
+    top: 0;
     z-index: 100;
-    transition: opacity 0.3s ease;
-    width: max-content;
-    max-width: calc(100vw - 88px);
-}
-
-header.hidden {
-    opacity: 0;
-    pointer-events: none;
-}
-
-header h1 {
-    font-size: var(--text-base);
-    font-weight: 600;
-    text-align: center;
-    color: var(--ocean-deep);
-}
-
-/* Bottom navigation */
-.tab-nav {
-    position: fixed;
-    bottom: var(--lg);
-    left: 50%;
-    transform: translateX(-50%);
     background: var(--hull-white);
-    border-radius: 50px;
-    padding: var(--xs);
-    box-shadow: var(--shadow-floating);
-    display: flex;
-    gap: var(--xs);
-    z-index: 100;
+    border-bottom: 1px solid #d3e0e9;
 }
-
+.app-bar-inner {
+    min-height: var(--app-bar-height);
+    max-width: 1040px;
+    padding: 0 var(--lg);
+    margin: auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sm);
+}
+header h1 { font-size: var(--text-base); color: var(--ocean-deep); letter-spacing: -.025em; }
+.tab-nav { display: flex; gap: 2px; }
 .tab-button {
     padding: var(--md) var(--xl);
     border: none;
@@ -117,7 +92,7 @@ header h1 {
 
 /* Main container */
 .next-sailings-container {
-    padding: calc(60px + var(--xl)) var(--lg) calc(80px + var(--xl));
+    padding: var(--lg) var(--lg) var(--2xl);
     max-width: 1040px;
     margin: 0 auto;
 }
@@ -614,7 +589,7 @@ header h1 {
 
 .map-container {
     position: fixed;
-    top: 0;
+    top: var(--app-bar-height);
     left: 0;
     right: 0;
     bottom: 0;
@@ -756,7 +731,7 @@ header h1 {
     .ferry-info-panel {
         right: 10px;
         left: 10px;
-        top: 80px;
+        top: var(--lg);
         width: auto;
     }
 
@@ -778,7 +753,6 @@ header h1 {
 }
 
 .tab-button:hover:not([aria-current]) { background: var(--wave-foam); }
-.tab-nav { bottom: max(var(--lg), env(safe-area-inset-bottom)); }
 .tab-nav .tab-button { padding-inline: clamp(10px, 3vw, 20px); }
 :where(a, button, summary, select):focus-visible {
     outline: 3px solid #3679b3;
@@ -861,7 +835,7 @@ header h1 {
 
 .space-warning { padding: var(--md) var(--lg); border-radius: 8px; margin-bottom: var(--md); }
 
-.fixture { display: block; margin: 4.5rem auto 0; padding-inline: var(--lg); max-width: 760px; }
+.fixture { display: block; margin: var(--lg) auto 0; padding-inline: var(--lg); max-width: 760px; }
 .fixture select { max-width: 100%; }
 .fixture ~ .timetable { padding-top: var(--lg); }
 
@@ -949,3 +923,74 @@ header h1 {
 .pin-off-service { background: #87929d; border-radius: 50%; }
 .vessel-overview { display: grid; gap: .25rem; padding-bottom: var(--md); }
 .timetable-back:not([hidden]) { display: inline-block; padding: .4rem 0; margin-bottom: .35rem; }
+
+
+/* The shape key and marker labels stay anchored to the live map. */
+.map-key, .map-notice {
+    position: absolute;
+    z-index: 600;
+    display: flex;
+    align-items: center;
+    gap: .85rem;
+    padding: .45rem .7rem;
+    border: 1px solid #c6d3df;
+    border-radius: .5rem;
+    background: white;
+    color: #203d55;
+    box-shadow: var(--shadow-card);
+    font-size: .8rem;
+    font-weight: 600;
+}
+.map-key { top: .75rem; right: .75rem; }
+.map-key > span { display: inline-flex; align-items: center; gap: .35rem; }
+.map-key i { width: 10px; height: 10px; }
+.map-key .pin-underway { transform: rotate(55deg); }
+.map-key [hidden], .map-key[hidden], .map-notice[hidden] { display: none; }
+.map-notice { bottom: 1.5rem; left: .75rem; }
+.map-notice button {
+    font: inherit; color: var(--ocean-deep); background: none;
+    padding: .2rem; border: 0; text-decoration: underline; cursor: pointer;
+}
+.ferry-marker .vessel-pin { inset: 9px; }
+.ferry-marker .pin-underway { inset: 6px 8px; }
+.pin-name {
+    position: absolute;
+    top: 50%; left: calc(100% - 2px);
+    transform: translateY(-50%);
+    padding: 1px 5px;
+    border-radius: 3px;
+    background: rgba(255,255,255,.94);
+    color: #17384e;
+    font: 650 12px/1.4 system-ui, sans-serif;
+    white-space: nowrap; pointer-events: none;
+    display: none;
+}
+.ferry-marker[data-phase="underway"] .pin-name,
+.show-dock-names .pin-name,
+.ferry-marker:is(:hover,:focus-visible,[data-selected]) .pin-name { display: block; }
+.ferry-info-panel { top: 3.5rem; }
+@media (max-width: 768px) {
+    .ferry-info-panel { top: auto; bottom: 1.55rem; }
+    .ferry-info-panel .panel-content { max-height: min(38vh, 320px); }
+    .map-container:has(.ferry-info-panel:not(.hidden)) .map-notice {
+        inset: 3.5rem .75rem auto auto;
+        max-width: calc(100% - 4.5rem);
+    }
+}
+
+.departure-clock { margin-left: auto; text-align: right; font-variant-numeric: tabular-nums; }
+.departure-clock strong { font-size: 1rem; color: var(--ocean-midnight); font-weight: 650; }
+.departure-clock small { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 0 .5rem; color: #536578; font-size: .75rem; }
+.departure-clock .delay-offset { color: #854516; }
+.deck-key { display: flex; justify-content: flex-end; align-items: center; gap: .5rem; color: #536578; font-size: .75rem; }
+.deck-key .deck-signal { font-size: inherit; font-weight: 550; }
+.board-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: .25rem 1rem; margin-bottom: .65rem; }
+.board-heading h2 { font-size: 1.125rem; letter-spacing: -.025em; }
+@media (max-width: 360px) {
+    .app-bar-inner { padding-inline: .65rem; }
+    .tab-nav .tab-button { padding-inline: .65rem; }
+    .sailing-row-main { gap: .4rem; }
+}
+
+.timetable-key { display: none; padding: .45rem var(--lg); }
+.timetable:has(#rows .deck-signal) .timetable-key { display: block; }

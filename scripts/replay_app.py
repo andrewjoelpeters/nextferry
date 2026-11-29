@@ -177,9 +177,12 @@ if (new URLSearchParams(location.search).has("replay") || sessionStorage.getItem
                 )
                 controls = f"""<style>
 .replay-controls {{padding: 1.5rem; text-align:center; font-size: 0.85rem}}
-body:has(.map-container) .replay-controls {{position:fixed; z-index:3; bottom:5.25rem;
-left:50%; transform:translateX(-50%); background:white; color:#17384e; padding:0.5rem 0.75rem;
+body:has(.map-container) .replay-controls {{position:fixed; z-index:3; bottom:1.5rem; right:.75rem; background:white; color:#17384e; padding:0.5rem 0.75rem;
 border-radius:0.5rem; white-space:nowrap}}
+@media (max-width:768px) {{
+ body:has(.replay-controls) .ferry-info-panel {{bottom:4.5rem}}
+ body:has(.replay-controls) .map-notice {{bottom:4.5rem}}
+}}
 </style><footer class="replay-controls">
 <label>Simulated replay <select onchange="const url=new window.URL(window.location.href);url.search='';url.searchParams.set('replay',this.value);window.location.href=url.href">{options}</select></label></footer>"""
                 html = html.replace("</head>", clock + "</head>").replace(

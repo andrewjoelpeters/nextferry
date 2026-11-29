@@ -1,10 +1,15 @@
 <!-- Map Tab Content -->
 <div class="map-container">
     <!-- The map div -->
-    <div id="map" class="ferry-map"></div>
+    <div id="map" class="ferry-map" aria-label="Puget Sound ferry positions"></div>
+    <div class="map-key" role="group" aria-label="Vessel status" hidden>
+        <span data-phase="underway"><i class="pin-underway" aria-hidden="true"></i>Underway</span>
+        <span data-phase="at-dock"><i class="pin-at-dock" aria-hidden="true"></i>At dock</span>
+        <span data-phase="off-service"><i class="pin-off-service" aria-hidden="true"></i>Out of service</span>
+    </div>
     
     <!-- Mobile-friendly ferry info panel -->
-    <div id="ferry-info-panel" class="ferry-info-panel hidden">
+    <section id="ferry-info-panel" class="ferry-info-panel hidden" aria-labelledby="ferry-name">
         <div class="panel-header">
             <h3 id="ferry-name">Ferry Details</h3>
             <button id="close-panel" class="close-button" aria-label="Close vessel details">&times;</button>
@@ -12,130 +17,138 @@
         <div id="ferry-details" class="panel-content">
             <!-- Ferry details will be populated here -->
         </div>
-    </div>
-    
-    <!-- Loading overlay for map -->
-    <div id="map-loading" class="map-loading">
-        <div>Loading ferry positions...</div>
+    </section>
+
+    <div id="map-loading" class="map-notice">
+        <span role="status">Loading vessel positions…</span>
+        <button type="button" hidden>Retry</button>
     </div>
 </div>
 
 <script>
-// Declare variables first to avoid hoisting issues
-var map = null;
-var ferryMarkers = [];
-var mapInitialized = false;
-var ferryPositionInterval = null;
+(() => {
+const container = document.querySelector('.map-container');
+const mapElement = container.querySelector('#map');
+const panel = container.querySelector('#ferry-info-panel');
+const key = container.querySelector('.map-key');
+const status = container.querySelector('#map-loading');
+const retry = status.querySelector('button');
+const markers = new Map();
+let selected = null;
+let request = null;
 
-function initializeFerryMap() {
-    // Prevent multiple initializations
-    if (mapInitialized || !document.getElementById('map')) {
-        return;
-    }
-    
-    console.log('Initializing ferry map...');
-    
-    // Initialize Leaflet map centered on Puget Sound
-    map = L.map('map', {
-        zoomControl: true,
-        attributionControl: true
-    }).setView([47.6062, -122.3321], 10);
-    
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>',
-        maxZoom: 19
-    }).addTo(map);
-    
-    mapInitialized = true;
-    
-    // Load initial ferry data
-    loadFerryPositions();
-    
-    // Update ferry positions every 30 seconds
-    ferryPositionInterval = setInterval(loadFerryPositions, 30000);
+if (!window.L) {
+    setStatus('Map unavailable', true);
+    retry.onclick = () => location.reload();
+    return;
+}
+const map = L.map(mapElement).setView([47.6062, -122.3321], 10);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>',
+    maxZoom: 19
+}).addTo(map);
+map.on('zoomend', () => mapElement.classList.toggle('show-dock-names', map.getZoom() >= 12));
 
-    // Clean up when HTMX removes this fragment
-    document.querySelector('.map-container').addEventListener('htmx:beforeCleanupElement', function() {
-        if (ferryPositionInterval) {
-            clearInterval(ferryPositionInterval);
-            ferryPositionInterval = null;
+function setStatus(message, canRetry = false) {
+    status.querySelector('[role="status"]').textContent = message;
+    status.hidden = !message;
+    retry.hidden = !canRetry;
+}
+
+function closePanel(restoreFocus = false) {
+    const marker = markers.get(selected);
+    marker?.getElement()?.removeAttribute('data-selected');
+    if (restoreFocus) marker?.getElement()?.focus({preventScroll: true});
+    selected = null;
+    panel.classList.add('hidden');
+}
+panel.querySelector('#close-panel').onclick = () => closePanel(true);
+container.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && selected !== null) closePanel(true);
+});
+
+function updateFerryMarkers(ferries) {
+    const visible = new Set();
+    const phases = new Set();
+    for (const ferry of ferries) {
+        if (!Number.isFinite(ferry.Latitude) || !Number.isFinite(ferry.Longitude) ||
+            (!ferry.Latitude && !ferry.Longitude)) continue;
+        const id = ferry.VesselID;
+        const phase = !ferry.InService ? 'off-service' : ferry.AtDock ? 'at-dock' : 'underway';
+        visible.add(id);
+        phases.add(phase);
+        let marker = markers.get(id);
+        if (!marker) {
+            const icon = L.divIcon({
+                className: 'ferry-marker',
+                html: '<span class="vessel-pin" aria-hidden="true"></span><span class="pin-name" aria-hidden="true"></span>',
+                iconSize: [32, 32],
+                iconAnchor: [16, 16]
+            });
+            marker = L.marker([ferry.Latitude, ferry.Longitude], {icon}).addTo(map);
+            markers.set(id, marker);
+            marker.on('click', () => {
+                closePanel();
+                selected = id;
+                marker.getElement().setAttribute('data-selected', '');
+                showFerryDetails(marker.vessel);
+                panel.querySelector('#close-panel').focus({preventScroll: true});
+            });
         }
-        mapInitialized = false;
-        map = null;
-    });
-
-    // Handle panel close button
-    document.getElementById('close-panel').addEventListener('click', function() {
-        document.getElementById('ferry-info-panel').classList.add('hidden');
-    });
+        marker.vessel = ferry;
+        marker.setLatLng([ferry.Latitude, ferry.Longitude]);
+        const el = marker.getElement();
+        el.dataset.phase = phase;
+        const phaseLabel = key.querySelector('[data-phase="' + phase + '"]').textContent.trim();
+        el.setAttribute('aria-label', ferry.VesselName + ', ' + phaseLabel);
+        el.title = ferry.VesselName + ' · ' + phaseLabel;
+        el.querySelector('.pin-name').textContent = ferry.VesselName;
+        const pin = el.querySelector('.vessel-pin');
+        pin.className = 'vessel-pin pin-' + phase;
+        pin.style.setProperty('--heading', (Number(ferry.Heading) || 0) + 'deg');
+        if (selected === id) showFerryDetails(ferry);
+    }
+    let notice = '';
+    for (const [id, marker] of markers) {
+        if (visible.has(id)) continue;
+        if (id === selected) {
+            notice = marker.vessel.VesselName + ' is no longer reporting a position.';
+            closePanel();
+        }
+        marker.remove();
+        markers.delete(id);
+    }
+    for (const item of key.children) item.hidden = !phases.has(item.dataset.phase);
+    key.hidden = !visible.size;
+    setStatus(visible.size ? notice : 'No vessels reporting positions.');
 }
 
 async function loadFerryPositions() {
-    if (!map) return;
-    
-    var loadingEl = document.getElementById('map-loading');
-    if (!loadingEl) return;
-
+    if (request) return;
+    request = new AbortController();
     try {
-        console.log('Loading ferry positions...');
-        loadingEl.style.display = 'flex';
-
-        const response = await fetch('/ferry-data');
+        const response = await fetch('/ferry-data', {signal: request.signal});
+        if (!response.ok) throw Error();
         const ferries = await response.json();
-
-        if (ferries.error) {
-            console.error('Error loading ferry data:', ferries.error);
-            return;
-        }
-
+        if (!Array.isArray(ferries)) throw Error();
         updateFerryMarkers(ferries);
-        loadingEl.style.display = 'none';
-
     } catch (error) {
-        console.error('Error fetching ferry positions:', error);
-        loadingEl.style.display = 'none';
+        if (error.name !== 'AbortError') {
+            setStatus(markers.size ? 'Vessel updates delayed · last positions shown' : 'Vessel positions unavailable', true);
+        }
+    } finally {
+        request = null;
     }
 }
-
-function updateFerryMarkers(ferries) {
-    // Clear existing markers
-    ferryMarkers.forEach(marker => map.removeLayer(marker));
-    ferryMarkers = [];
-    
-    // Add new markers
-    ferries.forEach(ferry => {
-        if (ferry.Latitude && ferry.Longitude) {
-            const marker = createFerryMarker(ferry);
-            marker.addTo(map);
-            ferryMarkers.push(marker);
-        }
-    });
-    
-    console.log(`Updated ${ferryMarkers.length} ferry markers`);
-}
-
-function createFerryMarker(ferry) {
-    const phase = !ferry.InService ? 'off-service' : ferry.AtDock ? 'at-dock' : 'underway';
-    const heading = Number(ferry.Heading) || 0;
-    const markerIcon = L.divIcon({
-        html: `<span class="vessel-pin pin-${phase}" style="--heading:${heading}deg" aria-hidden="true"></span>`,
-        className: 'ferry-marker',
-        iconSize: [24, 24],
-        iconAnchor: [12, 12]
-    });
-
-    const marker = L.marker([ferry.Latitude, ferry.Longitude], {
-        icon: markerIcon,
-        title: ferry.VesselName
-    });
-    
-    // Show ferry details when clicked
-    marker.on('click', function() {
-        showFerryDetails(ferry);
-    });
-    
-    return marker;
-}
+retry.onclick = loadFerryPositions;
+loadFerryPositions();
+const interval = setInterval(loadFerryPositions, 30000);
+container.addEventListener('htmx:beforeCleanupElement', event => {
+    if (event.target !== container) return;
+    clearInterval(interval);
+    request?.abort();
+    map.remove();
+});
 
 function showFerryDetails(ferry) {
     // Determine status
@@ -255,9 +268,5 @@ function showFerryDetails(ferry) {
     document.getElementById('ferry-info-panel').classList.remove('hidden');
 }
 
-// Initialize map when this fragment loads — DOM is already ready
-// since this script runs after the map div is parsed
-if (document.getElementById('map')) {
-    initializeFerryMap();
-}
+})();
 </script>

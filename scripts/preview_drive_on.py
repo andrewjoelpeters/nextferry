@@ -6,6 +6,8 @@ import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from jinja2 import Environment, FileSystemLoader
+
 from backend.drive_on import forecast, load_replay
 from backend.replay import PT
 
@@ -105,12 +107,13 @@ def main():
     # Standalone fixture for offline timetable checks. The interactive app replay
     # uses the regular navigation and server routes.
     styles = (ROOT / "static/style.css").read_text()
-    fragment = (ROOT / "templates/drive_on.html").read_text()
+    env = Environment(loader=FileSystemLoader(ROOT / "templates"), autoescape=True)
+    fragment = env.get_template("drive_on.html").render()
     data = json.dumps(samples).replace("<", "\\u003c")
     template = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Timetable replay · Next Ferry</title><style>{styles}</style></head>
-<body><header><h1>When's the Next Ferry?</h1></header>
+<body><header class="app-bar"><div class="app-bar-inner"><h1>When's the Next Ferry?</h1></div></header>
 <main><label class="fixture">Replay scenario <select id="replay"></select></label>
 <script>window.REPLAYS={data}</script>{fragment}</main></body></html>"""
     script = """const select=document.getElementById('replay');

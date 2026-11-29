@@ -41,15 +41,18 @@
                             {% else %}
                             <div class="sailing-row-main">
                                 <span class="time-until-prominent">{{ sailing.time_until }}</span>
-                                <span class="display-time{% if sailing.delay_minutes and sailing.delay_minutes > 20 %} delay-severe{% elif sailing.delay_minutes and sailing.delay_minutes > 10 %} delay-significant{% elif sailing.delay_minutes and sailing.delay_minutes > 5 %} delay-moderate{% endif %}">{{ sailing.display_time_html | safe }}</span>
+                                <span class="departure-clock">
+                                    {% if sailing.has_delay %}
+                                    <strong>Est. {{ sailing.estimated_departure }}</strong>
+                                    <small><span>Sched. {{ sailing.scheduled_time }}</span><span class="delay-offset">{{ sailing.delay_minutes | abs }} min {{ 'late' if sailing.delay_minutes > 0 else 'early' }}</span></small>
+                                    {% else %}
+                                    <strong>{{ sailing.scheduled_time }}</strong>
+                                    {% endif %}
+                                </span>
                             </div>
                             {% set outlook = sailing.space_outlook %}
-                            {% set missing_space = not outlook and not sailing.capacity and sailing.delay_minutes > 0 %}
                             <div class="sailing-readings">
                                 <div class="sailing-row-status">
-                                    {% if sailing.delay_minutes %}
-                                    <span class="delay-offset">{{ sailing.delay_minutes | abs }} min {{ 'late' if sailing.delay_minutes > 0 else 'early' }}</span>
-                                    {% endif %}
                                     {% if sailing.inbound_eta_display %}
                                     <span class="vessel-status vessel-en_route">Inbound ~{{ sailing.inbound_eta_display }}</span>
                                     {% elif sailing.vessel_info and sailing.vessel_info.vessel_status %}
@@ -67,7 +70,7 @@
                                     <span class="deck-forecast">{{ 'Room likely' if outlook.label == 'Space likely at departure' else outlook.label }}</span>
                                     {% endif %}
                                 </span>
-                                {% elif (outlook and outlook.history and outlook.label) or missing_space %}
+                                {% elif not sailing.capacity %}
                                 <span class="deck-signal deck-unknown" role="img" aria-label="Current car space unknown" title="Current car space unknown">—</span>
                                 {% endif %}
                             </div>
@@ -92,7 +95,7 @@
                                 {% endif %}
                             {% endif %}
                             {% if not sailing.departed %}
-                            {% if missing_space or (outlook and outlook.history and outlook.label and outlook.label != 'Cancelled') %}
+                            {% if not sailing.capacity and (not outlook or outlook.label != 'Cancelled') %}
                             <span class="detail-item">Current car space unknown</span>
                             {% endif %}
                             {% if outlook and outlook.detail %}

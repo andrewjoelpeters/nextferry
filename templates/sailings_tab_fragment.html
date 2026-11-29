@@ -1,11 +1,71 @@
-<!-- Sailings Tab Content -->
 <div class="next-sailings-container">
+    <div class="board-heading"><h2>Upcoming sailings</h2>{% include "deck_key.html" %}</div>
+    <div class="loading-state" id="sailings-load-error" hidden>
+        <p role="status">Couldn’t load the sailing board.</p>
+        <button type="button">Try again</button>
+    </div>
     <div id="sailings-content"
          hx-get="/next-sailings"
-         hx-trigger="load, every 30s"
+         hx-trigger="load, retry, every 30s"
          hx-target="#sailings-content">
-        <div class="loading-state">
-            <div>Loading next sailings...</div>
-        </div>
+        <div class="loading-state">Loading next sailings…</div>
     </div>
 </div>
+<script>
+(() => {
+    const board = document.getElementById('sailings-content');
+    const error = document.getElementById('sailings-load-error');
+    const controls = ['summary', '.report-btn', '.alert-btn:not(.report-btn)'];
+    let openRows = new Set();
+    let focusedRow;
+    let focusedControl;
+    let focusedDirection;
+
+    function sailingKey(row) {
+        if (!row?.dataset.departure || !row.dataset.terminal) return null;
+        return JSON.stringify([row.closest('.route-section').dataset.route,
+            row.dataset.terminal, row.dataset.departure, row.dataset.vessel]);
+    }
+
+    function directionKey(button) {
+        return JSON.stringify([button.closest('.route-section').dataset.route, button.dataset.origin]);
+    }
+
+    function showLoadError() {
+        if (board.querySelector('.route-section')) return;
+        board.replaceChildren();
+        error.hidden = false;
+    }
+    for (const event of ['htmx:sendError', 'htmx:responseError', 'htmx:timeout']) {
+        board.addEventListener(event, showLoadError);
+    }
+    error.querySelector('button').onclick = () => htmx.trigger(board, 'retry');
+
+    board.addEventListener('htmx:beforeSwap', () => {
+        openRows = new Set([...board.querySelectorAll('.sailing-item[open]')].map(sailingKey));
+        const active = document.activeElement;
+        focusedDirection = active.matches('.direction-btn') ? directionKey(active) : null;
+        focusedRow = sailingKey(active.closest('.sailing-item'));
+        focusedControl = controls.find(selector => active.matches(selector));
+    });
+    board.addEventListener('htmx:afterSwap', () => {
+        if (board.querySelector('.error-state')) {
+            showLoadError();
+            return;
+        }
+        error.hidden = true;
+        if (focusedDirection) {
+            const button = [...board.querySelectorAll('.direction-btn')].find(btn => directionKey(btn) === focusedDirection);
+            button?.focus({preventScroll: true});
+        }
+        for (const row of board.querySelectorAll('.sailing-item')) {
+            const key = sailingKey(row);
+            if (!key) continue;
+            if (openRows.has(key)) row.open = true;
+            if (key === focusedRow && focusedControl) {
+                (row.querySelector(focusedControl) || row.querySelector('summary')).focus({preventScroll: true});
+            }
+        }
+    });
+})();
+</script>

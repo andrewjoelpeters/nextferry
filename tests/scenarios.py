@@ -629,11 +629,20 @@ def scenario_wenatchee_late_night():
         {
             "origin": _BI["id"],
             "destination": _SEA["id"],
-            "scheduled": int(now.replace(minute=30).timestamp()),
+            "scheduled": int(dep.timestamp()),
             "vessel": "Wenatchee",
-            "observed": int(now.replace(minute=32, second=30).timestamp()),
-            "remaining": 160,
+            "observed": int(seen.timestamp()),
+            "remaining": count,
             "capacity": 197,
         }
+        # Published 22:22 snapshot and subsequent reports for each departure.
+        # The 22:34 and 22:40 archive readings are at minute precision.
+        for dep, seen, count in [
+            (now.replace(minute=30), now.replace(minute=22, second=1), 177),
+            (now.replace(minute=30), now.replace(minute=32, second=30), 160),
+            (midnight, now.replace(minute=22, second=1), 197),
+            (midnight, now.replace(minute=34), 197),
+            (midnight, now.replace(minute=40), 194),
+        ]
     ]
     return raw

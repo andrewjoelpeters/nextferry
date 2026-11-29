@@ -945,7 +945,6 @@ header h1 { font-size: var(--text-base); color: var(--ocean-deep); letter-spacin
 @media (max-width: 420px) {
     .route-heading { padding-inline: .75rem; }
     .route-actions { gap: .25rem; }
-    .route-actions svg { display: none; }
 }
 .deck-key { display: none; margin: .65rem var(--lg); color: #536578; font-size: .75rem; }
 #sailings-content:has(.terminal-card:not(.direction-hidden) .deck-reading):not(:has(.space-warning:not([hidden]))) > .deck-key,

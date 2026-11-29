@@ -116,7 +116,8 @@ def test_wenatchee_late_night_board_and_timetable_use_the_same_three_assignments
     assert [r["scheduled"] for r in rows] == [int(s.timestamp()) for s in expected]
     assert [r["remaining"] for r in rows] == [None, 188, 197]
     assert rows[0]["points"] == [
-        [int(now.replace(minute=32, second=30).timestamp()), 160]
+        [int(now.replace(minute=22, second=1).timestamp()), 177],
+        [int(now.replace(minute=32, second=30).timestamp()), 160],
     ]
     assert [r["departure"] - r["scheduled"] for r in rows] == [
         34 * 60,

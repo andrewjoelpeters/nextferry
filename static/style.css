@@ -1034,3 +1034,10 @@ header h1 { font-size: var(--text-base); color: var(--ocean-deep); letter-spacin
 @media (max-width: 360px) {
     .direction-btn { padding-inline: .35rem; }
 }
+
+.space-figure { margin: .65rem 0 .4rem; max-width: 380px; }
+.space-figure figcaption { display: flex; flex-wrap: wrap; gap: .3rem .75rem; align-items: baseline; font-size: .85rem; font-weight: 650; }
+.space-legend { font-size: .72rem; font-weight: 500; color: #435266; white-space: nowrap; }
+.space-legend::before { content: ""; display: inline-block; width: 12px; margin-right: 4px; vertical-align: middle; border-top: 2px solid #256493; }
+.space-legend.projection::before { border-top: 2px dashed #a6470a; }
+.space-figure small { display: block; color: #526577; font-size: .76rem; line-height: 1.4; }

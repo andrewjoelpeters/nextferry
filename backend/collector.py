@@ -27,6 +27,7 @@ from botocore.config import Config
 from fastapi.templating import Jinja2Templates
 
 from .arrival_alerts import dispatch, public_key, signing_key
+from .bulletin_history import archive_bulletins
 from .config import CROSSING_TIME_MINUTES, ROUTES
 from .data_collector import (
     flatten_sailing_space,
@@ -40,6 +41,7 @@ from .drive_on import build_outlook, record_outlook, save_replay
 from .drive_on_evaluation import daily_report
 from .live_data import build_ferry_data
 from .next_sailings import get_next_sailings, get_vessels_with_delays
+from .queue_cameras import archive_cameras
 from .replay import PT, activate_replay, current_time, get_replay_time
 from .sailing_space import build_sailing_space_lookup
 from .timetable import build_week, timetable_rows
@@ -371,6 +373,17 @@ def main(argv: list[str] | None = None) -> None:
                     week["timetable.json"],
                 )
 
+    def collect_public_history():
+        directory = get_db_path().parent
+        for collect, filename in [
+            (archive_bulletins, "wsf-bulletins.db"),
+            (archive_cameras, "kingston-cameras.db"),
+        ]:
+            try:
+                collect(directory / filename)
+            except Exception:
+                logger.exception("Public observation archive failed for %s", filename)
+
     try:
         release_sha = subprocess.check_output(
             ["git", "rev-parse", "HEAD"],
@@ -381,10 +394,28 @@ def main(argv: list[str] | None = None) -> None:
     except (FileNotFoundError, subprocess.CalledProcessError):
         release_sha = None
 
+    history_executor = ThreadPoolExecutor(max_workers=1)
+    public_history_job = None
+    next_public_history = 0.0
     next_history = 0.0
     while True:
         started = time.monotonic()
         interval = ACTIVE_SECONDS
+        if public_history_job and public_history_job.done():
+            try:
+                public_history_job.result()
+            except Exception:
+                logger.exception("Public history worker failed")
+            public_history_job = None
+        if (
+            not args.once
+            and not args.no_history
+            and not scenario_path
+            and public_history_job is None
+            and started >= next_public_history
+        ):
+            public_history_job = history_executor.submit(collect_public_history)
+            next_public_history = started + 300
         if timetable_job and timetable_job.done():
             try:
                 timetable_job.result()

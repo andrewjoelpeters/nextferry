@@ -5,18 +5,19 @@ import zlib
 from datetime import datetime, timedelta
 from statistics import median
 
+from .inbound_dwell import live_candidate
 from .replay import PT
 from .sailing_space import reported_count, space_reports
 
-VERSION = "recent-slope-v2"
+VERSION = "recent-slope-v3"
 
 
-def forecast(points, now, departure):
+def forecast_with_evidence(points, now, departure):
     """Extrapolate recent depletion only across a contiguous loading window."""
     if not points or now - points[-1][0] > 180:
-        return "unknown", None
+        return "unknown", None, {"reason": "no_fresh_reading"}
     if points[-1][1] == 0:
-        return "full", None
+        return "full", None, {"reason": "reported_zero"}
     window = []
     for t, remaining in reversed(points):
         if now - t > 1800 or (window and window[-1][0] - t > 420):
@@ -25,8 +26,16 @@ def forecast(points, now, departure):
             break
         window.append((t, remaining))
     window.reverse()
-    if len(window) < 3 or window[-1][0] - window[0][0] < 300 or departure <= now:
-        return "unknown", None
+    evidence = {
+        "first_observed": window[0][0],
+        "last_observed": window[-1][0],
+        "readings": len(window),
+        "departure": departure,
+    }
+    if departure <= now:
+        return "unknown", None, dict(evidence, reason="departure_estimate_elapsed")
+    if len(window) < 3 or window[-1][0] - window[0][0] < 300:
+        return "unknown", None, dict(evidence, reason="insufficient_history")
     slopes = [
         (a - b) / (u - t)
         for i, (t, a) in enumerate(window)
@@ -34,11 +43,29 @@ def forecast(points, now, departure):
         if u > t
     ]
     rate = median(slopes)
+    evidence["spaces_per_minute"] = round(rate * 60, 3)
     if rate > 0:
         fill = round(window[-1][0] + window[-1][1] / rate)
         if fill <= departure:
-            return "filling", max(now, fill)
-    return ("space" if departure - now <= 15 * 60 else "unknown"), None
+            return (
+                "filling",
+                max(now, fill),
+                dict(evidence, reason="depletes_before_departure"),
+            )
+        if departure - now <= 15 * 60 and fill <= departure + 5 * 60:
+            return (
+                "tight",
+                fill,
+                dict(evidence, reason="sensitive_to_departure"),
+            )
+    if departure - now <= 15 * 60:
+        return "space", None, dict(evidence, reason="room_at_recent_rate")
+    return "unknown", None, dict(evidence, reason="outside_room_forecast_window")
+
+
+def forecast(points, now, departure):
+    state, fill, _ = forecast_with_evidence(points, now, departure)
+    return state, fill
 
 
 def observation_segments(readings, capacity):
@@ -108,13 +135,27 @@ def build_outlook(conn, routes, terminals, now):
                     capacity = readings[-1][2]
                 readings.append((now, count, capacity))
                 points, breaks, segment = observation_segments(readings, capacity)
-                state, fill = (
-                    forecast(points[segment:], now, predicted)
+                state, fill, evidence = (
+                    forecast_with_evidence(points[segment:], now, predicted)
                     if count is not None
-                    else ("unknown", None)
+                    else ("unknown", None, {"reason": availability})
                 )
                 if cancelled:
                     state, fill, count, points = "cancelled", None, None, []
+                    evidence = {"reason": "cancelled"}
+                # Evaluate the overdue-clock challenger only when the published
+                # estimate is in the current minute and the live assignment is docked.
+                shadow = None
+                if (
+                    sailing.vessel_at_dock
+                    and dep < now
+                    and 0 <= now - predicted < 60
+                    and not cancelled
+                    and availability not in ("ambiguous", "reassigned")
+                ):
+                    extra = {(3, 7): 2, (7, 3): 2, (8, 12): 5, (12, 8): 5}.get(key[:2])
+                    if extra is not None:
+                        shadow = predicted + extra * 60
                 result.append(
                     dict(
                         origin=key[0],
@@ -123,12 +164,20 @@ def build_outlook(conn, routes, terminals, now):
                         vessel=key[3],
                         observed=now,
                         departure=predicted,
+                        **({"dock_candidate": shadow} if shadow is not None else {}),
+                        **(
+                            {"dock_vessel_id": sailing.live_vessel_id}
+                            if shadow is not None
+                            and getattr(sailing, "live_vessel_id", None) is not None
+                            else {}
+                        ),
                         remaining=count,
                         capacity=capacity,
                         state=state,
                         fill=fill,
                         version=VERSION,
                         availability=availability,
+                        evidence=evidence,
                         service_day=(
                             datetime.fromtimestamp(dep, PT) - timedelta(hours=3)
                         )
@@ -150,6 +199,26 @@ def record_outlook(conn, rows):
     """,
         rows,
     )
+    conn.executemany(
+        """
+        INSERT OR IGNORE INTO dock_dwell_shadow
+          (origin,destination,scheduled,vessel,observed,departure,candidate,version)
+        VALUES (:origin,:destination,:scheduled,:vessel,:observed,:departure,:dock_candidate,'remaining-dwell-v1')
+    """,
+        (row for row in rows if "dock_candidate" in row),
+    )
+    for row in rows:
+        if "dock_vessel_id" in row and "dock_candidate" in row:
+            candidate = live_candidate(conn, row)
+            if candidate is not None:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO inbound_dwell_shadow
+                    (origin,destination,scheduled,vessel,observed,candidate,version)
+                    VALUES (:origin,:destination,:scheduled,:vessel,:observed,:candidate,'inbound-dwell-v1')
+                    """,
+                    dict(row, candidate=candidate),
+                )
 
 
 def outcome(samples, when, actual):

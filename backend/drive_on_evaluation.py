@@ -16,8 +16,33 @@ def epoch(text):
     return int(datetime.fromisoformat(text).timestamp())
 
 
+def rate(numerator, denominator):
+    return round(numerator / denominator, 4) if denominator else None
+
+
+def fill_bracket(rows, issue, first_zero, capacity):
+    """Return the observed positive-to-zero interval on a contiguous deck history."""
+    previous = issue
+    for stamp, remaining, deck, *_ in rows:
+        if stamp <= issue:
+            continue
+        if (
+            stamp > first_zero
+            or deck != capacity
+            or remaining is None
+            or not 0 <= remaining <= capacity
+            or stamp - previous > 420
+        ):
+            break
+        if remaining == 0:
+            return (previous, stamp) if stamp == first_zero else None
+        previous = stamp
+    return None
+
+
 def score(db, lead=15, since=None, source="published", until=None):
     events = {}
+    conflicting_events = set()
     for a, b, d, v, t in db.execute(
         "SELECT departing_terminal_id,arriving_terminal_id,scheduled_departure,vessel_name,actual_departure FROM sailing_events WHERE scheduled_departure>=? AND scheduled_departure<?",
         (
@@ -26,8 +51,13 @@ def score(db, lead=15, since=None, source="published", until=None):
         ),
     ):
         if (a, b) in PAIRS and t and d:
-            events[a, b, epoch(d), v] = epoch(t)
+            key = (a, b, epoch(d), v)
+            actual = epoch(t)
+            if key in events and events[key] != actual:
+                conflicting_events.add(key)
+            events[key] = actual
 
+    invalid_archive = defaultdict(set)
     groups = defaultdict(list)
     assignments = defaultdict(lambda: defaultdict(list))
     if source == "archive":
@@ -40,10 +70,17 @@ def score(db, lead=15, since=None, source="published", until=None):
             n,
             c,
         ) in db.execute("""SELECT departing_terminal_id,arriving_terminal_id,departure_time,vessel_name,
-                collected_at,drive_up_space_count,max_space_count FROM sailing_space_snapshots
-                WHERE drive_up_space_count BETWEEN 0 AND max_space_count AND max_space_count>0"""):
-            if (a, b) in PAIRS and d and (since is None or epoch(d) >= since):
+                collected_at,drive_up_space_count,max_space_count FROM sailing_space_snapshots"""):
+            if (
+                (a, b) in PAIRS
+                and d
+                and (since is None or epoch(d) >= since)
+                and (until is None or epoch(d) < until)
+            ):
                 key, stamp = (a, b, epoch(d)), epoch(t)
+                if n is None or not c or not 0 <= n <= c:
+                    invalid_archive[key].add(stamp)
+                    continue
                 groups[*key, v].append((stamp, n, c, None, None, None))
                 assignments[key][v].append(stamp)
     else:
@@ -57,13 +94,47 @@ def score(db, lead=15, since=None, source="published", until=None):
             if availability in ("ambiguous", "reassigned") or state == "cancelled":
                 assignments[a, b, d][None].append(t)
 
-    counts = Counter()
+    counts = Counter(
+        dict.fromkeys(
+            [
+                "sailings",
+                "eligible",
+                "departed_by_cutoff",
+                "no_timely_snapshot",
+                "abstained",
+                "already_full",
+                "abstain_or_already_full",
+                "unresolved",
+                "scored",
+                "observed_full",
+                "observed_space",
+                "conditional_issued",
+                "conditional_scored",
+                "predicted_space",
+                "predicted_full",
+                "false_reassurance",
+                "false_full",
+                "fill_time_issued",
+                "fill_time_bracketed",
+                "fill_time_forecast_early",
+                "fill_time_forecast_late",
+            ],
+            0,
+        )
+    )
     eta_errors = []
     fill_errors = []
+    bracket_errors = []
+    bracket_widths = []
     for key, rows in groups.items():
         counts["sailings"] += 1
         rows.sort(key=lambda row: row[0])
         cutoff = key[2] - lead * 60
+        actual = None if key in conflicting_events else events.get(key)
+        if actual is not None and actual <= cutoff:
+            counts["departed_by_cutoff"] += 1
+            continue
+        counts["eligible"] += 1
         # A zero after a boat swap cannot resolve a forecast for the previous assignment.
         barriers = {
             stamp
@@ -86,9 +157,11 @@ def score(db, lead=15, since=None, source="published", until=None):
             counts["no_timely_snapshot"] += 1
             continue
         t, n, c, p, state, fill = past[-1]
-        actual = events.get(key)
-        if actual and actual > t and p is not None:
-            eta_errors.append(abs(p - actual) / 60)
+        resolved_departure = actual and not any(
+            t < stamp <= actual for stamp in barriers
+        )
+        if resolved_departure and p is not None:
+            eta_errors.append((p - actual) / 60)
         if source in ("archive", "candidate"):
             points, _, segment = observation_segments((row[:3] for row in past), c)
             state, fill = (
@@ -96,10 +169,15 @@ def score(db, lead=15, since=None, source="published", until=None):
                 if n is not None and state != "cancelled"
                 else ("unknown", None)
             )
-        if state not in ("space", "filling"):
+        if state not in ("space", "filling", "tight"):
+            counts["already_full" if state == "full" else "abstained"] += 1
             counts["abstain_or_already_full"] += 1
             continue
-        if actual and any(t < stamp <= actual for stamp in barriers):
+        if state == "tight":
+            counts["conditional_issued"] += 1
+        if state == "filling" and fill is not None:
+            counts["fill_time_issued"] += 1
+        if not resolved_departure:
             counts["unresolved"] += 1
             continue
         filled, when = outcome([(row[0], row[1]) for row in rows], t, actual)
@@ -108,23 +186,70 @@ def score(db, lead=15, since=None, source="published", until=None):
             continue
         counts["scored"] += 1
         counts["observed_full" if filled else "observed_space"] += 1
-        counts["predicted_space" if state == "space" else "predicted_full"] += 1
+        if state == "tight":
+            counts["conditional_scored"] += 1
+            if fill is not None and actual is not None:
+                condition = (
+                    "reached_projection" if actual >= fill else "left_before_projection"
+                )
+                counts[f"conditional_{condition}_{'full' if filled else 'space'}"] += 1
+            if filled and when is not None and when <= (p or key[2]):
+                counts["conditional_zero_by_original_estimate"] += 1
+            counts[
+                "conditional_observed_full" if filled else "conditional_observed_space"
+            ] += 1
+        else:
+            counts["predicted_space" if state == "space" else "predicted_full"] += 1
         if state == "space" and filled:
             counts["false_reassurance"] += 1
         if state == "filling" and not filled:
             counts["false_full"] += 1
         if state == "filling" and when and fill:
             fill_errors.append(abs(fill - when) / 60)
+            if (
+                not c
+                or n is None
+                or not 0 < n <= c
+                or any(t <= stamp <= when for stamp in invalid_archive.get(key[:3], ()))
+            ):
+                continue
+            bracket = fill_bracket(rows, t, when, c)
+            if bracket:
+                positive, zero = bracket
+                counts["fill_time_bracketed"] += 1
+                counts["fill_time_forecast_early"] += int(fill <= positive)
+                counts["fill_time_forecast_late"] += int(fill > zero)
+                bracket_errors.append(max(positive - fill, fill - zero, 0) / 60)
+                bracket_widths.append((zero - positive) / 60)
     return dict(
         source=source,
         lead_minutes=lead,
         **counts,
-        departure_mae_minutes=round(mean(eta_errors), 1) if eta_errors else None,
+        scored_fraction=rate(counts["scored"], counts["eligible"]),
+        issued_fraction=rate(
+            counts["scored"] + counts["unresolved"], counts["eligible"]
+        ),
+        false_room_fraction=rate(
+            counts["false_reassurance"], counts["predicted_space"]
+        ),
+        false_full_fraction=rate(counts["false_full"], counts["predicted_full"]),
+        departure_late_over_10=sum(error > 10 for error in eta_errors),
+        departure_early_over_10=sum(error < -10 for error in eta_errors),
+        departure_bias_minutes=round(mean(eta_errors), 1) if eta_errors else None,
+        departure_mae_minutes=round(mean(map(abs, eta_errors)), 1)
+        if eta_errors
+        else None,
         departure_samples=len(eta_errors),
         fill_time_median_error_minutes=round(median(fill_errors), 1)
         if fill_errors
         else None,
         fill_time_samples=len(fill_errors),
+        fill_time_median_minimum_error_minutes=round(median(bracket_errors), 1)
+        if bracket_errors
+        else None,
+        fill_time_median_bracket_minutes=round(median(bracket_widths), 1)
+        if bracket_widths
+        else None,
     )
 
 

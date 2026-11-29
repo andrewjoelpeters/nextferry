@@ -39,6 +39,18 @@ def init_db():
                 PRIMARY KEY(artifact, observed)
             ) WITHOUT ROWID;
 
+            CREATE TABLE IF NOT EXISTS dock_dwell_shadow (
+                origin INTEGER, destination INTEGER, scheduled INTEGER, vessel TEXT,
+                observed INTEGER, departure INTEGER, candidate INTEGER, version TEXT,
+                PRIMARY KEY(origin,destination,scheduled,vessel,observed)
+            ) WITHOUT ROWID;
+
+            CREATE TABLE IF NOT EXISTS inbound_dwell_shadow (
+                origin INTEGER, destination INTEGER, scheduled INTEGER, vessel TEXT,
+                observed INTEGER, candidate INTEGER, version TEXT NOT NULL,
+                PRIMARY KEY(origin,destination,scheduled,vessel,observed)
+            ) WITHOUT ROWID;
+
             CREATE TABLE IF NOT EXISTS drive_on_history (
                 origin INTEGER, destination INTEGER, scheduled INTEGER, vessel TEXT,
                 observed INTEGER, departure INTEGER, remaining INTEGER, capacity INTEGER,
@@ -104,6 +116,9 @@ def init_db():
 
             CREATE INDEX IF NOT EXISTS idx_snapshots_vessel_time
                 ON vessel_snapshots(vessel_id, collected_at);
+            CREATE INDEX IF NOT EXISTS idx_inbound_dwell_receipt
+                ON vessel_snapshots(vessel_id, unixepoch(collected_at) DESC)
+                WHERE in_service=1 AND at_dock=0;
             CREATE INDEX IF NOT EXISTS idx_snapshot_docking
                 ON vessel_snapshots(vessel_id, scheduled_departure, collected_at)
                 WHERE at_dock = 1;

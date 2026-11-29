@@ -1,0 +1,123 @@
+from datetime import date, timedelta
+
+from scripts.forecast_health import load_days, render
+
+
+def test_missing_history_is_not_zero(tmp_path):
+    days = load_days(tmp_path, date(2026, 11, 28))
+    html, alerts = render(days)
+    assert len(alerts) == 3 and "0/28 days measured" in html and "No score" in html
+
+
+def test_monitor_compares_costly_errors_only_at_matching_lead(tmp_path):
+    days = load_days(tmp_path, date(2026, 11, 28))
+    last = max(days)
+    for day in days:
+        if last - day <= timedelta(days=7):
+            days[day] = {
+                lead: dict(
+                    eligible=14,
+                    fill_time_issued=0,
+                    fill_time_bracketed=0,
+                    fill_time_forecast_early=0,
+                    fill_time_forecast_late=0,
+                    fill_time_median_minimum_error_minutes=None,
+                    fill_time_median_bracket_minutes=None,
+                    conditional_issued=3,
+                    conditional_scored=2,
+                    scored_fraction=12 / 14,
+                    false_room_fraction=0,
+                    departure_mae_minutes=1,
+                    scored=12,
+                    departure_samples=10,
+                    predicted_space=10,
+                    false_reassurance=int(day == last and lead == 15),
+                    departure_late_over_10=0,
+                )
+                for lead in (5, 15, 30)
+            }
+    html, alerts = render(days)
+    assert "<td>2 / 3</td>" in html
+    assert len(alerts) == 1 and "15-minute false room rate 10.0%" in alerts[0]
+    days[last][5].update(fill_time_bracketed=1, fill_time_issued=1)
+    _, incomplete = render(days)
+    assert any("fill_time_median_bracket_minutes" in warning for warning in incomplete)
+
+
+def test_incomplete_legacy_report_is_flagged(tmp_path):
+    days = load_days(tmp_path, date(2026, 11, 28))
+    days[max(days)][15] = {"departure_samples": 29, "scored": 23, "predicted_space": 20}
+    html, alerts = render(days)
+    assert any("lacks required measurements" in x for x in alerts)
+    assert "insufficient data" in html
+
+
+def test_combined_exports_do_not_hide_duplicate_lead(tmp_path):
+    import pytest
+
+    (tmp_path / "2026-11-28.json").write_text(
+        '[{"lead_minutes":15,"source":"candidate"},{"lead_minutes":15,"source":"published"}]'
+    )
+    with pytest.raises(ValueError, match="Duplicate lead"):
+        load_days(tmp_path, date(2026, 11, 28))
+
+
+def test_shadow_view_uses_matching_service_dates_and_resolved_polls(
+    tmp_path, monkeypatch
+):
+    import sqlite3
+    from datetime import datetime
+
+    from backend import database
+    from backend.replay import PT
+    from scripts.forecast_health import load_shadow, shadow_section
+
+    path = tmp_path / "collector.db"
+    monkeypatch.setattr(database, "get_db_path", lambda: path)
+    days = load_days(tmp_path, date(2026, 11, 1))
+    database.init_db()
+    start = datetime(2026, 10, 5, 3, tzinfo=PT)
+    end = datetime(2026, 11, 2, 3, tzinfo=PT)
+    with sqlite3.connect(path) as conn:
+        for stamp in (
+            int(start.timestamp()) - 1,
+            int(start.timestamp()),
+            int(end.timestamp()) - 1,
+            int(end.timestamp()),
+        ):
+            conn.execute(
+                """INSERT INTO dock_dwell_shadow VALUES(7,3,?,'Tacoma',?,?,?,'remaining-dwell-v1')""",
+                (stamp, stamp + 60, stamp + 60, stamp + 180),
+            )
+        stamp = int(start.timestamp())
+        conn.execute(
+            """INSERT INTO dock_dwell_shadow VALUES(7,3,?,'Tacoma',?,?,?,'remaining-dwell-v1')""",
+            (stamp, stamp + 360, stamp + 360, stamp + 480),
+        )
+        conn.execute(
+            "INSERT INTO inbound_dwell_shadow VALUES(7,3,?,'Tacoma',?,?,'inbound-dwell-v1')",
+            (stamp, stamp + 60, stamp + 360),
+        )
+        conn.execute(
+            """INSERT INTO sailing_events(vessel_id,vessel_name,departing_terminal_id,
+            arriving_terminal_id,scheduled_departure,actual_departure,delay_minutes,day_of_week,hour_of_day)
+            VALUES(1,'Tacoma',7,3,?,?,5,1,3)""",
+            (start.isoformat(), (start + timedelta(minutes=5)).isoformat()),
+        )
+    rows = {row["version"]: row for row in load_shadow(path, days)}
+    assert (
+        rows["remaining-dwell-v1"]["issued"] == 3
+        and rows["inbound-dwell-v1"]["issued"] == 1
+    )
+    assert rows["remaining-dwell-v1"]["resolved"] == 2
+    assert rows["remaining-dwell-v1"]["stale_dock_polls"] == 1
+    inbound = rows["inbound-dwell-v1"]
+    assert inbound["resolved"] == 1 and (
+        inbound["published_mae"],
+        inbound["matched_fixed_mae"],
+        inbound["candidate_mae"],
+    ) == (4, 2, 1)
+    html, _ = render(days, list(rows.values()))
+    assert "Seattle → Bainbridge" in html and "Inbound dwell" in html
+    assert "Already departed at issue" in html
+    assert "No saved shadow forecasts" in shadow_section([])

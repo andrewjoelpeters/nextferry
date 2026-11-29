@@ -1,192 +1,70 @@
-/**
- * Ferry Arrival Alerts — V1
- *
- * Lets the user set a notification for when the vessel assigned to their
- * sailing is X minutes away from docking at the departure terminal.
- *
- * Data flow:
- *   1. User clicks bell on a sailing → picks "notify me N min before arrival"
- *   2. Alert stored in localStorage keyed by vessel+departure
- *   3. Polling loop fetches /ferry-data every 30s
- *   4. When vessel.ArrivingTerminalName matches the departure terminal
- *      and vessel ETA − now ≤ threshold → fire browser notification
- */
-
 (function () {
   'use strict';
 
-  const STORAGE_KEY = 'ferry_alerts';
-  const POLL_INTERVAL_MS = 30000;
-
-  let pollTimer = null;
-
-  // ——— Storage helpers ———
-
+  const STORAGE_KEY = 'nextferry_push_alerts';
   function loadAlerts() {
-    try {
-      return JSON.parse(localStorage.getItem(STORAGE_KEY)) || [];
-    } catch {
-      return [];
-    }
+    try { return JSON.parse(localStorage.getItem(STORAGE_KEY)) || {}; }
+    catch { return {}; }
   }
 
-  function saveAlerts(alerts) {
+  function remember(trip, value) {
+    const alerts = loadAlerts();
+    if (value) alerts[trip] = value;
+    else delete alerts[trip];
     localStorage.setItem(STORAGE_KEY, JSON.stringify(alerts));
   }
 
-  function alertKey(vesselName, departure) {
-    return vesselName + '|' + departure;
+  function needsHomeScreen() {
+    return (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) &&
+      !navigator.standalone && !matchMedia('(display-mode: standalone)').matches;
   }
 
-  function findAlert(vesselName, departure) {
-    return loadAlerts().find(
-      (a) => a.vesselName === vesselName && a.departure === departure
-    );
+  async function change(action, trip, handle, extra = {}) {
+    return fetch('/api/arrival-alert', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({action, trip, handle, ...extra})
+    });
   }
 
-  function addAlert(vesselName, terminal, departure, minutes) {
-    let alerts = loadAlerts();
-    // Remove existing for same sailing
-    alerts = alerts.filter(
-      (a) => !(a.vesselName === vesselName && a.departure === departure)
-    );
-    alerts.push({ vesselName, terminal, departure, minutes, notified: false });
-    saveAlerts(alerts);
-    ensurePolling();
-  }
-
-  function removeAlert(vesselName, departure) {
-    let alerts = loadAlerts();
-    alerts = alerts.filter(
-      (a) => !(a.vesselName === vesselName && a.departure === departure)
-    );
-    saveAlerts(alerts);
-    if (alerts.length === 0) stopPolling();
-  }
-
-  function markNotified(vesselName, departure) {
-    let alerts = loadAlerts();
-    const alert = alerts.find(
-      (a) => a.vesselName === vesselName && a.departure === departure
-    );
-    if (alert) alert.notified = true;
-    saveAlerts(alerts);
-  }
-
-  // ——— Notification permission ———
-
-  async function requestPermission() {
-    if (!('Notification' in window)) return false;
-    if (Notification.permission === 'granted') return true;
-    if (Notification.permission === 'denied') return false;
-    try {
-      return await Notification.requestPermission() === 'granted';
-    } catch {
-      return false;
+  async function subscribe(trip, minutes) {
+    if (!('PushManager' in window) || !('serviceWorker' in navigator) || !('Notification' in window))
+      throw new Error('This browser does not support arrival alerts.');
+    if (await Notification.requestPermission() !== 'granted')
+      throw new Error('Allow notifications for Next Ferry in your browser settings.');
+    const response = await fetch('/live/meta.json', {cache: 'no-store'});
+    const meta = response.ok && await response.json();
+    if (!meta.push_key) throw new Error('Arrival alerts are temporarily unavailable.');
+    const key = Uint8Array.from(atob(meta.push_key.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+    const registration = await navigator.serviceWorker.ready;
+    const manager = registration.pushManager;
+    let subscription = await manager.getSubscription();
+    const previousKey = subscription?.options?.applicationServerKey;
+    if (previousKey && new Uint8Array(previousKey).toString() !== key.toString()) {
+      await subscription.unsubscribe();
+      subscription = null;
     }
+    subscription ||= await manager.subscribe({userVisibleOnly: true, applicationServerKey: key});
+    const handle = loadAlerts()[trip]?.handle || crypto.randomUUID();
+    // Preserve the handle if a response is lost after the server commits the alert.
+    remember(trip, {...loadAlerts()[trip], handle});
+    const saved = await change('set', trip, handle, {minutes, subscription});
+    if (!saved.ok) throw new Error(saved.status === 409 ? 'This sailing is no longer available.' : 'Could not save this alert. Try again.');
+    remember(trip, {handle, minutes});
   }
 
-  function sendNotification(title, body) {
-    if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
-      navigator.serviceWorker.controller.postMessage({
-        type: 'FERRY_ALERT',
-        title,
-        body,
-      });
-    } else if (Notification.permission === 'granted') {
-      new Notification(title, { body, icon: '/static/icons/icon-192.png' });
-    }
-  }
-
-  // ——— Polling ———
-
-  function ensurePolling() {
-    if (pollTimer) return;
-    pollTimer = setInterval(checkAlerts, POLL_INTERVAL_MS);
-    // Also check immediately
-    checkAlerts();
-  }
-
-  function stopPolling() {
-    if (pollTimer) {
-      clearInterval(pollTimer);
-      pollTimer = null;
-    }
-  }
-
-  async function checkAlerts() {
-    const alerts = loadAlerts().filter((a) => !a.notified);
-    if (alerts.length === 0) {
-      stopPolling();
-      return;
-    }
-
-    let vessels;
-    try {
-      const resp = await fetch('/ferry-data');
-      vessels = await resp.json();
-      if (!Array.isArray(vessels)) return;
-    } catch {
-      return;
-    }
-
-    const now = window.NEXTFERRY_REPLAY_NOW !== undefined ? new Date(window.NEXTFERRY_REPLAY_NOW * 1000) : new Date();
-
-    for (const alert of alerts) {
-      // Clean up alerts for sailings that have already departed
-      const scheduledDep = new Date(alert.departure);
-      if (now - scheduledDep > 30 * 60 * 1000) {
-        // More than 30 min past scheduled departure — auto-remove
-        removeAlert(alert.vesselName, alert.departure);
-        continue;
-      }
-
-      // Find the matching vessel
-      const vessel = vessels.find(
-        (v) => v.VesselName === alert.vesselName && v.InService
-      );
-      if (!vessel) continue;
-
-      // Check if vessel is heading TO the user's departure terminal
-      if (vessel.ArrivingTerminalName !== alert.terminal) continue;
-
-      // Parse ETA
-      if (!vessel.Eta) continue;
-      const eta = parseMsDate(vessel.Eta);
-      if (!eta) continue;
-
-      const minutesAway = (eta - now) / 60000;
-
-      if (minutesAway <= alert.minutes && minutesAway > -5) {
-        const rounded = Math.max(0, Math.round(minutesAway));
-        sendNotification(
-          alert.vesselName + ' approaching!',
-          rounded === 0
-            ? alert.vesselName + ' is arriving at ' + alert.terminal + ' now!'
-            : alert.vesselName +
-              ' is about ' +
-              rounded +
-              ' min from ' +
-              alert.terminal
-        );
-        markNotified(alert.vesselName, alert.departure);
-        updateBellStates();
+  async function syncAlerts() {
+    for (const [trip, alert] of Object.entries(loadAlerts())) {
+      if (Number(trip.split('-').pop()) + 86400 < Date.now() / 1000) remember(trip, null);
+      else {
+        try {
+          const response = await change('status', trip, alert.handle);
+          if (response.status === 404 && loadAlerts()[trip]?.handle === alert.handle) remember(trip, null);
+        } catch { /* Keep saved handles while offline. */ }
       }
     }
+    updateBellStates();
   }
-
-  // Parse WSDOT /Date(...)/ format or ISO string
-  function parseMsDate(val) {
-    if (!val) return null;
-    if (typeof val === 'string') {
-      const m = val.match(/\/Date\((-?\d+)([+-]\d{4})?\)\//);
-      if (m) return new Date(parseInt(m[1], 10));
-      const d = new Date(val);
-      return isNaN(d) ? null : d;
-    }
-    return null;
-  }
-
   // ——— UI: Alert picker ———
 
   let openPicker;
@@ -205,7 +83,9 @@
 
     if (!vesselName || !departure) return;
 
-    const current = findAlert(vesselName, departure);
+    const trip = item.dataset.trip;
+    const savedAlert = loadAlerts()[trip];
+    const current = savedAlert?.minutes ? savedAlert : null;
 
     const picker = document.createElement('form');
     picker.id = 'arrival-alert-picker';
@@ -244,25 +124,27 @@
       e.preventDefault();
       const min = input.valueAsNumber;
       setBtn.disabled = true;
-      const granted = await requestPermission();
-      if (!picker.isConnected) return;
-      if (!granted) {
-        showToast('Notification' in window
-          ? 'Allow notifications for this site in your browser settings.'
-          : 'Arrival alerts require a browser that supports notifications.');
+      try {
+        await subscribe(trip, min);
         close();
-        return;
+        updateBellStates();
+        showToast('Alert set for ' + terminal);
+      } catch (err) {
+        showToast(err.message || 'Could not save this alert. Try again.');
+      } finally {
+        setBtn.disabled = false;
       }
-      addAlert(vesselName, terminal, departure, min);
-      close();
-      updateBellStates();
-      showToast('Alert set: ' + vesselName + ' ' + min + 'min from dock');
     });
 
     form.appendChild(input);
     form.appendChild(label);
-    picker.appendChild(form);
-    picker.appendChild(setBtn);
+    if (needsHomeScreen()) {
+      const help = document.createElement('p');
+      help.textContent = 'In Safari, tap Share, then Add to Home Screen. Open Next Ferry from its icon and set this alert again.';
+      picker.appendChild(help);
+    } else {
+      picker.append(form, setBtn);
+    }
 
     // Cancel / remove alert option
     if (current) {
@@ -270,8 +152,14 @@
       cancelBtn.className = 'alert-picker-cancel';
       cancelBtn.textContent = 'Remove alert';
       cancelBtn.type = 'button';
-      cancelBtn.addEventListener('click', () => {
-        removeAlert(vesselName, departure);
+      cancelBtn.addEventListener('click', async () => {
+        try {
+          if (!(await change('remove', trip, current.handle)).ok) throw new Error();
+        } catch {
+          showToast('Could not remove this alert. Try again.');
+          return;
+        }
+        remember(trip, null);
         close();
         updateBellStates();
         showToast('Alert removed');
@@ -295,8 +183,8 @@
       picker.remove();
       btn.setAttribute('aria-expanded', 'false');
       btn.removeAttribute('aria-controls');
-      openPicker = null;
-      if (restoreFocus) btn.focus({preventScroll: true});
+      if (openPicker?.button === btn) openPicker = null;
+      if (restoreFocus && !openPicker) btn.focus({preventScroll: true});
     }
 
     function position() {
@@ -316,8 +204,8 @@
     picker.style.overflowY = 'auto';
     document.body.appendChild(picker);
     position();
-    input.focus({preventScroll: true});
-    input.select();
+    if (needsHomeScreen()) dismissBtn.focus({preventScroll: true});
+    else setBtn.focus({preventScroll: true});
 
     window.addEventListener('resize', position, options);
     window.addEventListener('scroll', position, {...options, capture: true});
@@ -360,10 +248,7 @@
       const btn = item.querySelector('.alert-btn:not(.report-btn)');
       if (!btn || !vessel || !departure) return;
 
-      const hasAlert = alerts.some(
-        (a) =>
-          a.vesselName === vessel && a.departure === departure && !a.notified
-      );
+      const hasAlert = Boolean(alerts[item.dataset.trip]?.minutes);
       btn.classList.toggle('alert-active', hasAlert);
       const label = hasAlert ? 'Edit arrival alert' : 'Set arrival alert';
       btn.querySelector('.alert-btn-label').textContent = label;
@@ -402,11 +287,19 @@
 
   document.addEventListener('nextferry:rows-updated', updateBellStates);
 
-  // Kick off polling if there are existing alerts
-  if (loadAlerts().filter((a) => !a.notified).length > 0) {
-    ensurePolling();
+  navigator.serviceWorker?.addEventListener('message', event => {
+    if (event.data?.type === 'arrival-alert-sent') syncAlerts();
+  });
+  window.addEventListener('pageshow', syncAlerts);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) syncAlerts();
+  });
+  if (localStorage.getItem('ferry_alerts')) {
+    try {
+      if (JSON.parse(localStorage.getItem('ferry_alerts'))?.some?.(a => !a.notified))
+        showToast('Set your saved alerts again to receive them with the app closed.');
+    } catch { /* Ignore malformed legacy settings. */ }
+    localStorage.removeItem('ferry_alerts');
   }
-
-  // Initial bell state update
   updateBellStates();
 })();

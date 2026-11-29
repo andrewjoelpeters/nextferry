@@ -77,7 +77,9 @@ def archive_cameras(path):
             digest = hashlib.sha256(frame).hexdigest() if frame else None
             if digest == UNAVAILABLE_FRAME:
                 digest = None
-                logger.warning("Kingston %s camera displays the WSDOT outage card", camera)
+                logger.warning(
+                    "Kingston %s camera displays the WSDOT outage card", camera
+                )
             with db:
                 if digest:
                     db.execute(

@@ -11,6 +11,7 @@ from backend.replay import PT
 METRICS = {
     "scored_fraction": "Drive-on calls with known outcomes / eligible assignments",
     "false_room_fraction": "Later reported zero / resolved room calls",
+    "fill_time_median_minimum_error_minutes": "Median distance outside observed fill interval (minutes)",
     "departure_mae_minutes": "Mean absolute departure error (minutes)",
 }
 
@@ -75,6 +76,11 @@ def render(days):
             alerts.append(f"Missing daily report at {lead}-minute lead.")
             continue
         required = {
+            "fill_time_bracketed",
+            "fill_time_issued",
+            "fill_time_forecast_late",
+            "fill_time_forecast_early",
+            "fill_time_median_bracket_minutes",
             "conditional_issued",
             "conditional_scored",
             "eligible",
@@ -86,10 +92,20 @@ def render(days):
             *METRICS,
         }
         missing = required.difference(row)
+        for key in (
+            "fill_time_bracketed",
+            "fill_time_issued",
+            "fill_time_forecast_early",
+            "fill_time_forecast_late",
+        ):
+            if row.get(key) is None:
+                missing.add(key)
         for metric, denominator in [
             ("false_room_fraction", "predicted_space"),
             ("departure_mae_minutes", "departure_samples"),
             ("scored_fraction", "eligible"),
+            ("fill_time_median_minimum_error_minutes", "fill_time_bracketed"),
+            ("fill_time_median_bracket_minutes", "fill_time_bracketed"),
         ]:
             if row.get(denominator) and row.get(metric) is None:
                 missing.add(metric)
@@ -142,6 +158,10 @@ def render(days):
                 f"{cell('false_reassurance')} / {cell('predicted_space')}",
                 f"{cell('departure_late_over_10')} / {cell('departure_samples')}",
                 cell("departure_mae_minutes"),
+                f"{cell('fill_time_bracketed')} / {cell('fill_time_issued')}",
+                cell("fill_time_median_minimum_error_minutes"),
+                cell("fill_time_median_bracket_minutes"),
+                f"{cell('fill_time_forecast_early')} / {cell('fill_time_forecast_late')}",
             ]
             rows.append("<tr>" + "".join(f"<td>{v}</td>" for v in cells) + "</tr>")
     return (
@@ -152,7 +172,7 @@ def render(days):
     <section>{"".join(chart(days, key) for key in METRICS)}</section>
     {("<details><summary>Comparisons with insufficient data</summary><ul>" + "".join(f"<li>{v}</li>" for v in unassessed) + "</ul></details>") if unassessed else ""}
     <h2>Outcomes by lead time</h2><p>Late misses are predictions over ten minutes after actual departure. Dashes indicate missing measurements.</p>
-    <main><table><thead><tr>{"".join(f"<th>{v}</th>" for v in ["Service day", "Lead (min)", "Eligible", "Fill scored", "Conditional warnings resolved / issued", "False room / room", "Late misses / departures", "Departure MAE (min)"])}</tr></thead>
+    <main><table><thead><tr>{"".join(f"<th>{v}</th>" for v in ["Service day", "Lead (min)", "Eligible", "Fill scored", "Conditional warnings resolved / issued", "False room / room", "Late misses / departures", "Departure MAE (min)", "Fill times bracketed / issued", "Median minimum fill error (min)", "Median observation interval (min)", "Fill estimates early / late"])}</tr></thead>
     <tbody>{"".join(rows)}</tbody></table></main></html>""",
         alerts,
     )

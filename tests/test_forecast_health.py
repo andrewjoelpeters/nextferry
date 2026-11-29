@@ -17,6 +17,12 @@ def test_monitor_compares_costly_errors_only_at_matching_lead(tmp_path):
             days[day] = {
                 lead: dict(
                     eligible=14,
+                    fill_time_issued=0,
+                    fill_time_bracketed=0,
+                    fill_time_forecast_early=0,
+                    fill_time_forecast_late=0,
+                    fill_time_median_minimum_error_minutes=None,
+                    fill_time_median_bracket_minutes=None,
                     conditional_issued=3,
                     conditional_scored=2,
                     scored_fraction=12 / 14,
@@ -33,6 +39,9 @@ def test_monitor_compares_costly_errors_only_at_matching_lead(tmp_path):
     html, alerts = render(days)
     assert "<td>2 / 3</td>" in html
     assert len(alerts) == 1 and "15-minute false room rate 10.0%" in alerts[0]
+    days[last][5].update(fill_time_bracketed=1, fill_time_issued=1)
+    _, incomplete = render(days)
+    assert any("fill_time_median_bracket_minutes" in warning for warning in incomplete)
 
 
 def test_incomplete_legacy_report_is_flagged(tmp_path):

@@ -18,12 +18,14 @@ from fastapi.templating import Jinja2Templates
 
 from .data_collector import collect_data
 from .database import (
+    get_connection,
     get_metrics_data,
     get_sailing_event_count,
     get_snapshot_count,
     init_db,
 )
 from .display_processing import process_routes_for_display
+from .drive_on import build_outlook
 from .fill_predictor import fill_predictor
 from .live_data import build_ferry_data
 from .metrics import track_request
@@ -34,7 +36,8 @@ from .next_sailings import (
     get_vessels_with_delays,
 )
 from .replay import activate_replay, current_time, get_replay_time
-from .sailing_space import get_sailing_space_lookup
+from .sailing_space import build_sailing_space_lookup
+from .wsdot_client import get_sailing_space
 
 logger = logging.getLogger(__name__)
 GITHUB_NEW_ISSUE_URL = "https://github.com/andrewjoelpeters/nextferry/issues/new"
@@ -45,26 +48,23 @@ _sailings_cache: dict[str, Any] | None = None
 
 def _build_sailings_cache() -> dict[str, Any]:
     routes = get_next_sailings()
-    path = collector_output() / "outlook.json"
-    now = current_time()
-    stamp, interval = int(now.timestamp()), 30
-    rows = []
     try:
-        snapshot = json.loads(path.read_text())
-        age = now.timestamp() - snapshot["now"]
-        if 0 <= age <= 2 * snapshot.get("interval", 60):
-            rows = snapshot["sailings"]
-            stamp, interval = snapshot["now"], snapshot.get("interval", 60)
-    except FileNotFoundError:
-        pass
-    except (OSError, KeyError, TypeError, ValueError) as exc:
-        logger.warning("Drive-on snapshot unavailable: %s", exc)
+        terminals = get_sailing_space()
+    except Exception as exc:
+        logger.warning("Failed to fetch sailing space: %s", exc)
+        terminals = []
+    now = current_time()
+    stamp = int(now.timestamp())
+    with contextlib.closing(get_connection()) as conn:
+        rows = build_outlook(conn, routes, terminals, stamp)
     return {
-        "routes": process_routes_for_display(routes, get_sailing_space_lookup(), rows),
+        "routes": process_routes_for_display(
+            routes, build_sailing_space_lookup(terminals), rows
+        ),
         "last_updated": now.strftime("%I:%M:%S %p").lstrip("0"),
         "cached_at": now,
         "snapshot_time": stamp,
-        "poll_seconds": interval,
+        "poll_seconds": 30,
     }
 
 

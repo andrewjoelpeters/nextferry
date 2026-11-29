@@ -1,24 +1,11 @@
-import logging
 from datetime import datetime, timedelta
 from typing import Literal, NotRequired, TypedDict
 from zoneinfo import ZoneInfo
 
-from .config import ROUTES
 from .database import get_departed_sailing_space
-from .fill_predictor import fill_predictor
 from .replay import PT, current_time
 from .serializers import EtaBoundedTrace, RouteSchedule
 from .utils import format_delay_text, format_time_until, string_format_time
-
-logger = logging.getLogger(__name__)
-
-
-def _get_route_abbrev(departing_terminal_id: int) -> str:
-    """Look up route abbreviation from departing terminal ID."""
-    for route in ROUTES:
-        if departing_terminal_id in route["terminals"]:
-            return route["route_name"]
-    return "unknown"
 
 
 class SailingEvent(TypedDict):
@@ -201,13 +188,18 @@ def _space_outlook(row, delayed):
     label = ""
     detail = ""
     historical = row["remaining"] is None
+    last_report = ""
+    if points:
+        stamp, count = points[-1]
+        last_report = (
+            f"Last report · {count} space{'s' if count != 1 else ''} at {clock(stamp)}"
+        )
     if state == "cancelled":
         label = "Cancelled"
     elif historical:
         if points:
-            stamp, count = points[-1]
             label = "Current car space unknown"
-            detail = f"Last reported: {count} car space{'s' if count != 1 else ''} at {clock(stamp)}"
+            detail = last_report
         elif delayed or row.get("availability") == "withheld":
             label = "Current car space unknown"
     elif state == "filling" and row["fill"]:
@@ -218,18 +210,7 @@ def _space_outlook(row, delayed):
         label = "Reported full"
 
     if not historical and points:
-        stamp, count = points[-1]
-        detail = (
-            f"WSDOT · {count} car space{'s' if count != 1 else ''} at {clock(stamp)}"
-        )
-        start, first_count = stamp, count
-        breaks = set(row.get("breaks", []))
-        for t, n in reversed(points[:-1]):
-            if start in breaks or start - t > 420 or stamp - t > 1800:
-                break
-            start, first_count = t, n
-        if first_count != count:
-            detail += f" ({first_count} at {clock(start)})"
+        detail = f"Reported at {clock(points[-1][0])}"
     chart = None
     if len(points) >= 2:
         chart = {
@@ -239,7 +220,13 @@ def _space_outlook(row, delayed):
             "fill": row.get("fill"),
             "departure": row.get("departure", row["scheduled"]),
         }
-    return {"label": label, "history": historical, "detail": detail, "chart": chart}
+    return {
+        "label": label,
+        "history": historical,
+        "detail": detail,
+        "last_report": last_report,
+        "chart": chart,
+    }
 
 
 def _departure_estimate(sailing):
@@ -259,7 +246,7 @@ def _departure_order(sailing):
 
 def process_routes_for_display(
     routes_data: list[RouteSchedule],
-    space_lookup: dict[tuple[int, int, str, str], dict] | None = None,
+    space_lookup: dict[tuple[int, int, int, str], dict] | None = None,
     outlook=(),
 ):
     signals = {
@@ -324,93 +311,41 @@ def process_routes_for_display(
                 # Look up drive-up capacity
                 capacity = None
                 if sailing.departed and sailing.scheduled_departure:
-                    # For departed sailings, get actual space from DB snapshots
-                    departure_iso = sailing.scheduled_departure.isoformat()
                     space_info = get_departed_sailing_space(
                         schedule.departing_terminal_id,
-                        departure_iso,
+                        sailing.scheduled_departure.isoformat(),
                         arriving_terminal_id=schedule.arriving_terminal_id,
                         vessel_name=sailing.vessel_name,
+                        actual_departure=actual_departure,
                     )
-                    if space_info and space_info["max_space_count"] > 0:
-                        cars_on_board = max(
-                            0,
-                            min(
-                                space_info["max_space_count"],
-                                space_info["max_space_count"]
-                                - space_info["drive_up_space_count"],
-                            ),
-                        )
-                        pct = max(
-                            0,
-                            min(
-                                100,
-                                int(
-                                    cars_on_board / space_info["max_space_count"] * 100
-                                ),
-                            ),
-                        )
+                    if space_info:
                         capacity = {
                             "spaces": space_info["drive_up_space_count"],
                             "total": space_info["max_space_count"],
-                            "cars_on_board": cars_on_board,
-                            "percent": pct,
+                            "reported_at": string_format_time(
+                                datetime.fromtimestamp(space_info["observed"], PT)
+                            ),
                         }
                 elif signal:
-                    count, total = signal["remaining"], signal.get("capacity")
-                    if count is not None:
-                        capacity = {"spaces": count, "total": total}
-                        if total:
-                            capacity["percent"] = round(100 * (1 - count / total))
+                    if signal["remaining"] is not None:
+                        capacity = {
+                            "spaces": signal["remaining"],
+                            "total": signal.get("capacity"),
+                        }
                 elif space_lookup and sailing.scheduled_departure:
-                    time_key = sailing.scheduled_departure.strftime("%Y-%m-%d %H:%M")
                     space_info = space_lookup.get(
                         (
                             schedule.departing_terminal_id,
                             schedule.arriving_terminal_id,
-                            time_key,
+                            int(sailing.scheduled_departure.timestamp()),
                             sailing.vessel_name,
                         )
                     )
-                    if space_info and space_info["max_space_count"] > 0:
-                        fill_pct = max(
-                            0,
-                            min(
-                                100,
-                                int(
-                                    (
-                                        space_info["max_space_count"]
-                                        - space_info["drive_up_space_count"]
-                                    )
-                                    / space_info["max_space_count"]
-                                    * 100
-                                ),
-                            ),
-                        )
+                    if space_info:
                         capacity = {
                             "spaces": space_info["drive_up_space_count"],
                             "total": space_info["max_space_count"],
-                            "percent": fill_pct,
                         }
-
-                # Fill risk prediction (skip for departed sailings — show actual data instead)
-                fill_risk = None
-                if (
-                    not sailing.departed
-                    and fill_predictor.is_trained
-                    and sailing.scheduled_departure
-                ):
-                    try:
-                        fill_risk = fill_predictor.predict(
-                            route_abbrev=_get_route_abbrev(
-                                schedule.departing_terminal_id
-                            ),
-                            departing_terminal_id=schedule.departing_terminal_id,
-                            day_of_week=sailing.scheduled_departure.weekday(),
-                            hour_of_day=sailing.scheduled_departure.hour,
-                        )
-                    except Exception as e:
-                        logger.debug(f"Fill risk prediction failed: {e}")
 
                 # Build display_time: arrow notation for delays
                 scheduled_time_str = (
@@ -487,7 +422,6 @@ def process_routes_for_display(
                         if sailing.scheduled_departure
                         else ""
                     ),
-                    "fill_risk": fill_risk,
                     "prediction_trace": (
                         sailing.prediction_trace.model_dump()
                         if sailing.prediction_trace

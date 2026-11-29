@@ -3,7 +3,7 @@
     uv run python -m scripts.replay_app
 
 The selector at the bottom switches the schedule, predictions, map and timetable
-together. All supplied cases are simulations.
+together. Cases include simulations and a labeled historical reconstruction.
 """
 
 import argparse
@@ -30,6 +30,7 @@ from tests.scenarios import (
     scenario_just_departed,
     scenario_multi_route,
     scenario_null_fields,
+    scenario_wenatchee_late_night,
 )
 
 CASES = {
@@ -38,6 +39,10 @@ CASES = {
     "crossing": ("Underway · delayed crossing", scenario_en_route_delayed),
     "departed": ("Just departed · on time", scenario_just_departed),
     "missing": ("Underway · timing unavailable", scenario_null_fields),
+    "wenatchee": (
+        "Wenatchee · Nov 28 late-night reconstruction",
+        scenario_wenatchee_late_night,
+    ),
 }
 
 
@@ -102,6 +107,11 @@ def snapshot(case, folder):
                         188,
                     ),
                 )
+        conn.executemany(
+            "INSERT INTO drive_on_history (origin,destination,scheduled,vessel,observed,remaining,capacity,availability)"
+            " VALUES(:origin,:destination,:scheduled,:vessel,:observed,:remaining,:capacity,'reported')",
+            raw.get("space_history", []),
+        )
         conn.commit()
     path = folder / f"{case}.json"
     path.write_text(json.dumps(raw))
@@ -109,6 +119,9 @@ def snapshot(case, folder):
     CACHED_DELAYS.clear()
     result = collect_once(persist_history=False)
     live = result["outlook.json"]
+    if case == "wenatchee":
+        result["timetable.json"] = {"days": {live["day"]: live["today"]}}
+        return result
     # The integration fixtures describe one service day. Repeat that service
     # pattern for the planning preview, keeping all dates on its replay clock.
     today = date.fromisoformat(live["day"])
@@ -172,12 +185,13 @@ def preview_app(folder, vendor=None):
                     [part async for part in response.body_iterator]
                 ).decode()
                 now = sample["outlook.json"]["now"]
+                bainbridge_origin = case in {"crossing", "wenatchee"}
                 clock = f"""<script>window.NEXTFERRY_REPLAY_NOW={now};
 if (new URLSearchParams(location.search).has("replay") || sessionStorage.getItem("replay-case") !== "{case}") {{
   const dirs = JSON.parse(localStorage.getItem("nextferry_direction") || "{{}}");
-  dirs["Seattle - Bainbridge"] = "{"Bainbridge Island" if case == "crossing" else "Seattle"}";
+  dirs["Seattle - Bainbridge"] = "{"Bainbridge Island" if bainbridge_origin else "Seattle"}";
   localStorage.setItem("nextferry_direction", JSON.stringify(dirs));
-  sessionStorage.setItem("nextferry_origin", "{"3" if case == "crossing" else "7"}");
+  sessionStorage.setItem("nextferry_origin", "{"3" if bainbridge_origin else "7"}");
   sessionStorage.removeItem("nextferry_sailings_view");
   sessionStorage.setItem("replay-case", "{case}");
 }}
@@ -185,6 +199,12 @@ if (new URLSearchParams(location.search).has("replay") || sessionStorage.getItem
                 options = "".join(
                     f'<option value="{key}" {"selected" if key == case else ""}>{label}</option>'
                     for key, (label, _) in CASES.items()
+                )
+                note = (
+                    " Reconstructed from the 10:49 PM Pacific snapshot. Departure estimates are calculated; "
+                    "scheduled arrival times and map positions were unavailable."
+                    if case == "wenatchee"
+                    else ""
                 )
                 controls = f"""<style>
 .replay-controls {{padding: 1.5rem; text-align:center; font-size: 0.85rem}}
@@ -195,7 +215,7 @@ border-radius:0.5rem; white-space:nowrap}}
  body:has(.replay-controls) .map-notice {{bottom:4.5rem}}
 }}
 </style><footer class="replay-controls">
-<label>Simulated replay <select onchange="const url=new window.URL(window.location.href);url.search='';url.searchParams.set('replay',this.value);window.location.href=url.href">{options}</select></label></footer>"""
+<label>Replay <select onchange="const url=new window.URL(window.location.href);url.search='';url.searchParams.set('replay',this.value);window.location.href=url.href">{options}</select></label>{note}</footer>"""
                 html = html.replace("</head>", clock + "</head>").replace(
                     "</body>", controls + "</body>"
                 )

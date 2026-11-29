@@ -309,3 +309,59 @@ class TestMultiRoute:
             lat, lon = v["Latitude"], v["Longitude"]
             assert 47.0 <= lat <= 49.0, f"{v['VesselName']} lat {lat} out of range"
             assert -123.5 <= lon <= -122.0, f"{v['VesselName']} lon {lon} out of range"
+
+
+@pytest.mark.parametrize("replay_client", [scenario_at_dock_overdue()], indirect=True)
+def test_board_uses_latest_feed_when_collector_count_was_withdrawn(
+    replay_client, tmp_path, monkeypatch
+):
+    import json
+
+    from backend.database import get_connection
+    from backend.drive_on import record_outlook
+    from backend.replay import current_time
+    from backend.wsdot_client import get_vessel_positions
+
+    vessel = get_vessel_positions()[0]
+    observed = int(current_time().timestamp()) - 30
+    row = {
+        "origin": vessel.departing_terminal_id,
+        "destination": vessel.arriving_terminal_id,
+        "vessel": vessel.vessel_name,
+        "scheduled": int(vessel.scheduled_departure.timestamp()),
+        "observed": observed,
+        "departure": int(vessel.scheduled_departure.timestamp()),
+        "remaining": 41,
+        "capacity": 197,
+        "state": "unknown",
+        "version": "recent-slope-v2",
+        "availability": "reported",
+        "fill": None,
+        "points": [[observed, 41]],
+    }
+    with get_connection() as conn:
+        record_outlook(conn, [row])
+    monkeypatch.setenv("NEXTFERRY_LIVE_DIR", str(tmp_path))
+    (tmp_path / "outlook.json").write_text(
+        json.dumps({"now": observed, "interval": 60, "sailings": [row]})
+    )
+    # The scenario's current space feed has withdrawn the count.
+    board = replay_client.get("/next-sailings").text
+    assert "Last report · 41 spaces at" in board
+    assert "41 spaces left" not in board
+
+
+@pytest.mark.parametrize("replay_client", [scenario_at_dock_overdue()], indirect=True)
+def test_map_uses_docking_observation_for_future_eta(replay_client, monkeypatch):
+    from datetime import timedelta
+
+    from backend.replay import current_time
+    from backend.wsdot_client import get_vessel_positions
+
+    vessel = get_vessel_positions()[0]
+    vessel.eta = current_time() + timedelta(minutes=10)
+    docked = current_time() - timedelta(minutes=4)
+    monkeypatch.setattr("backend.main.get_vessels_with_delays", lambda: [vessel])
+    monkeypatch.setattr("backend.live_data.get_docked_since", lambda *_: docked)
+    data = replay_client.get("/ferry-data").json()
+    assert data[0]["DockedSince"] == docked.isoformat()

@@ -3,6 +3,7 @@
 import json
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
+from itertools import groupby
 from statistics import mean, median
 
 from .drive_on import forecast, observation_segments, outcome
@@ -28,6 +29,7 @@ def score(db, lead=15, since=None, source="published", until=None):
             events[a, b, epoch(d), v] = epoch(t)
 
     groups = defaultdict(list)
+    assignments = defaultdict(lambda: defaultdict(list))
     if source == "archive":
         for (
             a,
@@ -41,14 +43,19 @@ def score(db, lead=15, since=None, source="published", until=None):
                 collected_at,drive_up_space_count,max_space_count FROM sailing_space_snapshots
                 WHERE drive_up_space_count BETWEEN 0 AND max_space_count AND max_space_count>0"""):
             if (a, b) in PAIRS and d and (since is None or epoch(d) >= since):
-                groups[a, b, epoch(d), v].append((epoch(t), n, c, None, None, None))
+                key, stamp = (a, b, epoch(d)), epoch(t)
+                groups[*key, v].append((stamp, n, c, None, None, None))
+                assignments[key][v].append(stamp)
     else:
-        for a, b, d, v, t, n, c, p, state, fill in db.execute(
+        for a, b, d, v, t, n, c, p, state, fill, availability in db.execute(
             """SELECT origin,destination,scheduled,vessel,
-                observed,remaining,capacity,departure,state,fill FROM drive_on_history WHERE scheduled>=? AND scheduled<?""",
+                observed,remaining,capacity,departure,state,fill,availability FROM drive_on_history WHERE scheduled>=? AND scheduled<?""",
             (since or 0, until or 2**62),
         ):
             groups[a, b, d, v].append((t, n, c, p, state, fill))
+            assignments[a, b, d][v].append(t)
+            if availability in ("ambiguous", "reassigned") or state == "cancelled":
+                assignments[a, b, d][None].append(t)
 
     counts = Counter()
     eta_errors = []
@@ -57,7 +64,24 @@ def score(db, lead=15, since=None, source="published", until=None):
         counts["sailings"] += 1
         rows.sort(key=lambda row: row[0])
         cutoff = key[2] - lead * 60
-        past = [row for row in rows if row[0] <= cutoff]
+        # A zero after a boat swap cannot resolve a forecast for the previous assignment.
+        barriers = {
+            stamp
+            for vessel, stamps in assignments[key[:3]].items()
+            if vessel != key[3]
+            for stamp in stamps
+        }
+        if source == "archive":
+            unique = []
+            for stamp, collected in groupby(rows, key=lambda r: r[0]):
+                observations = set(collected)
+                if len(observations) == 1:
+                    unique.append(observations.pop())
+                else:
+                    barriers.add(stamp)
+            rows = unique
+        last_barrier = max((stamp for stamp in barriers if stamp <= cutoff), default=-1)
+        past = [row for row in rows if last_barrier < row[0] <= cutoff]
         if not past or cutoff - past[-1][0] > 360:
             counts["no_timely_snapshot"] += 1
             continue
@@ -74,6 +98,9 @@ def score(db, lead=15, since=None, source="published", until=None):
             )
         if state not in ("space", "filling"):
             counts["abstain_or_already_full"] += 1
+            continue
+        if actual and any(t < stamp <= actual for stamp in barriers):
+            counts["unresolved"] += 1
             continue
         filled, when = outcome([(row[0], row[1]) for row in rows], t, actual)
         if filled is None:

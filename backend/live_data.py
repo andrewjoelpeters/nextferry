@@ -4,6 +4,7 @@ from datetime import timedelta
 from typing import Any
 
 from .database import get_docked_since
+from .replay import current_time
 from .serializers import Vessel
 from .utils import datetime_to_minutes
 
@@ -11,11 +12,12 @@ from .utils import datetime_to_minutes
 def build_ferry_data(vessels: list[Vessel]) -> list[dict[str, Any]]:
     """Return enriched vessel data with dock and delay fields."""
     result = []
+    now = current_time()
     for v in vessels:
         data = v.model_dump(mode="json", by_alias=True)
 
-        # Add docked_since from DB snapshots when WSDOT Eta is null
-        if v.at_dock and v.eta is None and v.scheduled_departure:
+        # Only a past ETA can describe a docking that already happened.
+        if v.at_dock and (v.eta is None or v.eta > now) and v.scheduled_departure:
             docked_since = get_docked_since(
                 v.vessel_id, v.scheduled_departure.isoformat()
             )

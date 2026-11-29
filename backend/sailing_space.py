@@ -1,4 +1,4 @@
-"""Fetch live sailing space data and build a lookup for display."""
+"""Join WSDOT space reports to the scheduled departure, never its delayed ETA."""
 
 import logging
 
@@ -7,47 +7,65 @@ from .wsdot_client import get_sailing_space
 
 logger = logging.getLogger(__name__)
 
+SpaceLookup = dict[tuple[int, int, int, str], dict]
 
-# Key: (departing_terminal_id, departure_time_iso) -> {drive_up_space_count, max_space_count}
-SpaceLookup = dict[tuple[int, int, str, str], dict]
+
+def space_reports(terminals):
+    """None marks conflicting observations for the same direction and instant."""
+    reports = {}
+    signatures = {}
+    for terminal in terminals:
+        for boat in terminal.departing_spaces:
+            if not boat.departure:
+                continue
+            for arrival in boat.space_for_arrival_terminals:
+                key = (
+                    terminal.terminal_id,
+                    arrival.terminal_id,
+                    int(boat.departure.timestamp()),
+                )
+                signature = (
+                    boat.vessel_name,
+                    boat.vessel_id,
+                    boat.is_cancelled,
+                    arrival.display_drive_up_space,
+                    arrival.max_space_count,
+                    arrival.drive_up_space_count,
+                )
+                if key not in signatures:
+                    signatures[key] = signature
+                    reports[key] = (terminal, boat, arrival)
+                elif signatures[key] != signature:
+                    reports[key] = None
+    return reports
+
+
+def reported_count(boat, arrival):
+    if (
+        not boat.is_cancelled
+        and arrival.display_drive_up_space
+        and 0 <= arrival.drive_up_space_count <= arrival.max_space_count
+        and arrival.max_space_count > 0
+    ):
+        return arrival.drive_up_space_count
+    return None
 
 
 def build_sailing_space_lookup(terminals: list[TerminalSpace]) -> SpaceLookup:
-    """Build a lookup dict from sailing space data.
-
-    Keys are (departing_terminal_id, departure_time_iso_minute) so we can
-    match capacity to scheduled sailings by terminal and time.
-    """
-    lookup: SpaceLookup = {}
-    for terminal in terminals:
-        for sailing in terminal.departing_spaces:
-            if not sailing.departure:
-                continue
-            # Use minute-level key for matching (ignore seconds)
-            time_key = sailing.departure.strftime("%Y-%m-%d %H:%M")
-            for arrival in sailing.space_for_arrival_terminals:
-                if (
-                    not arrival.display_drive_up_space
-                    or sailing.is_cancelled
-                    or not 0 <= arrival.drive_up_space_count <= arrival.max_space_count
-                ):
-                    continue
-                lookup[
-                    (
-                        terminal.terminal_id,
-                        arrival.terminal_id,
-                        time_key,
-                        sailing.vessel_name,
-                    )
-                ] = {
-                    "drive_up_space_count": arrival.drive_up_space_count,
+    lookup = {}
+    for slot, report in space_reports(terminals).items():
+        if report:
+            _, boat, arrival = report
+            count = reported_count(boat, arrival)
+            if count is not None:
+                lookup[(*slot, boat.vessel_name)] = {
+                    "drive_up_space_count": count,
                     "max_space_count": arrival.max_space_count,
                 }
     return lookup
 
 
 def get_sailing_space_lookup() -> SpaceLookup:
-    """Fetch current sailing space from WSDOT and return a lookup dict."""
     try:
         return build_sailing_space_lookup(get_sailing_space())
     except Exception as e:

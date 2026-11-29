@@ -178,7 +178,7 @@ def test_history_uses_elapsed_time_through_idle_and_active_polls(monkeypatch, tm
     monkeypatch.setattr(collector, "_collect_cycle", cycle)
     monkeypatch.setattr(collector, "write_local", lambda *_: None)
     monkeypatch.setattr(collector, "init_db", lambda: None)
-    monkeypatch.setattr(collector.fill_predictor, "load", lambda: None)
+    monkeypatch.setattr(collector, "extract_sailing_events", lambda: None)
     monkeypatch.setattr(collector.time, "monotonic", lambda: elapsed)
     monkeypatch.setattr(collector.time, "sleep", sleep)
     with pytest.raises(StopIteration):
@@ -211,3 +211,58 @@ def test_collector_publishes_running_release_sha(replay_collector, tmp_path):
         ["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parents[1], text=True
     ).strip()
     assert meta["release_sha"] == expected
+
+
+def test_history_extraction_resumes_after_failures_without_rescanning(
+    tmp_path, monkeypatch
+):
+    import sqlite3
+    from contextlib import closing
+
+    from backend import database
+
+    monkeypatch.setattr(database, "get_db_path", lambda: tmp_path / "ferry.db")
+    database.init_db()
+    with closing(database.get_connection()) as db:
+
+        def add(hour):
+            stamp = f"2026-11-28T{hour}:00:00-08:00"
+            db.execute(
+                """INSERT INTO vessel_snapshots
+                (collected_at,vessel_id,vessel_name,in_service,at_dock,scheduled_departure,left_dock)
+                VALUES (?,1,'Wenatchee',1,0,?,?)""",
+                (stamp, stamp, stamp),
+            )
+            db.commit()
+
+        add(20)
+        database.extract_sailing_events()
+        assert db.execute("SELECT COUNT(*) FROM sailing_events").fetchone()[0] == 1
+        add(21)
+        # A docked vessel can still carry its previous LeftDock. A timestamp
+        # ahead of the observation is also insufficient evidence of departure.
+        db.execute("""INSERT INTO vessel_snapshots
+            (collected_at,vessel_id,vessel_name,in_service,at_dock,scheduled_departure,left_dock)
+            VALUES ('2026-11-28T22:00',1,'Wenatchee',1,1,'2026-11-28T22:30','2026-11-28T21:00'),
+                   ('2026-11-28T23:00',1,'Wenatchee',1,0,'2026-11-28T23:15','2026-11-28T23:20')""")
+        db.execute("""CREATE TRIGGER interrupt_checkpoint BEFORE INSERT ON sailing_event_progress
+                      BEGIN SELECT RAISE(ABORT, 'interrupt'); END""")
+        db.commit()
+        with pytest.raises(sqlite3.IntegrityError, match="interrupt"):
+            database.extract_sailing_events()
+        assert (
+            db.execute(
+                "SELECT last_snapshot_id FROM sailing_event_progress"
+            ).fetchone()[0]
+            == 1
+        )
+        assert db.execute("SELECT COUNT(*) FROM sailing_events").fetchone()[0] == 1
+        db.execute("DROP TRIGGER interrupt_checkpoint")
+        # A trigger would also run on an ignored insert; fail if the old batch is replayed.
+        db.execute("""CREATE TRIGGER detect_rescan BEFORE INSERT ON sailing_events
+                      WHEN new.scheduled_departure LIKE '%T20:%'
+                      BEGIN SELECT RAISE(ABORT, 'reprocessed old snapshot'); END""")
+        db.commit()
+        database.extract_sailing_events()
+        database.extract_sailing_events()
+        assert db.execute("SELECT COUNT(*) FROM sailing_events").fetchone()[0] == 2

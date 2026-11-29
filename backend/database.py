@@ -104,6 +104,14 @@ def init_db():
 
             CREATE INDEX IF NOT EXISTS idx_snapshots_vessel_time
                 ON vessel_snapshots(vessel_id, collected_at);
+            CREATE INDEX IF NOT EXISTS idx_snapshot_docking
+                ON vessel_snapshots(vessel_id, scheduled_departure, collected_at)
+                WHERE at_dock = 1;
+            CREATE TABLE IF NOT EXISTS sailing_event_progress (
+                singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+                last_snapshot_id INTEGER NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_sailing_events_scheduled
                 ON sailing_events(scheduled_departure);
             CREATE INDEX IF NOT EXISTS idx_sailing_events_route
@@ -250,6 +258,16 @@ def extract_sailing_events():
     """
     conn = get_connection()
     try:
+        # Capture a consistent batch. A failed run rolls back both the events
+        # and the cursor, including the initial backfill of existing databases.
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT last_snapshot_id FROM sailing_event_progress WHERE singleton=1"
+        ).fetchone()
+        previous = row[0] if row else 0
+        latest = conn.execute("SELECT MAX(id) FROM vessel_snapshots").fetchone()[0]
+        if latest is None or latest == previous:
+            return
         conn.execute(
             """
             INSERT OR IGNORE INTO sailing_events (
@@ -270,15 +288,22 @@ def extract_sailing_events():
                 CAST(strftime('%w', scheduled_departure) AS INTEGER) AS day_of_week,
                 CAST(strftime('%H', scheduled_departure) AS INTEGER) AS hour_of_day
             FROM vessel_snapshots
-            WHERE left_dock IS NOT NULL
+            WHERE id > ? AND id <= ?
+              AND at_dock = 0
+              AND julianday(left_dock) <= julianday(collected_at)
+              AND left_dock IS NOT NULL
               AND scheduled_departure IS NOT NULL
               AND left_dock != ''
               AND scheduled_departure != ''
             GROUP BY vessel_id, scheduled_departure
             HAVING MAX(collected_at)
-            """
+            """,
+            (previous, latest),
         )
         inserted = conn.total_changes
+        conn.execute(
+            "INSERT OR REPLACE INTO sailing_event_progress VALUES(1, ?)", (latest,)
+        )
         conn.commit()
         if inserted > 0:
             logger.info(f"Extracted {inserted} new sailing events")
@@ -442,49 +467,75 @@ def get_docked_since(vessel_id: int, scheduled_departure: str) -> datetime | Non
 
 
 def get_departed_sailing_space(
-    departing_terminal_id: int,
-    departure_time: str,
+    departing_terminal_id,
+    departure_time,
     *,
-    arriving_terminal_id=None,
-    vessel_name=None,
-) -> dict | None:
-    """Get the last known space snapshot for a departed sailing.
-
-    Returns the most recent snapshot before the sailing departed,
-    giving us the actual car count on board.
-    """
+    arriving_terminal_id,
+    vessel_name,
+    actual_departure=None,
+):
+    """Last trustworthy report for this exact sailing, through observed departure."""
     conn = get_connection()
     try:
-        row = conn.execute(
+        scheduled = datetime.fromisoformat(departure_time)
+        cutoff = int((actual_departure or scheduled).timestamp())
+        # Read backward until we find a count or evidence that the boat was replaced.
+        history = conn.execute(
             """
-            SELECT
-                max_space_count,
-                drive_up_space_count
-            FROM sailing_space_snapshots
-            WHERE departing_terminal_id = ?
-              AND departure_time = ?
-              AND (? IS NULL OR arriving_terminal_id=?)
-              AND (? IS NULL OR vessel_name=?)
-              AND drive_up_space_count BETWEEN 0 AND max_space_count
-              AND collected_at <= ?
-              AND max_space_count > 0
-            ORDER BY collected_at DESC
-            LIMIT 1
+            SELECT observed, remaining, capacity, vessel, availability, state
+            FROM drive_on_history WHERE origin=? AND destination=? AND scheduled=? AND observed<=?
+            ORDER BY observed DESC, vessel=?
             """,
             (
                 departing_terminal_id,
-                departure_time,
                 arriving_terminal_id,
-                arriving_terminal_id,
+                int(scheduled.timestamp()),
+                cutoff,
                 vessel_name,
-                vessel_name,
-                departure_time,
             ),
-        ).fetchone()
-        if row:
+        )
+        published = False
+        for observed, remaining, total, name, availability, state in history:
+            published = True
+            if (
+                name != vessel_name
+                or availability in ("ambiguous", "reassigned")
+                or state == "cancelled"
+            ):
+                return None
+            if remaining is not None and total and 0 <= remaining <= total:
+                return {
+                    "max_space_count": total,
+                    "drive_up_space_count": remaining,
+                    "observed": observed,
+                }
+        if published:
+            return None
+        # Before outlook recording was introduced, only raw timestamped reports exist.
+        reports = conn.execute(
+            """
+            SELECT unixepoch(collected_at), vessel_name, vessel_id, drive_up_space_count, max_space_count
+            FROM sailing_space_snapshots
+            WHERE departing_terminal_id=? AND departure_time=? AND arriving_terminal_id=?
+              AND unixepoch(collected_at)<=?
+            ORDER BY julianday(collected_at) DESC
+            """,
+            (departing_terminal_id, departure_time, arriving_terminal_id, cutoff),
+        )
+        latest = None
+        for row in reports:
+            if latest and row[0] != latest[0]:
+                break
+            if row[1] != vessel_name or not row[4] or not 0 <= row[3] <= row[4]:
+                return None
+            if latest and tuple(row) != tuple(latest):
+                return None
+            latest = row
+        if latest:
             return {
-                "max_space_count": row["max_space_count"],
-                "drive_up_space_count": row["drive_up_space_count"],
+                "max_space_count": latest[4],
+                "drive_up_space_count": latest[3],
+                "observed": latest[0],
             }
         return None
     finally:

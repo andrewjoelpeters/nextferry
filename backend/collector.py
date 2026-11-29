@@ -37,7 +37,6 @@ from .database import extract_sailing_events, get_connection, get_db_path, init_
 from .display_processing import process_routes_for_display
 from .drive_on import build_outlook, record_outlook, save_replay
 from .drive_on_evaluation import daily_report
-from .fill_predictor import fill_predictor
 from .live_data import build_ferry_data
 from .next_sailings import get_next_sailings, get_vessels_with_delays
 from .replay import PT, activate_replay, current_time, get_replay_time
@@ -57,7 +56,7 @@ CONTENT_TYPES = {
     "outlook.json": "application/json",
     "timetable.json": "application/json",
 }
-CACHE_CONTROL = "public, max-age=30, stale-while-revalidate=30"
+CACHE_CONTROL = "public, no-cache"
 ACTIVE_SECONDS = 60
 IDLE_SECONDS = 600
 PRE_DEPARTURE_SECONDS = 600
@@ -110,7 +109,9 @@ def poll_interval(now, vessels, schedules_by_route, schedule_requested_at):
 
 
 def collect_once(*, persist_history: bool = True) -> dict[str, Any]:
-    artifacts, _, _ = _collect_cycle(persist_history)
+    artifacts, _, history_written = _collect_cycle(persist_history)
+    if history_written:
+        extract_sailing_events()
     return artifacts
 
 
@@ -162,11 +163,8 @@ def _collect_cycle(persist_history, interval_override=None):
     if persist_history:
         try:
             store_vessels_to_db(vessels)
-            extract_sailing_events()
             if terminals:
-                flattened = [
-                    flat for space in terminals for flat in flatten_sailing_space(space)
-                ]
+                flattened = flatten_sailing_space(terminals)
                 store_sailing_space_to_db(next_two_departures_per_route(flattened))
             history_written = True
         except Exception:
@@ -324,8 +322,6 @@ def main(argv: list[str] | None = None) -> None:
         activate_replay(scenario_path)
 
     init_db()
-    logger.info("Loading fill risk model")
-    fill_predictor.load()
 
     publisher = None if args.no_upload else R2Publisher.from_env()
     if publisher:
@@ -400,6 +396,13 @@ def main(argv: list[str] | None = None) -> None:
                     outlook = artifacts["outlook.json"]
                     record_outlook(conn, outlook["sailings"])
                     save_replay(conn, "outlook", outlook["now"], outlook)
+            if history_written:
+                try:
+                    extract_sailing_events()
+                except Exception:
+                    logger.exception(
+                        "Sailing event extraction failed; will retry next history cycle"
+                    )
             interval = suggested_interval
             logger.info(
                 "Published %s vessels across %s routes",

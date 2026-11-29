@@ -194,10 +194,11 @@ class TestProcessRoutesForDisplay:
         assert len(result) == 2
 
     @patch("backend.display_processing.get_departed_sailing_space")
-    def test_departed_sailing_shows_actual_capacity(self, mock_get_space):
+    def test_departed_sailing_shows_timestamped_report(self, mock_get_space):
         mock_get_space.return_value = {
             "max_space_count": 200,
             "drive_up_space_count": 50,
+            "observed": 0,
         }
         sailing = _make_sailing(-10)  # departed 10 min ago
         sailing.departed = True
@@ -206,9 +207,9 @@ class TestProcessRoutesForDisplay:
 
         displayed = result[0]["schedules"][0]["sailings"][0]
         assert displayed["capacity"] is not None
-        assert displayed["capacity"]["cars_on_board"] == 150
+        assert displayed["capacity"]["spaces"] == 50
         assert displayed["capacity"]["total"] == 200
-        assert displayed["capacity"]["percent"] == 75
+        assert displayed["capacity"]["reported_at"] == "4:00 PM"
         assert displayed["departed"] is True
 
     @patch("backend.display_processing.get_departed_sailing_space")
@@ -237,20 +238,6 @@ class TestProcessRoutesForDisplay:
 
         displayed = result[0]["schedules"][0]["sailings"][0]
         assert displayed["capacity"] is None
-
-    @patch("backend.display_processing.get_departed_sailing_space")
-    def test_departed_sailing_skips_fill_risk(self, mock_get_space):
-        mock_get_space.return_value = {
-            "max_space_count": 200,
-            "drive_up_space_count": 50,
-        }
-        sailing = _make_sailing(-10)
-        sailing.departed = True
-        route = _make_route([sailing])
-        result = process_routes_for_display([route])
-
-        displayed = result[0]["schedules"][0]["sailings"][0]
-        assert displayed["fill_risk"] is None
 
 
 @patch("backend.display_processing.get_departed_sailing_space", return_value=None)
@@ -480,24 +467,26 @@ def test_drive_on_outlook_in_sailing_row():
 
     html = render()
     assert 'href="/drive-on?origin=3"' in html
-    assert "12 car spaces" in html and "Est. full 2:50 PM" in html
+    assert "12 spaces left" in html and "Est. full 2:50 PM" in html
     assert "Est. 3:10 PM" in html and "10 min late" in html
     assert "Report prediction issue" in html
-    assert "WSDOT · 12 car spaces at 2:45 PM (24 at 2:40 PM)" in html
+    assert "Reported at 2:45 PM" in html
 
     signal.update(remaining=0, fill=None, state="full")
     summary = render().partition("</summary>")[0]
-    assert 'aria-label="0 car spaces"' in summary and ">0</span>" in summary
+    assert (
+        'aria-label="0 spaces left"' in summary and ">0 spaces left</span>" in summary
+    )
 
     signal.update(remaining=None, fill=None, state="unknown")
     html = render()
     summary, _, expanded = html.partition("</summary>")
     assert 'class="deck-signal' not in summary
     assert ">Current car space unknown<" not in summary
-    assert "Last reported:" not in summary
-    assert "Last reported: 12 car spaces at 2:45 PM" in expanded
+    assert "Last report ·" not in summary
+    assert "Last report · 12 spaces at 2:45 PM" in expanded
     assert '<div class="capacity-bar"' not in html and "Est. full" not in html
 
     signal["vessel"] = "Different vessel"
-    assert "Last reported:" not in render()
+    assert "Last report ·" not in render()
     assert "Current car space unknown" not in render()

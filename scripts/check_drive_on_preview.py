@@ -5,6 +5,7 @@
 """Check the generated offline preview in desktop Chrome at a phone viewport."""
 
 import argparse
+import re
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
@@ -20,7 +21,7 @@ def main():
         page = browser.new_page(viewport={"width": 390, "height": 844}, offline=True)
         page.goto(args.preview.resolve().as_uri())
         for scenario, selector, label in [
-            ("Late boat · archived observations", ".space-trend", "Last reported"),
+            ("Late boat · archived observations", ".space-trend", "Last report"),
             ("Filling quickly", ".deck-forecast", "Est. full"),
             ("Room likely", ".deck-forecast", "Room likely"),
             ("Reported full", ".deck-signal", "0"),
@@ -32,14 +33,19 @@ def main():
         for scenario in ("Cancelled", "Display suppressed"):
             page.select_option("#replay", scenario)
             expect(page.locator("#rows details")).to_have_count(0)
-        for scenario, visible, accessible in [
-            ("Reported full", "0", "0 car spaces"),
-            ("Filling quickly", "12", "12 car spaces"),
+        for scenario, label in [
+            ("Reported full", "0 spaces left"),
+            ("Filling quickly", "12 spaces left"),
         ]:
             page.select_option("#replay", scenario)
-            mark = page.locator("summary .deck-signal")
-            expect(mark).to_have_text(visible)
-            expect(mark).to_have_accessible_name(accessible)
+            card = page.locator("#rows details[open]").first
+            mark = card.locator("summary .deck-signal")
+            expect(mark).to_have_text(label)
+            expect(mark).to_have_accessible_name(label)
+            assert card.inner_text().count(label) == 1
+            expect(card.locator(".space-trend")).to_have_text(
+                re.compile(r"^Reported at \d")
+            )
             expect(page.locator(".deck-key")).to_be_visible()
         page.select_option("#replay", "Display suppressed")
         expect(page.locator("summary .deck-signal")).to_have_count(0)

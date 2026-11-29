@@ -5,7 +5,7 @@ import worker from "./index.mjs";
 
 const HTML_TYPE = "text/html; charset=utf-8";
 const JSON_TYPE = "application/json";
-const CACHE_CONTROL = "public, max-age=30, stale-while-revalidate=30";
+const CACHE_CONTROL = "public, no-cache";
 const GITHUB_NEW_ISSUE_URL =
   "https://github.com/andrewjoelpeters/nextferry/issues/new";
 

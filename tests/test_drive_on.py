@@ -58,6 +58,7 @@ def test_real_late_boat_replay_keeps_last_valid_observation(tmp_path, monkeypatc
         boat = S(
             departure=dep,
             vessel_name="Wenatchee",
+            vessel_id=37,
             is_cancelled=False,
             space_for_arrival_terminals=[arrival],
         )
@@ -211,6 +212,10 @@ def test_published_backtest_leaves_missing_outcomes_unscored(tmp_path, monkeypat
         and stats["unresolved"] == 1
     )
     assert stats["departure_mae_minutes"] == 1
+    # An intervening reassignment invalidates the otherwise apparent full outcome.
+    record_outlook(conn, [dict(past, vessel="Tacoma", observed=ts - 600, remaining=80)])
+    swapped = score(conn)
+    assert swapped.get("scored", 0) == 0 and swapped["unresolved"] == 2
     conn.close()
 
 
@@ -276,3 +281,164 @@ def test_timetable_preserves_only_credible_published_arrivals():
             )
         else:
             assert "scheduled_arrival" not in row
+
+
+def _capacity_sailing(epoch, vessel="Wenatchee"):
+    from backend.replay import PT
+
+    return S(
+        scheduled_departure=datetime.fromtimestamp(epoch, PT),
+        vessel_name=vessel,
+        departed=False,
+        delay_in_minutes=0,
+    )
+
+
+def _capacity_routes(*sailings):
+    return [
+        S(
+            schedules=[
+                S(departing_terminal_id=3, arriving_terminal_id=7, times=sailings)
+            ]
+        )
+    ]
+
+
+def _capacity_terminal(sailing, remaining, *, vessel_id=37, cancelled=False):
+    arrival = S(
+        terminal_id=7,
+        terminal_name="Seattle",
+        drive_up_space_count=remaining,
+        display_drive_up_space=True,
+        max_space_count=197,
+        reservable_space_count=None,
+    )
+    return S(
+        terminal_id=3,
+        terminal_name="Bainbridge",
+        departing_spaces=[
+            S(
+                departure=sailing.scheduled_departure,
+                vessel_id=vessel_id,
+                vessel_name=sailing.vessel_name,
+                is_cancelled=cancelled,
+                space_for_arrival_terminals=[arrival],
+            )
+        ],
+    )
+
+
+def test_wenatchee_midnight_space_belongs_to_its_own_sailing(tmp_path, monkeypatch):
+    """Archived Nov 28, 2026: WSDOT withdrew the 22:30 count and continued publishing midnight."""
+    from backend.database import get_departed_sailing_space
+    from backend.sailing_space import build_sailing_space_lookup
+
+    monkeypatch.setattr(
+        "backend.database.get_db_path", lambda: tmp_path / "midnight.db"
+    )
+    init_db()
+    late, midnight = _capacity_sailing(1795933800), _capacity_sailing(1795939200)
+    routes = _capacity_routes(late, midnight)
+    with get_connection() as conn:
+        for t, sailing, n in [
+            (1795933891, late, 160),
+            (1795933950, late, 160),
+            (1795934891, midnight, 188),
+            (1795934940, midnight, 188),
+        ]:
+            feed = [_capacity_terminal(sailing, n)]
+            rows = build_outlook(conn, routes, feed, t)
+            record_outlook(conn, rows)
+    assert rows[0]["remaining"] is None and rows[0]["points"][-1] == (1795933950, 160)
+    assert rows[1]["remaining"] == 188 and rows[1]["points"] == [
+        (1795934891, 188),
+        (1795934940, 188),
+    ]
+    assert rows[0]["service_day"] == rows[1]["service_day"]
+    assert list(build_sailing_space_lookup(feed)) == [(3, 7, 1795939200, "Wenatchee")]
+    last_report = get_departed_sailing_space(
+        3,
+        late.scheduled_departure.isoformat(),
+        arriving_terminal_id=7,
+        vessel_name="Wenatchee",
+        actual_departure=datetime.fromtimestamp(
+            1795934000, late.scheduled_departure.tzinfo
+        ),
+    )
+    assert last_report == {
+        "max_space_count": 197,
+        "drive_up_space_count": 160,
+        "observed": 1795933950,
+    }
+
+
+def test_duplicate_conflicting_and_reassigned_reports_do_not_leak(
+    tmp_path, monkeypatch
+):
+    from backend.data_collector import flatten_sailing_space
+    from backend.sailing_space import build_sailing_space_lookup
+
+    monkeypatch.setattr("backend.database.get_db_path", lambda: tmp_path / "swap.db")
+    init_db()
+    sailing, replacement = (
+        _capacity_sailing(1800000000),
+        _capacity_sailing(1800000000, "Tacoma"),
+    )
+    now = 1800000000 - 600
+    routes = _capacity_routes(sailing)
+    count = _capacity_terminal(sailing, 0)
+    with get_connection() as conn:
+        for conflict in [
+            _capacity_terminal(sailing, 18),
+            _capacity_terminal(sailing, 0, cancelled=True),
+            _capacity_terminal(sailing, 0, vessel_id=99),
+            _capacity_terminal(replacement, 17),
+        ]:
+            for feed in [[count, conflict, count], [conflict, count]]:
+                assert not build_sailing_space_lookup(feed)
+                assert not flatten_sailing_space(feed)
+                ambiguous = build_outlook(conn, routes, feed, now)[0]
+                assert ambiguous["availability"] == "ambiguous"
+                assert ambiguous["remaining"] is None and not ambiguous["points"]
+        duplicates = [count, count]
+        assert len(flatten_sailing_space(duplicates)) == 1
+        full = build_outlook(conn, routes, duplicates, now)
+        assert full[0]["state"] == "full"
+        record_outlook(conn, full)
+        during_swap = build_outlook(
+            conn,
+            _capacity_routes(replacement),
+            [_capacity_terminal(replacement, 19)],
+            now + 30,
+        )
+        record_outlook(conn, during_swap)
+        restored = build_outlook(conn, routes, [], now + 60)[0]
+        assert not restored["points"]
+        record_outlook(conn, build_outlook(conn, routes, [count], now + 90))
+        record_outlook(
+            conn,
+            build_outlook(
+                conn, routes, [count, _capacity_terminal(sailing, 18)], now + 120
+            ),
+        )
+        assert not build_outlook(conn, routes, [], now + 150)[0]["points"]
+
+
+def test_matching_space_reports_during_repeated_pacific_hour():
+    from backend.replay import PT
+    from backend.sailing_space import build_sailing_space_lookup
+
+    # The two 01:30 departures on the fall DST change are an hour apart.
+    first = datetime(2026, 11, 1, 1, 30, tzinfo=PT)
+    earlier, later = (
+        _capacity_sailing(int(first.replace(fold=fold).timestamp())) for fold in (0, 1)
+    )
+    counts = build_sailing_space_lookup(
+        [_capacity_terminal(earlier, 1), _capacity_terminal(later, 0)]
+    )
+    assert {
+        slot[2]: report["drive_up_space_count"] for slot, report in counts.items()
+    } == {
+        int(earlier.scheduled_departure.timestamp()): 1,
+        int(later.scheduled_departure.timestamp()): 0,
+    }

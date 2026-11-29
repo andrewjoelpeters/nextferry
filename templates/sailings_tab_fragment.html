@@ -5,7 +5,8 @@
     </div>
     <div id="sailings-content" role="region" aria-label="Upcoming sailings"
          hx-get="/next-sailings"
-         hx-trigger="load, retry, every 30s"
+         hx-trigger="load, retry, nextferry-resume from:window, every 30s"
+         hx-request='{"timeout":15000}'
          hx-target="#sailings-content">
         <div class="loading-state">Loading next sailings…</div>
     </div>

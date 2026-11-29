@@ -39,6 +39,18 @@
         {% else %}{% include "sailings_tab_fragment.html" %}{% endif %}
     </main>
     <script>
+        // A phone can suspend timers while locked. Refresh the visible view
+        // on return, including pages restored from the browser's back cache.
+        let resumeTimer;
+        function refreshVisibleView() {
+            if (document.hidden) return;
+            clearTimeout(resumeTimer);
+            resumeTimer = setTimeout(() => window.dispatchEvent(new Event('nextferry-resume')), 0);
+        }
+        document.addEventListener('visibilitychange', refreshVisibleView);
+        window.addEventListener('online', refreshVisibleView);
+        window.addEventListener('pageshow', event => { if (event.persisted) refreshVisibleView(); });
+
         // Returning from the map should reopen the same sailing date and direction.
         {% if view == 'map' %}
         function restoreSailingsLink() {

@@ -212,6 +212,16 @@ def test_published_backtest_leaves_missing_outcomes_unscored(tmp_path, monkeypat
         and stats["unresolved"] == 1
     )
     assert stats["departure_mae_minutes"] == 1
+    conn.execute(
+        "UPDATE drive_on_history SET state='tight',fill=departure+60 WHERE state='space'"
+    )
+    sensitive = score(conn)
+    assert sensitive["conditional_issued"] == 2 and sensitive["conditional_scored"] == 1
+    assert sensitive["conditional_reached_projection_full"] == 1
+    assert sensitive["conditional_zero_by_original_estimate"] == 1
+    conn.execute(
+        "UPDATE drive_on_history SET state='space',fill=NULL WHERE state='tight'"
+    )
     # An intervening reassignment invalidates the otherwise apparent full outcome.
     record_outlook(conn, [dict(past, vessel="Tacoma", observed=ts - 600, remaining=80)])
     swapped = score(conn)
@@ -470,7 +480,7 @@ def test_near_zero_after_departure_is_a_conditional_forecast():
     points = [(0, 25), (300, 20), (600, 15)]
     assert forecast_with_evidence(points, 600, 1200) == (
         "tight",
-        None,
+        1500,
         dict(
             first_observed=0,
             last_observed=600,
@@ -478,7 +488,6 @@ def test_near_zero_after_departure_is_a_conditional_forecast():
             departure=1200,
             spaces_per_minute=1,
             reason="sensitive_to_departure",
-            full_if_delayed=1500,
         ),
     )
     assert forecast(points, 600, 1199)[0] == "space"

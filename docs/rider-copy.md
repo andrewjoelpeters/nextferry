@@ -13,4 +13,4 @@ The sailing board and timetable use the same wording for the same observation. U
 
 A capacity denominator describes the vessel, while the rider needs the available spots. Give the remaining count in the summary and use the detail view for the time and trend. When reporting stops, preserve the last reading as history. Avoid deriving a passenger or vehicle manifest from space counts.
 
-Use **Tight if delayed** when the recent depletion rate would reach zero within five minutes after estimated departure. The expanded chart marks departure and shows the later point at which space would run out if the boat were still loading. This sensitivity scenario assumes the recent rate continues; it supplies no probability for a departure delay.
+Use **Little room for delay** when the recent depletion rate would reach zero within five minutes after estimated departure. The expanded chart marks departure and shows the later point at which space would run out if the boat were still loading. This sensitivity scenario assumes the recent rate continues; it supplies no probability for a departure delay.

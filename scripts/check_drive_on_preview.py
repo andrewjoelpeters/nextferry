@@ -23,7 +23,7 @@ def main():
         for scenario, selector, label in [
             ("Late boat · archived observations", ".space-trend", "Last report"),
             ("Filling quickly", ".deck-forecast", "Est. full"),
-            ("Tight if delayed", ".deck-forecast", "Tight if delayed"),
+            ("Little room for delay", ".deck-forecast", "Little room for delay"),
             ("Room likely", ".deck-forecast", "Room likely"),
             ("Reported full", ".deck-signal", "0"),
             ("Vessel swap", ".deck-signal", "48"),
@@ -31,7 +31,7 @@ def main():
         ]:
             page.select_option("#replay", scenario)
             expect(page.locator("#rows " + selector).first).to_contain_text(label)
-        page.select_option("#replay", "Tight if delayed")
+        page.select_option("#replay", "Little room for delay")
         expect(page.locator("#rows details[open] .projection").first).to_contain_text(
             "If delayed: full"
         )

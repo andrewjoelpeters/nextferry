@@ -7,10 +7,10 @@ function spaceHistoryChart(s) {
   const [lastTime, lastCount] = points.at(-1);
   const filling = s.state === "filling" && Number.isFinite(s.fill) && s.fill >= lastTime;
   const rate = s.evidence?.spaces_per_minute;
-  const tight = s.state === "tight" && Number.isFinite(s.evidence?.full_if_delayed) && s.evidence.full_if_delayed > s.departure;
+  const tight = s.state === "tight" && Number.isFinite(s.fill) && s.fill > s.departure;
   const room = s.state === "space" && Number.isFinite(rate) && rate >= 0;
   const projected = (filling || room || tight) && s.departure > lastTime;
-  const projectedTime = filling ? s.fill : tight ? s.evidence.full_if_delayed : s.departure;
+  const projectedTime = filling || tight ? s.fill : s.departure;
   const projectedCount = filling || tight ? 0 : Math.max(0, lastCount - rate * (s.departure - lastTime) / 60);
   const start = points[0][0],
     end = projected ? Math.max(s.departure, projectedTime) : lastTime + (start === lastTime ? 1 : 0);

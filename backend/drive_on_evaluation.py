@@ -99,6 +99,8 @@ def score(db, lead=15, since=None, source="published", until=None):
         if state not in ("space", "filling", "tight"):
             counts["abstain_or_already_full"] += 1
             continue
+        if state == "tight":
+            counts["conditional_issued"] += 1
         if actual and any(t < stamp <= actual for stamp in barriers):
             counts["unresolved"] += 1
             continue
@@ -109,7 +111,14 @@ def score(db, lead=15, since=None, source="published", until=None):
         counts["scored"] += 1
         counts["observed_full" if filled else "observed_space"] += 1
         if state == "tight":
-            counts["conditional_calls"] += 1
+            counts["conditional_scored"] += 1
+            if fill is not None and actual is not None:
+                condition = (
+                    "reached_projection" if actual >= fill else "left_before_projection"
+                )
+                counts[f"conditional_{condition}_{'full' if filled else 'space'}"] += 1
+            if filled and when is not None and when <= (p or key[2]):
+                counts["conditional_zero_by_original_estimate"] += 1
             counts[
                 "conditional_observed_full" if filled else "conditional_observed_space"
             ] += 1

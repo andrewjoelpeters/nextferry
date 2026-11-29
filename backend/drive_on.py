@@ -54,8 +54,8 @@ def forecast_with_evidence(points, now, departure):
         if departure - now <= 15 * 60 and fill <= departure + 5 * 60:
             return (
                 "tight",
-                None,
-                dict(evidence, reason="sensitive_to_departure", full_if_delayed=fill),
+                fill,
+                dict(evidence, reason="sensitive_to_departure"),
             )
     if departure - now <= 15 * 60:
         return "space", None, dict(evidence, reason="room_at_recent_rate")

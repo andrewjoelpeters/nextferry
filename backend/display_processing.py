@@ -205,7 +205,7 @@ def _space_outlook(row, delayed):
     elif state == "filling" and row["fill"]:
         label = "Est. full " + clock(row["fill"])
     elif state == "tight":
-        label = "Tight if delayed"
+        label = "Little room for delay"
     elif state == "space":
         label = "Space likely at departure"
     elif state == "full":

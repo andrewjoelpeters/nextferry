@@ -25,11 +25,19 @@ def fetch_bulletins():
     route_ids = {route["route_id"] for route in ROUTES}
     selected = []
     for item in items:
-        if not isinstance(item, dict) or not isinstance(item.get("BulletinID"), int):
+        if not isinstance(item, dict) or type(item.get("BulletinID")) is not int:
             raise ValueError("missing bulletin identity")
-        if item.get("AllRoutesFlag") or route_ids.intersection(
-            item.get("AffectedRouteIDs") or []
+        all_routes = item.get("AllRoutesFlag", False)
+        affected = item.get("AffectedRouteIDs")
+        if not isinstance(all_routes, bool) or (
+            affected is not None
+            and (
+                not isinstance(affected, list)
+                or any(type(route_id) is not int for route_id in affected)
+            )
         ):
+            raise ValueError("invalid bulletin route scope")
+        if all_routes or route_ids.intersection(affected or []):
             selected.append(item)
     return sorted(selected, key=lambda item: item["BulletinID"])
 

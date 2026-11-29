@@ -17,6 +17,22 @@ Five CSV rows had an unknown or untracked direction. Of the 93 export-only assig
 
 The disagreement is material. For the Dec 9 Kingston 8:20 p.m. sailing, the telemetry event says 8:20 and the public export says 8:46. Keep that outcome flagged. For the six Puyallup assignments behind 58 suspect docked polls in the earlier GPS audit, no exact counterpart appeared in these exports. Agreement among commonly observed sailings therefore supplies little evidence about that difficult subset.
 
+## How many extra fill outcomes can we actually score?
+
+We audited the 93 export-only slots. Across the whole group, 63 had a valid archived count at some point. Separately, 41 had one observed underway departure timestamp matching the export clock text; 42 had no usable underway timestamp, six had no match, and four matched multiple timestamps. The 41 are a subset of the 93 selected by vessel evidence, independently of count coverage.
+
+For each of those 41 we replayed the space trend using only information available at the forecast cutoff. To score it, we required the same later outcome under **every** observed departure timestamp for the assignment, including the competing timestamps that disagreed with the CSV. Forecast inputs used scheduled departure. A switch of vessel or capacity, conflicting reports, or a missing count inside the observation window stops the audit from assigning a label.
+
+| Minutes before schedule | Timely positive missing | Insufficient later coverage under every candidate | Outcome or ability to score depends on departure | Resolved |
+|---|---:|---:|---:|---:|
+| 5 | 3 | 30 | 8 | 0 |
+| 15 | 3 | 30 | 8 | 0 |
+| 30 | 1 | 30 | 7 | 3 |
+
+All three resolved 30-minute cases had a trend call and later reported zero before every candidate departure. This is a sensitivity check on WSF records; these three cases do not establish the true departure time or an individual vehicle’s boarding outcome. They remain separate from the primary accuracy score.
+
+Reproduce this table with the same arguments as the clock comparison below, using `uv run python -m scripts.audit_export_only_space`.
+
 ## Kingston camera pilot
 
 On Nov 29, 2026, the public export reports that Spokane’s scheduled 12:45 p.m. Kingston departure left at 12:47. Pilot camera polls received around 12:40 and 1:10 bracket that departure. In both sets, the tollbooth approach shown was largely clear while multiple terminal holding lanes contained vehicles. The Lindvog frame changed and Barber displayed the outage card both times. The second terminal image itself was stamped 1:09 despite receipt at 1:10.

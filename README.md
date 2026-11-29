@@ -148,3 +148,9 @@ uv run --script scripts/check_drive_on_preview.py /tmp/nextferry-drive-on-previe
 In continuous collection the previous completed service day's scores are written once to `backtests/YYYY-MM-DD.json` alongside the SQLite database. The report runs on the timetable worker, outside the live polling loop.
 
 The static build includes the full timetable at `/drive-on`. Each route on Sailings links to its selected direction. Update the collector before publishing the Worker so the two R2 objects exist for the first visit. To serve the same page locally with FastAPI, set `NEXTFERRY_LIVE_DIR` to the collector output directory (default `live/`). FastAPI shows the timetable links when a collector outlook is available.
+
+### Two-vessel disruption stress test
+
+Run `uv run python -m scripts.stress_route_forecasts` to exercise the live delay and assigned-sailing predictors on 4,000 synthetic decisions (800 parameter combinations at five issue times). One vessel is held 0, 15, 45, 120 or 240 minutes. The other is inbound. Its return either uses an independent berth or waits until the held vessel vacates the only compatible berth. The predictor gets the observed dock state and a crossing ETA. The scorer alone knows the release time, compatible berth and realized crossing/turnaround durations. A case is reproducible with the direction, delay, shared-slip flag, seed and minute passed to `run_case`.
+
+Use the split results to detect regressions and inspect ambiguous next-boat ordering. These are constructed operating regimes. Their frequency and aggregate errors do not estimate real route performance. The current exercise covers the held departure and the inbound vessel's immediate return; its decision times occur before the inbound vessel reaches the terminal.

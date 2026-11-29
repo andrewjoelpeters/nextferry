@@ -1,0 +1,51 @@
+[
+  {
+    "post_created_at": "2026-10-05T13:50:10.685431+00:00",
+    "uri": "at://did:plc:mooauhyi27jxxgybaa2wdqph/app.bsky.feed.post/3mx52olwzby2m",
+    "cid": "bafyreics33scgljw2qotlygrwbpzkj6zrgghmpxjmtvguqqf73ih2r2qk4",
+    "url": "https://bsky.app/profile/ferries.wsdot.wa.gov/post/3mx52olwzby2m",
+    "summary": "WSF estimates a two-hour driver wait at both terminals."
+  },
+  {
+    "post_created_at": "2026-10-05T13:52:55.020Z",
+    "uri": "at://did:plc:mooauhyi27jxxgybaa2wdqph/app.bsky.feed.post/3mx52timyg324",
+    "cid": "bafyreib2oj6gswx23p3qiozd2ieugpr56jltp7yto7zz4yfyvoolq4coe4",
+    "url": "https://bsky.app/profile/ferries.wsdot.wa.gov/post/3mx52timyg324",
+    "summary": "Only Spokane is operating on Edmonds–Kingston. Its last planned trip is the 07:10 sailing from Edmonds. Walla Walla is unavailable. Seattle–Bainbridge is out of service."
+  },
+  {
+    "post_created_at": "2026-10-05T14:15:11.956505+00:00",
+    "uri": "at://did:plc:mooauhyi27jxxgybaa2wdqph/app.bsky.feed.post/3mx543docbs2n",
+    "cid": "bafyreibm2cggegvvbemi662excu7vk7ge52guh766v4wmckkcusq6xpdai",
+    "url": "https://bsky.app/profile/ferries.wsdot.wa.gov/post/3mx543docbs2n",
+    "summary": "WSF reports Edmonds–Kingston out of service due to a crew shortage."
+  },
+  {
+    "post_created_at": "2026-10-06T15:05:11.521486+00:00",
+    "uri": "at://did:plc:mooauhyi27jxxgybaa2wdqph/app.bsky.feed.post/3mx7pdnqcwv2m",
+    "cid": "bafyreifzn2d3tkkystlnfm57hlik4ye6mutu3bc7nl6fovbzwitf3hcbqe",
+    "url": "https://bsky.app/profile/ferries.wsdot.wa.gov/post/3mx7pdnqcwv2m",
+    "summary": "WSF announces Walla Walla will return with the 08:40 sailing from Kingston."
+  },
+  {
+    "post_created_at": "2026-10-06T22:30:06.181Z",
+    "uri": "at://did:plc:mooauhyi27jxxgybaa2wdqph/app.bsky.feed.post/3mxai77pjnk2g",
+    "cid": "bafyreibrwiqk2e4digtysz57bolhkl2onhua6h4zagvw7owzpzolwddrum",
+    "url": "https://bsky.app/profile/ferries.wsdot.wa.gov/post/3mxai77pjnk2g",
+    "summary": "Planned overnight closure. Last departures are 18:10 from Kingston and 19:00 from Edmonds. Planned restarts are 09:35 from Kingston and 10:20 from Edmonds on October 7."
+  },
+  {
+    "post_created_at": "2026-10-07T16:05:08.837473+00:00",
+    "uri": "at://did:plc:mooauhyi27jxxgybaa2wdqph/app.bsky.feed.post/3mxcd5rudgf22",
+    "cid": "bafyreifc4qzwt7uukzttr5qft3gempdzblhbyxxs6cghcmtcjqcfjwtq6q",
+    "url": "https://bsky.app/profile/ferries.wsdot.wa.gov/post/3mxcd5rudgf22",
+    "summary": "WSF announces service will resume with the 09:35 Kingston and 10:20 Edmonds sailings."
+  },
+  {
+    "post_created_at": "2026-10-07T16:55:28.106Z",
+    "uri": "at://did:plc:mooauhyi27jxxgybaa2wdqph/app.bsky.feed.post/3mxcfxr7zkk2k",
+    "cid": "bafyreiegjt3pxsmrqzdnvyghy262ejbfy4um3o7h7gff4cqzs7r3vw6sgi",
+    "url": "https://bsky.app/profile/ferries.wsdot.wa.gov/post/3mxcfxr7zkk2k",
+    "summary": "WSF reports the route is back in service and names 10:20 as the first Walla Walla sailing out of Edmonds."
+  }
+]

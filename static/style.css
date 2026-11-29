@@ -772,3 +772,6 @@ header h1 {
     justify-content: center;
     padding: var(--xl);
 }
+
+.tab-nav .drive-link { text-decoration: none; white-space: nowrap; }
+.tab-nav:has(.drive-link) .tab-button { white-space: nowrap; padding-inline: clamp(10px, 3vw, 20px); }

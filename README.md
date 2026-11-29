@@ -128,3 +128,5 @@ uv run --script scripts/check_drive_on_preview.py /tmp/nextferry-drive-on-previe
 ```
 
 In continuous collection the previous completed service day's scores are written once to `backtests/YYYY-MM-DD.json` alongside the SQLite database. The report runs on the timetable worker, outside the live polling loop.
+
+The static build includes the rider page at `/drive-on` and links it from the main navigation. Update the collector before publishing the Worker so the two R2 objects exist for the first visit. To serve the same page locally with FastAPI, set `NEXTFERRY_LIVE_DIR` to the collector output directory (default `live/`). FastAPI shows the navigation link once that directory contains an outlook.

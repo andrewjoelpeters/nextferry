@@ -11,7 +11,7 @@ from typing import Any
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
-from fastapi import FastAPI, Form, Request
+from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -371,10 +371,37 @@ async def service_worker():
     )
 
 
+def collector_output():
+    return Path(os.getenv("NEXTFERRY_LIVE_DIR", "live"))
+
+
+@app.get("/drive-on", response_class=HTMLResponse)
+async def drive_on_page():
+    return FileResponse("templates/drive_on.html", media_type="text/html")
+
+
+@app.get("/live/{artifact}")
+async def drive_on_data(artifact: str):
+    if artifact not in {"outlook.json", "timetable.json"}:
+        raise HTTPException(404)
+    path = collector_output() / artifact
+    if not path.is_file():
+        raise HTTPException(503, "Collector snapshot unavailable")
+    return FileResponse(
+        path, media_type="application/json", headers={"Cache-Control": "no-cache"}
+    )
+
+
 @app.get("/", response_class=HTMLResponse)
 async def home(request: Request):
     """Serve the main page"""
-    return templates.TemplateResponse("index.html", {"request": request})
+    return templates.TemplateResponse(
+        "index.html",
+        {
+            "request": request,
+            "drive_on_enabled": (collector_output() / "outlook.json").is_file(),
+        },
+    )
 
 
 @app.get("/next-sailings", response_class=HTMLResponse)

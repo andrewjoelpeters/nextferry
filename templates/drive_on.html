@@ -178,6 +178,11 @@
       .srow span:last-child {
         text-align: right;
       }
+      .planning {
+        padding: 14px;
+        border-radius: 10px;
+        background: #dae5d9;
+      }
       .earlier {
         border: 0;
         background: transparent;
@@ -268,60 +273,97 @@
         day,
         selected,
         showEarlier = false;
+      function countLabel(n) {
+        return n + (n === 1 ? " space" : " spaces");
+      }
+      function displayTime(t) {
+        const calendar = new Intl.DateTimeFormat("en-CA", {
+          timeZone: "America/Los_Angeles",
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+        }).format(new Date(t * 1000));
+        return clock(t) + (calendar > day ? " · next day" : "");
+      }
+      function rowStatus(s, stale) {
+        if (!s) return "Scheduled";
+        const last = s.points?.at(-1);
+        if (s.state === "cancelled") return "Cancelled";
+        if (stale) return "Update delayed";
+        if (s.state === "filling") return "Full ~" + clock(s.fill);
+        if (s.state === "space") return "Space likely";
+        if (s.state === "full") return "Reported full";
+        if (s.remaining != null) return countLabel(s.remaining);
+        return last ? "Last seen " + clock(last[0]) : "Space unknown";
+      }
       function graph(s) {
         const points = s.points || [];
         if (points.length < 2) return "";
+        const [lastTime, lastCount] = points.at(-1);
+        const projected = s.state === "filling";
         const start = points[0][0],
-          end = Math.max(points.at(-1)[0] + 1, s.departure, s.fill || 0);
-        const x = (t) => 4 + (392 * (t - start)) / (end - start),
-          y = (n) => 75 - (66 * n) / Math.max(1, ...points.map((p) => p[1]));
+          end = Math.max(lastTime + 1, s.departure, s.fill || 0);
+        const top = Math.max(
+          20,
+          Math.ceil(Math.max(...points.map((p) => p[1])) / 20) * 20,
+        );
+        const x = (t) => 34 + (336 * (t - start)) / (end - start),
+          y = (n) => 74 - (58 * n) / top;
+        const broken = new Set(s.breaks || []);
         const path = points
-          .map(([t, n], i) => (i ? "L" : "M") + x(t) + " " + y(n))
-          .join(" ");
-        const [t, n] = points.at(-1);
-        const projection =
-          s.state === "filling"
-            ? '<path d="M' +
+          .map(
+            ([t, n], i) =>
+              (!i || t - points[i - 1][0] > 420 || broken.has(t) ? "M" : "L") +
               x(t) +
               " " +
-              y(n) +
-              " L" +
-              x(s.fill) +
-              ' 75" stroke="#ffb585" stroke-dasharray="5 4"/>'
-            : "";
-        return (
-          '<svg class="plot" viewBox="0 0 400 84" preserveAspectRatio="none" role="img" aria-label="Observed spaces remaining' +
-          (projection ? " and projected time to zero" : "") +
-          '"><g fill="none" stroke-width="2"><path d="M4 75H396" stroke="#658579"/><path d="' +
-          path +
-          " L" +
-          x(t) +
-          ' 75 L4 75Z" fill="#275645"/><path d="' +
-          path +
-          '" stroke="#adf0bc"/>' +
-          projection +
-          '</g><circle cx="' +
-          x(t) +
-          '" cy="' +
-          y(n) +
-          '" r="3" fill="#c3f8c3"/></svg><div class="axis"><span>' +
-          clock(start) +
-          "</span><span>" +
-          clock(end) +
-          "</span></div>"
-        );
+              y(n),
+          )
+          .join(" ");
+        const line = projected
+          ? `<path d="M${x(lastTime)} ${y(lastCount)} L${x(s.fill)} 74" stroke="#ffa675" stroke-dasharray="4 4"/><circle cx="${x(s.fill)}" cy="74" r="4" fill="#ffa675"/>`
+          : "";
+        return `<svg class="plot" viewBox="0 0 380 87" role="img" aria-label="Spaces remaining, from ${points[0][1]} to ${lastCount}${projected ? ", estimated full at " + clock(s.fill) : ""}"><g fill="#c9ded0" font-size="11"><text x="2" y="20">${top}</text><text x="2" y="78">0</text></g><g fill="none" stroke-width="2"><path d="M34 16H370 M34 74H370" stroke="#44675c" stroke-width="1"/><path d="${path}" stroke="#adf0bc"/>${line}</g><circle cx="${x(lastTime)}" cy="${y(lastCount)}" r="3" fill="#adf0bc"/></svg><div class="axis"><span>${clock(start)}</span><span>${clock(end)}</span></div>`;
+      }
+      function serviceDay(seconds) {
+        const parts = new Intl.DateTimeFormat("en-US", {
+          timeZone: "America/Los_Angeles",
+          year: "numeric",
+          month: "numeric",
+          day: "numeric",
+          hour: "numeric",
+          hourCycle: "h23",
+        }).formatToParts(new Date(seconds * 1000));
+        const value = (name) =>
+          Number(parts.find((p) => p.type === name).value);
+        return new Date(
+          Date.UTC(
+            value("year"),
+            value("month") - 1,
+            value("day") - (value("hour") < 3 ? 1 : 0),
+          ),
+        )
+          .toISOString()
+          .slice(0, 10);
       }
       function render() {
-        if (!live) return;
-        const choices = { ...week, [live.day]: live.today };
-        if (!choices[day]) day = live.day;
+        if (!live && !Object.keys(week).length) return;
+        const previousFocus = document.activeElement?.dataset.focusKey;
+        const now = window.REPLAYS ? live.now : Date.now() / 1000;
+        const today = serviceDay(now);
+        const choices = Object.fromEntries(
+          Object.entries(week).filter(([d]) => d >= today),
+        );
+        if (live?.day === today) choices[today] = live.today;
+        if (!choices[day])
+          day = choices[today] ? today : Object.keys(choices).sort()[0];
         dates.replaceChildren(
           ...Object.keys(choices)
             .sort()
             .map((d) => {
               const b = document.createElement("button");
-              b.textContent = d === live.day ? "Today" : dayLabel(d);
+              b.textContent = d === today ? "Today" : dayLabel(d);
               b.setAttribute("aria-pressed", String(d === day));
+              b.dataset.focusKey = d;
               b.onclick = () => {
                 day = d;
                 selected = null;
@@ -333,26 +375,28 @@
         );
         const origin = Number(route.value),
           dest = pairs.find((p) => p[0] === origin)[1];
-        const trips = choices[day]
+        const trips = (choices[day] || [])
           .filter((s) => s.origin === origin && s.destination === dest)
           .sort((a, b) => a.scheduled - b.scheduled);
         const signals =
-          day === live.day
+          live?.day === today && day === today
             ? live.sailings.filter(
                 (s) => s.origin === origin && s.destination === dest,
               )
             : [];
         const signal = (s) =>
+          s &&
           signals.find(
             (r) => r.scheduled === s.scheduled && r.vessel === s.vessel,
           );
-        const id = (s) => s.scheduled + "-" + s.vessel;
+        const id = (s) => s?.scheduled + "-" + s?.vessel;
         let trip =
           trips.find((t) => id(t) === selected) ||
-          trips.find((t) => signal(t) && signal(t).departure >= live.now) ||
-          trips.find((t) => t.scheduled >= live.now) ||
-          trips.at(-1);
-        if (!trip) {
+          trips.find((t) => signal(t) && signal(t).state !== "cancelled") ||
+          trips.find(
+            (t) => t.scheduled >= now && signal(t)?.state !== "cancelled",
+          );
+        if (!trips.length) {
           hero.innerHTML = "";
           rows.innerHTML =
             '<p class="unavailable">No published sailings for this date.</p>';
@@ -364,7 +408,7 @@
           last = points.at(-1);
         const stale =
           !window.REPLAYS &&
-          Date.now() / 1000 - live.now > 2 * (live.interval || 600);
+          (!live || now - live.now > 2 * (live.interval || 600));
         const label =
           stale && s
             ? "Update delayed"
@@ -381,36 +425,60 @@
               }[s?.state] || "Scheduled sailing";
         const observed = s?.remaining != null && !stale,
           showCount = s?.state !== "cancelled" && last;
-        const departure = s?.departure || trip.scheduled;
-        hero.innerHTML =
-          '<div class="hero"><div class="headline"><div><div class="kicker">' +
-          safe(trip.vessel) +
-          " · Departure</div><h2>" +
-          clock(departure) +
-          "</h2></div>" +
-          (showCount
-            ? '<div class="metric">' +
-              safe(last[1]) +
-              "<small>" +
-              (observed ? "spaces left" : "last reported") +
-              "</small></div>"
-            : "") +
-          "</div>" +
-          (departure !== trip.scheduled
-            ? "<small>Scheduled " + clock(trip.scheduled) + "</small>"
-            : "") +
-          '<p class="signal">' +
-          label +
-          "</p>" +
-          (s ? graph(stale ? { ...s, state: "unknown" } : s) : "") +
-          (last
-            ? '<div class="stamp">WSDOT · ' + clock(last[0]) + "</div>"
-            : "") +
-          "</div>";
+        const departure = s?.departure || trip?.scheduled;
+        hero.tabIndex = -1;
+        if (!trip || (!s && !selected)) {
+          hero.innerHTML =
+            day === today && !trip
+              ? '<p class="planning">Service complete for this direction.</p>'
+              : "";
+        } else if (!s) {
+          hero.innerHTML =
+            '<p class="planning"><strong>' +
+            displayTime(trip.scheduled) +
+            "</strong> · " +
+            safe(trip.vessel) +
+            " · Scheduled</p>";
+        } else
+          hero.innerHTML =
+            '<div class="hero"><div class="headline"><div><div class="kicker">' +
+            safe(trip.vessel) +
+            (s.scheduled < now ? " · Past scheduled time" : " · Departure") +
+            "</div><h2>" +
+            displayTime(departure) +
+            "</h2></div>" +
+            (showCount
+              ? '<div class="metric">' +
+                safe(last[1]) +
+                "<small>" +
+                (observed
+                  ? last[1] === 1
+                    ? "space left"
+                    : "spaces left"
+                  : last[1] === 1
+                    ? "space last seen"
+                    : "spaces last seen") +
+                "</small></div>"
+              : "") +
+            "</div>" +
+            (departure !== trip.scheduled
+              ? "<small>Scheduled " + clock(trip.scheduled) + "</small>"
+              : "") +
+            '<p class="signal">' +
+            label +
+            "</p>" +
+            (s ? graph(stale ? { ...s, state: "unknown" } : s) : "") +
+            (last
+              ? '<div class="stamp">WSDOT · ' +
+                (observed ? "Updated " : "Last seen ") +
+                clock(last[0]) +
+                "</div>"
+              : "") +
+            "</div>";
         const earlier = trips.filter(
           (t) =>
-            day === live.day &&
-            t.scheduled < live.now &&
+            day === today &&
+            t.scheduled < now &&
             !signal(t) &&
             id(t) !== active,
         );
@@ -422,24 +490,24 @@
             const b = document.createElement("button"),
               r = signal(t);
             b.className = "srow";
+            b.dataset.focusKey = id(t);
             b.setAttribute("aria-pressed", String(id(t) === active));
             b.innerHTML =
               "<span><strong>" +
-              clock(t.scheduled) +
+              displayTime(t.scheduled) +
               "</strong><br><small>" +
               safe(t.vessel) +
               "</small></span><span>" +
-              (r?.state === "cancelled"
-                ? "Cancelled"
-                : r?.remaining != null && !stale
-                  ? r.remaining + " spaces"
-                  : r?.departure > t.scheduled
-                    ? "Est. " + clock(r.departure)
-                    : "Scheduled") +
+              (t.scheduled < now && r && r.state !== "cancelled"
+                ? "Past scheduled time · "
+                : "") +
+              rowStatus(r, stale) +
               "</span>";
             b.onclick = () => {
               selected = id(t);
               render();
+              hero.focus({ preventScroll: true });
+              hero.scrollIntoView({ block: "nearest" });
             };
             return b;
           }),
@@ -447,6 +515,7 @@
         if (earlier.length) {
           const b = document.createElement("button");
           b.className = "earlier";
+          b.dataset.focusKey = "earlier";
           b.textContent = showEarlier
             ? "Hide earlier sailings"
             : "Earlier sailings (" + earlier.length + ")";
@@ -456,6 +525,12 @@
           };
           rows.prepend(b);
         }
+        if (previousFocus)
+          document
+            .querySelector(
+              '[data-focus-key="' + CSS.escape(previousFocus) + '"]',
+            )
+            ?.focus({ preventScroll: true });
       }
       route.onchange = () => {
         selected = null;
@@ -469,20 +544,27 @@
           live = await r.json();
           render();
         } catch {
-          if (!live) rows.textContent = "Live outlook unavailable.";
+          if (!live && !Object.keys(week).length)
+            rows.textContent = "Live outlook unavailable.";
           else render();
         }
       }
       if (!window.REPLAYS) {
         refresh();
         setInterval(refresh, 60000);
-        fetch("/live/timetable.json")
-          .then((r) => r.json())
-          .then((v) => {
-            week = v.days;
-            render();
-          })
-          .catch(() => {});
+        async function refreshWeek() {
+          try {
+            const r = await fetch("/live/timetable.json");
+            if (r.ok) {
+              week = (await r.json()).days;
+              render();
+            }
+          } catch {
+            /* Continue showing the last published timetable. */
+          }
+        }
+        refreshWeek();
+        setInterval(refreshWeek, 3600000);
       }
     </script>
   </body>

@@ -5,7 +5,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from statistics import mean, median
 
-from .drive_on import forecast, outcome
+from .drive_on import forecast, observation_segments, outcome
 from .replay import PT
 
 PAIRS = {(3, 7), (7, 3), (8, 12), (12, 8)}
@@ -66,11 +66,9 @@ def score(db, lead=15, since=None, source="published", until=None):
         if actual and actual > t and p is not None:
             eta_errors.append(abs(p - actual) / 60)
         if source in ("archive", "candidate"):
-            points = [
-                (at, num) for at, num, cap, *_ in past if cap == c and num is not None
-            ]
+            points, _, segment = observation_segments((row[:3] for row in past), c)
             state, fill = (
-                forecast(points, t, p or key[2])
+                forecast(points[segment:], t, p or key[2])
                 if n is not None and state != "cancelled"
                 else ("unknown", None)
             )

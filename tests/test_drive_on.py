@@ -171,3 +171,25 @@ def test_published_backtest_leaves_missing_outcomes_unscored(tmp_path, monkeypat
     )
     assert stats["departure_mae_minutes"] == 1
     conn.close()
+
+
+def test_drive_on_entry_uses_only_local_collector_artifacts(
+    client, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("NEXTFERRY_LIVE_DIR", str(tmp_path))
+    assert client.get("/live/outlook.json").status_code == 503
+    (tmp_path / "outlook.json").write_text('{"sailings":[]}')
+    assert 'href="/drive-on"' in client.get("/").text
+    assert "Selected sailing" in client.get("/drive-on").text
+    assert client.get("/live/outlook.json").json() == {"sailings": []}
+    assert client.get("/live/ferry.db").status_code == 404
+
+
+def test_reacquiring_signal_breaks_chart_and_forecast():
+    from backend.drive_on import observation_segments
+
+    points, breaks, segment = observation_segments(
+        [(0, 24, 100), (300, 16, 100), (600, None, 100), (660, 8, 100)], 100
+    )
+    assert breaks == [660]
+    assert forecast(points[segment:], 660, 1200) == ("unknown", None)

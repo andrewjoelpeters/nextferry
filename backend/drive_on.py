@@ -7,7 +7,7 @@ from statistics import median
 
 from .replay import PT
 
-VERSION = "recent-slope-v1"
+VERSION = "recent-slope-v2"
 
 
 def forecast(points, now, departure):
@@ -38,6 +38,18 @@ def forecast(points, now, departure):
         if fill <= departure:
             return "filling", max(now, fill)
     return ("space" if departure - now <= 15 * 60 else "unknown"), None
+
+
+def observation_segments(readings, capacity):
+    points, breaks, segment = [], [], 0
+    for stamp, remaining, deck in readings:
+        if remaining is None or deck != capacity:
+            segment = len(points)
+            continue
+        if segment and len(points) == segment:
+            breaks.append(stamp)
+        points.append((stamp, remaining))
+    return points, breaks, segment
 
 
 def build_outlook(conn, routes, terminals, now):
@@ -89,18 +101,20 @@ def build_outlook(conn, routes, terminals, now):
                     """
                     SELECT observed, remaining, capacity FROM drive_on_history
                     WHERE origin=? AND destination=? AND scheduled=? AND vessel=?
-                      AND observed BETWEEN ? AND ? AND remaining IS NOT NULL
+                      AND observed BETWEEN ? AND ?
                     ORDER BY observed
                 """,
                     (*key, now - 3 * 3600, now - 1),
                 ).fetchall()
                 if capacity is None and previous:
                     capacity = previous[-1][2]
-                points = [(t, n) for t, n, c in previous if c == capacity]
-                if count is not None and not cancelled:
-                    points.append((now, count))
+                readings = [
+                    *previous,
+                    (now, count if not cancelled else None, capacity),
+                ]
+                points, breaks, segment = observation_segments(readings, capacity)
                 state, fill = (
-                    forecast(points, now, predicted)
+                    forecast(points[segment:], now, predicted)
                     if count is not None
                     else ("unknown", None)
                 )
@@ -126,6 +140,7 @@ def build_outlook(conn, routes, terminals, now):
                         .date()
                         .isoformat(),
                         points=points[-30:],
+                        breaks=breaks,
                     )
                 )
     return result

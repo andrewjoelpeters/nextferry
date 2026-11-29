@@ -102,7 +102,7 @@ def main():
             args.database.resolve().as_uri() + "?mode=ro", uri=True
         ) as db:
             samples = {"Recorded outlook": load_replay(db, int(dt.timestamp()))}
-    template = (ROOT / "prototypes/drive-on/index.html").read_text()
+    template = (ROOT / "templates/drive_on.html").read_text()
     template = template.replace('<a href="/">Next sailings</a>', "")
     data = json.dumps(samples).replace("<", "\\u003c")
     template = template.replace(

@@ -35,12 +35,27 @@ def main():
         if args.screenshot:
             page.screenshot(path=args.screenshot)
         page.locator(".dates button").nth(2).click()
-        expect(page.locator(".signal")).to_have_text("Scheduled sailing")
+        expect(page.locator("#hero")).to_be_empty()
         page.select_option("#route", "8")
         page.locator(".srow").nth(4).click()
         expect(page.locator(".srow").nth(4)).to_have_attribute("aria-pressed", "true")
+        expect(page.locator("#hero")).to_be_focused()
         assert page.locator(".srow").count() > 3
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.evaluate("""() => {
+            const old = live.day;
+            const tomorrow = Object.keys(week).sort()[0];
+            const before = Date.parse(tomorrow + 'T02:59:59-07:00');
+            if (serviceDay(before/1000) !== old || serviceDay((before+1000)/1000) !== tomorrow)
+              throw Error('Incorrect Pacific service day');
+            delete window.REPLAYS;
+            Date.now = () => before + 1000;
+            day = old;
+            render();
+        }""")
+        expect(page.locator('.dates [aria-pressed="true"]')).to_have_text("Today")
+        expect(page.locator(".signal")).to_have_count(0)
+        assert page.locator(".srow").count() > 0
         browser.close()
     print(
         "Seven replay states, date navigation, direction changes and sailing selection passed."

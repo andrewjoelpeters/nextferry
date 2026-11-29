@@ -66,13 +66,39 @@ def score(db, lead=15, since=None, source="published", until=None):
             if availability in ("ambiguous", "reassigned") or state == "cancelled":
                 assignments[a, b, d][None].append(t)
 
-    counts = Counter()
+    counts = Counter(
+        dict.fromkeys(
+            [
+                "sailings",
+                "eligible",
+                "departed_by_cutoff",
+                "no_timely_snapshot",
+                "abstained",
+                "already_full",
+                "abstain_or_already_full",
+                "unresolved",
+                "scored",
+                "observed_full",
+                "observed_space",
+                "predicted_space",
+                "predicted_full",
+                "false_reassurance",
+                "false_full",
+            ],
+            0,
+        )
+    )
     eta_errors = []
     fill_errors = []
     for key, rows in groups.items():
         counts["sailings"] += 1
         rows.sort(key=lambda row: row[0])
         cutoff = key[2] - lead * 60
+        actual = events.get(key)
+        if actual is not None and actual <= cutoff:
+            counts["departed_by_cutoff"] += 1
+            continue
+        counts["eligible"] += 1
         # A zero after a boat swap cannot resolve a forecast for the previous assignment.
         barriers = {
             stamp
@@ -95,11 +121,8 @@ def score(db, lead=15, since=None, source="published", until=None):
             counts["no_timely_snapshot"] += 1
             continue
         t, n, c, p, state, fill = past[-1]
-        actual = events.get(key)
-        resolved_departure = (
-            actual
-            and actual > cutoff
-            and not any(t < stamp <= actual for stamp in barriers)
+        resolved_departure = actual and not any(
+            t < stamp <= actual for stamp in barriers
         )
         if resolved_departure and p is not None:
             eta_errors.append((p - actual) / 60)
@@ -134,9 +157,9 @@ def score(db, lead=15, since=None, source="published", until=None):
         source=source,
         lead_minutes=lead,
         **counts,
-        scored_fraction=rate(counts["scored"], counts["sailings"]),
+        scored_fraction=rate(counts["scored"], counts["eligible"]),
         issued_fraction=rate(
-            counts["scored"] + counts["unresolved"], counts["sailings"]
+            counts["scored"] + counts["unresolved"], counts["eligible"]
         ),
         false_room_fraction=rate(
             counts["false_reassurance"], counts["predicted_space"]

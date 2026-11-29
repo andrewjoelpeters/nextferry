@@ -205,6 +205,9 @@ def test_published_backtest_leaves_missing_outcomes_unscored(tmp_path, monkeypat
                 (d + timedelta(minutes=6)).isoformat(),
             ),
         )
+    empty = score(conn, since=ts + 86400)
+    assert empty["sailings"] == empty["already_full"] == empty["abstained"] == 0
+    assert empty["issued_fraction"] is None
     stats = score(conn)
     assert (
         stats["scored"] == 1
@@ -215,11 +218,27 @@ def test_published_backtest_leaves_missing_outcomes_unscored(tmp_path, monkeypat
     assert stats["issued_fraction"] == 1 and stats["scored_fraction"] == 0.5
     assert stats["false_room_fraction"] == 1 and stats["false_full_fraction"] is None
     assert stats["departure_bias_minutes"] == -1
+    for seconds, late, early in [(600, 0, 0), (601, 2, 0), (-600, 0, 0), (-601, 0, 2)]:
+        conn.execute(
+            "UPDATE drive_on_history SET departure=scheduled+360+?", (seconds,)
+        )
+        tails = score(conn)
+        assert (tails["departure_late_over_10"], tails["departure_early_over_10"]) == (
+            late,
+            early,
+        )
     # An intervening reassignment invalidates the otherwise apparent full outcome.
     record_outlook(conn, [dict(past, vessel="Tacoma", observed=ts - 600, remaining=80)])
     swapped = score(conn)
     assert swapped.get("scored", 0) == 0 and swapped["unresolved"] == 2
     assert swapped["departure_samples"] == 1
+    conn.execute(
+        "UPDATE sailing_events SET actual_departure=? WHERE scheduled_departure=?",
+        ((d - timedelta(minutes=15)).isoformat(), d.isoformat()),
+    )
+    early = score(conn)
+    assert early["departed_by_cutoff"] == 1 and early["eligible"] == 2
+    assert early["issued_fraction"] == 0.5
     conn.close()
 
 

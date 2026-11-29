@@ -30,6 +30,10 @@ def main():
         ]:
             page.select_option("#replay", scenario)
             expect(page.locator("#rows " + selector).first).to_contain_text(label)
+        page.select_option("#replay", "Late boat · archived observations")
+        historical = page.locator("#rows details[open] .space-figure").first
+        expect(historical).to_contain_text("1 reported")
+        expect(historical).not_to_contain_text("1 left")
         for scenario in ("Cancelled", "Display suppressed"):
             page.select_option("#replay", scenario)
             expect(page.locator("#rows details")).to_have_count(0)

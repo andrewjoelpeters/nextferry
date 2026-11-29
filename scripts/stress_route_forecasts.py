@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from backend import next_sailings as predictor
 from backend.config import CROSSING_TIME_MINUTES
+from backend.display_processing import _departure_estimate, _departure_order
 from backend.replay import PT
 from backend.serializers import DirectionalSailing, Vessel
 from tests.scenarios import _BI, _ED, _KING, _SEA, _ms_date, _vessel
@@ -98,13 +99,16 @@ def run_case(origin, destination, route, delay, shared_slip, seed, minute):
         estimates = predictor.get_next_sailings_by_boat(
             scheduled, predictor.get_vessels_with_delays()
         )
-    predictions = {
-        s.vessel_name: s.scheduled_departure
-        + timedelta(minutes=s.delay_in_minutes or 0)
-        for rows in estimates.values()
-        for s in rows
-        if not s.departed and s.departing_terminal_id == origin["id"]
-    }
+    upcoming = sorted(
+        (
+            s
+            for rows in estimates.values()
+            for s in rows
+            if not s.departed and s.departing_terminal_id == origin["id"]
+        ),
+        key=_departure_order,
+    )
+    predictions = {s.vessel_name: _departure_estimate(s) for s in upcoming}
     # Hidden truth uses actual crossing duration and local berth availability.
     usable = max(crossing, delay) if shared_slip else crossing
     truth = {"B": instant(max(slot, usable + turn))}
@@ -115,8 +119,12 @@ def run_case(origin, destination, route, delay, shared_slip, seed, minute):
             f"Missing or extra trip in synthetic case: {predictions.keys()} vs {truth.keys()}"
         )
     earliest = min(truth.values())
-    first = min(predictions, key=predictions.get)
+    first = upcoming[0].vessel_name
     return dict(
+        predicted_next=first,
+        predicted_return=predictions["B"].isoformat(),
+        actual_next=min(truth, key=truth.get),
+        actual_return_minute=(truth["B"] - START).total_seconds() / 60,
         wrong_next_boat=truth[first] != earliest,
         next_time_error=(predictions[first] - earliest).total_seconds() / 60,
         return_error=(predictions["B"] - truth["B"]).total_seconds() / 60,

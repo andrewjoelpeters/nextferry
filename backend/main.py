@@ -192,7 +192,7 @@ templates = Jinja2Templates(directory="templates")
 def _compute_asset_version() -> str:
     """Hash local static assets to produce a short cache-busting token."""
     h = hashlib.md5()
-    for name in sorted(["style.css", "alerts.js"]):
+    for name in sorted(["style.css", "alerts.js", "space-history.js"]):
         p = Path("static") / name
         if p.exists():
             h.update(p.read_bytes())

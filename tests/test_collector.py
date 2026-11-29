@@ -171,7 +171,7 @@ def test_history_uses_elapsed_time_through_idle_and_active_polls(monkeypatch, tm
             raise StopIteration
 
     monkeypatch.delenv("NEXTFERRY_SCENARIO", raising=False)
-    monkeypatch.setattr(collector, "build_week", lambda: {"days": {}})
+    monkeypatch.setattr(collector, "build_week", lambda _: {"days": {}})
     monkeypatch.setattr(collector, "record_outlook", lambda *_: None)
     monkeypatch.setattr(collector, "save_replay", lambda *_: None)
     monkeypatch.setenv("RAILWAY_VOLUME_MOUNT_PATH", str(tmp_path))

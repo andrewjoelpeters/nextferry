@@ -109,8 +109,49 @@ def test_week_uses_pacific_service_date_before_3am(monkeypatch):
 
     monkeypatch.setattr(timetable, "get_schedule_for_date", lookup)
     days = timetable.build_week()["days"]
-    assert list(days)[0] == "2026-11-28" and list(days)[-1] == "2026-12-04"
-    assert len(calls) == 14
+    assert (
+        list(days)[:2] == ["2026-11-27", "2026-11-28"]
+        and list(days)[-1] == "2026-12-04"
+    )
+    assert len(calls) == 16
+
+
+def test_yesterday_reuses_published_schedule_and_exact_observed_departure(
+    tmp_path, monkeypatch
+):
+    from datetime import timedelta
+
+    from backend import timetable
+    from backend.drive_on import save_replay
+    from backend.replay import PT
+
+    monkeypatch.setattr("backend.database.get_db_path", lambda: tmp_path / "history.db")
+    init_db()
+    now = datetime(2026, 11, 29, 4, tzinfo=PT)
+    # An after-midnight departure is still on November 28's service schedule.
+    dep = now.replace(hour=1)
+    actual = dep + timedelta(minutes=8)
+    scheduled = int(dep.timestamp())
+    row = dict(origin=3, destination=7, scheduled=scheduled, vessel="Spokane")
+    archived = [row, dict(row, vessel="Tacoma"), dict(row, origin=7, destination=3)]
+    calls = []
+    monkeypatch.setattr(timetable, "current_time", lambda: now)
+    monkeypatch.setattr(
+        timetable, "get_schedule_for_date", lambda route, day: calls.append(day) or []
+    )
+    conn = get_connection()
+    save_replay(conn, "timetable", scheduled - 3600, {"days": {"2026-11-28": archived}})
+    conn.execute(
+        "INSERT INTO sailing_events(vessel_id,vessel_name,departing_terminal_id,arriving_terminal_id,scheduled_departure,actual_departure,delay_minutes,day_of_week,hour_of_day) VALUES(62,'Spokane',3,7,?,?,8,0,1)",
+        (dep.isoformat(), actual.isoformat()),
+    )
+    days = timetable.build_week(conn)["days"]
+    assert days["2026-11-28"] == [
+        dict(row, actual_departure=int(actual.timestamp())),
+        *archived[1:],
+    ]
+    assert len(calls) == 14 and min(calls) == now.date()
+    conn.close()
 
 
 def test_published_backtest_leaves_missing_outcomes_unscored(tmp_path, monkeypatch):

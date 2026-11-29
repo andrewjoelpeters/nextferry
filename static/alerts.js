@@ -334,7 +334,7 @@
       if (!picker.contains(e.target) && !btn.contains(e.target)) close(false);
     }, options);
     // The board replaces the trigger on refresh; keep the open form and its draft.
-    document.addEventListener('htmx:afterSwap', () => {
+    const reconnectTrigger = () => {
       if (btn.isConnected) return;
       const replacement = Array.from(document.querySelectorAll('.sailing-item[open]')).find(row =>
         row.dataset.vessel === vesselName && row.dataset.departure === departure && row.dataset.terminal === terminal
@@ -345,7 +345,9 @@
       btn.setAttribute('aria-expanded', 'true');
       btn.setAttribute('aria-controls', picker.id);
       position();
-    }, options);
+    };
+    document.addEventListener('htmx:afterSwap', reconnectTrigger, options);
+    document.addEventListener('nextferry:rows-updated', reconnectTrigger, options);
   };
 
   // ——— UI: Update bell states ———
@@ -397,6 +399,8 @@
       updateBellStates();
     }
   });
+
+  document.addEventListener('nextferry:rows-updated', updateBellStates);
 
   // Kick off polling if there are existing alerts
   if (loadAlerts().filter((a) => !a.notified).length > 0) {

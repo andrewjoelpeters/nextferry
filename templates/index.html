@@ -17,6 +17,7 @@
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     {% endif %}
+    {% if view != 'map' %}<script src="/static/space-history.js?v={{ asset_version }}"></script>{% endif %}
     <!-- HTMX refreshes live sailings -->
     <script src="https://unpkg.com/htmx.org@1.9.10"></script>
     <!-- Ferry arrival alerts -->

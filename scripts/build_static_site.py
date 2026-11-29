@@ -14,7 +14,7 @@ TEMPLATES_DIR = ROOT / "templates"
 
 def _asset_version() -> str:
     h = hashlib.md5()
-    for name in sorted(["style.css", "alerts.js"]):
+    for name in sorted(["style.css", "alerts.js", "space-history.js"]):
         path = STATIC_DIR / name
         if path.exists():
             h.update(path.read_bytes())

@@ -115,7 +115,7 @@ def snapshot(case, folder):
             (today + timedelta(days=i)).isoformat(): [
                 {**s, "scheduled": s["scheduled"] + 86400 * i} for s in live["today"]
             ]
-            for i in range(7)
+            for i in range(-1, 7)
         }
     }
     return result

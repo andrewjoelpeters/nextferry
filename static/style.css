@@ -818,7 +818,7 @@ header h1 { font-size: var(--text-base); color: var(--ocean-deep); letter-spacin
 .space-trend { display: block; }
 .timetable { max-width: 760px; }
 .timetable .route-title { text-align: left; background: white; color: var(--ocean-midnight); }
-.tt-main, .tt-secondary {
+.tt-secondary {
     display: flex;
     align-items: baseline;
     justify-content: space-between;
@@ -852,18 +852,16 @@ header h1 { font-size: var(--text-base); color: var(--ocean-deep); letter-spacin
     min-height: 44px;
     padding: var(--xs) var(--md);
 }
-.dates button { flex: 1 1 0; min-width: 2.55rem; padding-inline: 0; border-radius: 8px; }
+.dates button { flex: 1 0 auto; min-width: 2.55rem; padding-inline: .35rem; border-radius: 8px; }
 .dates button strong, .dates button small { display: block; }
 .dates button small { font-size: .7rem; font-weight: 450; }
 .dates button[aria-pressed="true"] { background: var(--ocean-deep); color: white; }
 .dates button:hover:not([aria-pressed="true"]) { background: #cde6f6; }
-.tt-main { justify-content: flex-start; font-variant-numeric: tabular-nums; }
-.tt-main strong { font-size: var(--text-lg); }
-.tt-delay { color: #934108; font-size: var(--text-sm); font-weight: 600; }
+.timetable-vessel { color: var(--ocean-midnight); font-weight: 550; }
 .timetable div.srow { cursor: default; }
 .tt-detail { background: #f4f9fc; padding: var(--md) var(--lg); }
 .tt-detail .signal { font-weight: 600; }
-.tt-detail .plot { display: block; width: min(100%, 380px); height: auto; margin-top: var(--sm); }
+.tt-detail .plot, space-history .plot { display: block; width: min(100%, 380px); height: auto; margin-top: var(--sm); }
 .earlier { text-decoration: underline; text-underline-offset: 3px; }
 .unavailable, #feed-status { padding: var(--md) var(--lg); }
 #feed-status, .space-warning { background: #fff3d9; color: #714009; font-size: var(--text-sm); }
@@ -1006,7 +1004,7 @@ header h1 { font-size: var(--text-base); color: var(--ocean-deep); letter-spacin
 [data-level="moderate"] { --delay-ink: #a14308; }
 [data-level="major"] { --delay-ink: #a02535; }
 [data-level="early"] { --delay-ink: #356174; }
-.departure-clock[data-level] strong, .delay-offset, .tt-delay[data-level], .delay-severity[data-level] { color: var(--delay-ink); }
+.departure-clock[data-level] strong, .delay-offset, .delay-severity[data-level] { color: var(--delay-ink); }
 @media (max-width: 768px) {
     .app-bar { position: static; }
 }
@@ -1017,7 +1015,7 @@ header h1 { font-size: var(--text-base); color: var(--ocean-deep); letter-spacin
 }
 .deck-key { display: none; margin: .65rem var(--lg); color: #536578; font-size: .75rem; }
 #sailings-content:has(.terminal-card:not(.direction-hidden) .deck-reading):not(:has(.space-warning:not([hidden]))) > .deck-key,
-.timetable:has(#rows .deck-reading) > .deck-key { display: block; }
+.timetable:has(#rows .deck-reading):not(:has(#feed-status:not([hidden]))) > .deck-key { display: block; }
 .deck-key .deck-signal { font-size: inherit; font-weight: 550; }
 @media (max-width: 360px) {
     .app-bar-inner { padding-inline: .65rem; }

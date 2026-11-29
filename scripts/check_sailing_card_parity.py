@@ -1,0 +1,68 @@
+# /// script
+# requires-python = ">=3.13"
+# dependencies = ["playwright>=1.50,<2"]
+# ///
+"""Check both sailing views against the same snapshot from scripts.replay_app."""
+
+import argparse
+
+from playwright.sync_api import expect, sync_playwright
+
+
+def check(page, base, scenario):
+    page.goto(f"{base}/?replay={scenario}")
+    origin = 3 if scenario == "crossing" else 7
+    terminal = page.locator(f'.terminal-card[data-origin="{origin}"]')
+    expect(terminal).to_be_visible()
+    board_cards = terminal.locator("details.sailing-item:not(.sailing-departed)")
+    expect(board_cards).to_have_count(3)
+    board = board_cards.evaluate_all("(rows) => rows.map(row => row.outerHTML)")
+    for summary in board_cards.locator("summary").all():
+        summary.click()
+    opened = board_cards.evaluate_all("(rows) => rows.map(row => row.outerHTML)")
+
+    terminal.locator(".full-timetable").click()
+    current = page.locator(
+        "#rows details.sailing-item[data-departure]:not(.sailing-departed)"
+    )
+    expect(page.get_by_role("button", name="Yesterday", exact=True)).to_be_visible()
+    expect(current.first).to_be_visible()
+    assert (
+        current.evaluate_all("(rows) => rows.slice(0, 3).map(row => row.outerHTML)")
+        == board
+    )
+    for i in range(3):
+        current.nth(i).locator("summary").click()
+    assert (
+        current.evaluate_all("(rows) => rows.slice(0, 3).map(row => row.outerHTML)")
+        == opened
+    )
+    assert page.locator("#rows .sailing-item").count() > 3
+
+    page.get_by_role("button", name="Yesterday", exact=True).click()
+    expect(page.locator("#rows .sailing-item").first).to_be_visible()
+    expect(page.locator("#rows [data-live-space]")).to_have_count(0)
+    page.get_by_role("button", name="Today", exact=True).click()
+    expect(current.first).to_be_visible()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--base", default="http://127.0.0.1:8765")
+    args = parser.parse_args()
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(channel="chrome")
+        for width in (320, 1100):
+            page = browser.new_page(viewport={"width": width, "height": 850})
+            page.set_default_timeout(7000)
+            for scenario in ("crossing", "filling", "overdue"):
+                check(page, args.base.rstrip("/"), scenario)
+            page.close()
+        browser.close()
+    print(
+        "Sailing card HTML matched on the board and timetable, collapsed and expanded."
+    )
+
+
+if __name__ == "__main__":
+    main()

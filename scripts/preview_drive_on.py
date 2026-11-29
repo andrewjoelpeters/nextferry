@@ -77,7 +77,7 @@ def cases():
             ),
             week={
                 (day + timedelta(days=d)).isoformat(): schedule(d, row["vessel"])
-                for d in range(1, 7)
+                for d in [-1, *range(1, 7)]
             },
         )
     return result
@@ -107,19 +107,20 @@ def main():
     # Standalone fixture for offline timetable checks. The interactive app replay
     # uses the regular navigation and server routes.
     styles = (ROOT / "static/style.css").read_text()
+    chart = (ROOT / "static/space-history.js").read_text()
     env = Environment(loader=FileSystemLoader(ROOT / "templates"), autoescape=True)
     fragment = env.get_template("drive_on.html").render()
     data = json.dumps(samples).replace("<", "\\u003c")
     template = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Timetable replay · Next Ferry</title><style>{styles}</style></head>
+<title>Timetable replay · Next Ferry</title><style>{styles}</style><script>{chart}</script></head>
 <body><header class="app-bar"><div class="app-bar-inner"><h1>When's the Next Ferry?</h1></div></header>
 <main><label class="fixture">Replay scenario <select id="replay"></select></label>
 <script>window.REPLAYS={data}</script>{fragment}</main></body></html>"""
     script = """const select=document.getElementById('replay');
 for(const label of Object.keys(REPLAYS)) select.add(new Option(label,label));
-select.onchange=()=>{({live,week}=REPLAYS[select.value]);day=live.day;requestedDay=null;selected=null;route.value='3';
-if(live.sailings.length){const s=live.sailings[0];route.value=s.origin;selected=s.scheduled+'-'+s.vessel}render()};select.onchange();"""
+select.onchange=()=>{({live,week}=REPLAYS[select.value]);day=live.day;requestedDay=null;openSailings.clear();route.value='3';
+if(live.sailings.length){const s=live.sailings[0];route.value=s.origin;openSailings.add(s.scheduled+'-'+(s.vessel||''))}render()};select.onchange();"""
     args.output.write_text(
         template.replace("</body>", "<script>" + script + "</script></body>")
     )

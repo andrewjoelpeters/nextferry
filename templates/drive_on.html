@@ -62,11 +62,12 @@
           "'": "&#39;",
         })[ch],
     );
-  let live,
+  const sailingKeys = new WeakMap();
+  const openSailings = new Set();
+  let board, live,
     week = {},
     requestedDay = query.get("date"),
     day,
-    selected,
     showEarlier = false;
   function rememberSelection() {
     if (window.REPLAYS) return;
@@ -118,34 +119,6 @@
       "</span>"
     );
   }
-  function graph(s) {
-    const points = s.points || [];
-    if (points.length < 2) return "";
-    const [lastTime, lastCount] = points.at(-1);
-    const projected = s.state === "filling";
-    const start = points[0][0],
-      end = Math.max(lastTime + 1, s.departure, s.fill || 0);
-    const top = Math.max(
-      20,
-      Math.ceil(Math.max(...points.map((p) => p[1])) / 20) * 20,
-    );
-    const x = (t) => 34 + (336 * (t - start)) / (end - start),
-      y = (n) => 74 - (58 * n) / top;
-    const broken = new Set(s.breaks || []);
-    const path = points
-      .map(
-        ([t, n], i) =>
-          (!i || t - points[i - 1][0] > 420 || broken.has(t) ? "M" : "L") +
-          x(t) +
-          " " +
-          y(n),
-      )
-      .join(" ");
-    const line = projected
-      ? `<path d="M${x(lastTime)} ${y(lastCount)} L${x(s.fill)} 74" stroke="#a6470a" stroke-dasharray="4 4"/><circle cx="${x(s.fill)}" cy="74" r="4" fill="#a6470a"/>`
-      : "";
-    return `<svg class="plot" viewBox="0 0 380 102" role="img" aria-label="Spaces remaining, from ${points[0][1]} to ${lastCount}${projected ? ", estimated full at " + clock(s.fill) : ""}"><g fill="#44546a" font-size="11"><text x="2" y="20">${top}</text><text x="2" y="78">0</text></g><g fill="none" stroke-width="2"><path d="M34 16H370 M34 74H370" stroke="#cfdae4" stroke-width="1"/><path d="${path}" stroke="#256493"/>${line}</g><circle cx="${x(lastTime)}" cy="${y(lastCount)}" r="3" fill="#256493"/><g fill="#44546a" font-size="11"><text x="34" y="97">${clock(start)}</text><text x="370" y="97" text-anchor="end">${clock(end)}</text></g></svg>`;
-  }
   function serviceDay(seconds) {
     const parts = new Intl.DateTimeFormat("en-US", {
       timeZone: "America/Los_Angeles",
@@ -167,19 +140,28 @@
       .slice(0, 10);
   }
   function render() {
-    if (!live && !Object.keys(week).length) return;
+    if (!live && !board && !Object.keys(week).length) return;
+    const active = document.activeElement;
+    const focusedSailing = sailingKeys.get(active?.closest(".sailing-item"));
+    const focusedControl = active?.matches(".report-btn") ? ".report-btn"
+      : active?.matches(".alert-btn") ? ".alert-btn:not(.report-btn)" : "summary";
+
     const previousFocus = document.activeElement?.dataset.focusKey;
     const now = window.REPLAYS
       ? live.now
       : (window.NEXTFERRY_REPLAY_NOW ?? Date.now() / 1000);
     const today = serviceDay(now);
+    const prior = new Date(today + "T12:00:00Z");
+    prior.setUTCDate(prior.getUTCDate() - 1);
+    const yesterday = prior.toISOString().slice(0, 10);
     const choices = Object.fromEntries(
-      Object.entries(week).filter(([d]) => d >= today),
+      Object.entries(week).filter(([d]) => d >= yesterday),
     );
     if (live?.day === today) choices[today] = live.today;
-    if (requestedDay && choices[requestedDay]) day = requestedDay;
-    if (!choices[day])
-      day = choices[today] ? today : Object.keys(choices).sort()[0];
+    const sameDayBoard = board && serviceDay(board.now) === today;
+    if (sameDayBoard) choices[today] ??= [];
+    day = requestedDay && choices[requestedDay] ? requestedDay
+      : choices[today] ? today : Object.keys(choices).sort().find(d => d > today) || yesterday;
     dates.replaceChildren(
       ...Object.keys(choices)
         .sort()
@@ -195,10 +177,11 @@
             day: "numeric",
             timeZone: "UTC",
           });
-          b.setAttribute("aria-label", d === today ? "Today" : dayLabel(d));
+          const relative = d === today ? "Today" : d === yesterday ? "Yesterday" : null;
+          b.setAttribute("aria-label", relative || dayLabel(d));
           b.innerHTML =
             "<strong>" +
-            (d === today ? "Today" : weekday) +
+            (relative || weekday) +
             "</strong><small>" +
             monthDay +
             "</small>";
@@ -208,7 +191,7 @@
             requestedDay = d === today ? null : d;
             day = d;
             rememberSelection();
-            selected = null;
+            openSailings.clear();
             showEarlier = false;
             render();
           };
@@ -229,18 +212,39 @@
     const signal = (s) =>
       s &&
       signals.find((r) => r.scheduled === s.scheduled && r.vessel === s.vessel);
-    const id = (s) => s?.scheduled + "-" + s?.vessel;
+    const id = (s) => s.scheduled + "-" + (s.vessel || "");
+    const sourceCards = day === today && sameDayBoard
+      ? board.byOrigin.get(origin) || [] : [];
+    const published = new Map(trips.map(t => [id(t), t]));
+    const cards = new Map();
+    for (const card of sourceCards) {
+      const scheduled = Date.parse(card.dataset.departure) / 1000;
+      const t = { scheduled, vessel: card.dataset.vessel };
+      let key = id(t);
+      // The board knows the live assignment even when the published vessel changed.
+      if (!published.has(key)) {
+        const sameTime = trips.filter(trip => trip.scheduled === scheduled && !cards.has(id(trip)));
+        if (sameTime.length === 1 && sourceCards.filter(c => c.dataset.departure === card.dataset.departure).length === 1)
+          key = id(sameTime[0]);
+      }
+      if (!published.has(key)) published.set(key, t);
+      cards.set(key, card);
+    }
     const stale = !live || now - live.now > 2 * (live.interval || 600);
-    feedStatus.hidden = day !== today || !stale;
-    feedStatus.textContent = live
-      ? "Live updates delayed"
-      : "Live space unavailable";
-    const earlier = trips.filter(
-      (t) => day === today && t.scheduled < now && !signal(t),
-    );
-    const visible = showEarlier
-      ? trips
-      : trips.filter((t) => !earlier.includes(t));
+    const boardStale = sameDayBoard && now >= board.now + 2 * board.interval;
+    feedStatus.hidden = day !== today || !(boardStale || (live ? stale : !sameDayBoard));
+    feedStatus.textContent = boardStale ? board.warning
+      : live ? "Live updates delayed" : "Live space unavailable";
+    const ordered = [...published.values()].sort((a,b) => a.scheduled - b.scheduled);
+    const earlier = ordered.filter(t => {
+      const card = cards.get(id(t));
+      return day === today && (card ? card.classList.contains("sailing-departed")
+        : t.scheduled < now && !signal(t));
+    });
+    // First departures follow live boarding order, including delayed sailings.
+    const upcoming = [...cards.keys()].map(key => published.get(key)).filter(t => !earlier.includes(t));
+    const remaining = ordered.filter(t => !cards.has(id(t)) && !earlier.includes(t));
+    const visible = [...(showEarlier ? earlier : []), ...upcoming, ...remaining];
     rows.replaceChildren();
     if (!visible.length) {
       const message = document.createElement("p");
@@ -251,9 +255,19 @@
       rows.append(message);
     }
     for (const t of visible) {
+      const key = id(t);
+      const card = cards.get(key);
+      if (card) {
+        const copy = document.importNode(card, true);
+        sailingKeys.set(copy, key);
+        copy.open = openSailings.has(key);
+        rows.append(copy);
+        if (boardStale) copy.querySelectorAll("[data-live-space]").forEach(el => el.style.display = "none");
+        continue;
+      }
       const s = signal(t);
       const item = document.createElement(s ? "details" : "div");
-      item.className = "sailing-item";
+      item.className = s ? "sailing-item has-details" : "sailing-item";
       const row = document.createElement(s ? "summary" : "div");
       row.className = "sailing-summary srow";
       const time =
@@ -261,25 +275,22 @@
       const delay = Math.round((time - t.scheduled) / 60);
       const level = delay < 0 ? "early" : delay >= 20 ? "major" : delay >= 10 ? "moderate" : "minor";
       const context = delay ? "Scheduled " + clock(t.scheduled) : "";
+      const actual = day === yesterday && t.actual_departure != null;
       row.innerHTML =
-        '<div class="tt-main"><strong>' +
-        (delay ? "Est. " : "") + displayTime(time) +
-        "</strong>" +
-        (delay
-          ? '<span class="tt-delay" data-level="' + level + '">' +
-            Math.abs(delay) +
-            (delay > 0 ? " min late" : " min early") +
-            "</span>"
-          : "") +
-        '</div><div class="tt-secondary"><span>' +
-        [context, safe(t.vessel)].filter(Boolean).join(" · ") +
-        "</span>" +
-        (s ? deckReading(s, stale) : "") +
-        "</div>";
+        '<div class="sailing-row-main"><span class="timetable-vessel">' +
+        safe(t.vessel) + '</span><span class="departure-clock"' +
+        (delay ? ' data-level="' + level + '"' : '') + '><strong>' +
+        (actual ? "Departed " : day === yesterday ? "Scheduled " : delay ? "Est. " : "") + displayTime(actual ? t.actual_departure : time) +
+        '</strong>' + (delay ? '<small><span class="delay-offset">' +
+          Math.abs(delay) + (delay > 0 ? " min late" : " min early") + '</span></small>' : "") +
+        '</span></div>' +
+        (context || actual || s ? '<div class="tt-secondary"><span>' +
+          (actual ? "Scheduled " + displayTime(t.scheduled) : context) +
+          '</span>' + (s ? deckReading(s, stale) : "") + '</div>' : "");
       item.append(row);
       if (s) {
-        row.dataset.focusKey = id(t);
-        item.open = selected === id(t);
+        sailingKeys.set(item, key);
+        item.open = openSailings.has(key);
         const last = s.points?.at(-1);
         const detail = document.createElement("div");
         detail.className = "tt-detail";
@@ -310,16 +321,8 @@
               clock(last[0]) +
               "</p>"
             : "") +
-          graph(stale ? { ...s, state: "unknown" } : s);
+          spaceHistoryChart(stale ? { ...s, state: "unknown" } : s);
         item.append(detail);
-        row.addEventListener("click", (event) => {
-          event.preventDefault();
-          selected = item.open ? null : id(t);
-          render();
-          rows
-            .querySelector('[data-focus-key="' + CSS.escape(id(t)) + '"]')
-            ?.focus({ preventScroll: true });
-        });
       }
       rows.append(item);
     }
@@ -336,32 +339,66 @@
       };
       rows.prepend(b);
     }
-    if (previousFocus)
-      document
-        .querySelector('[data-focus-key="' + CSS.escape(previousFocus) + '"]')
-        ?.focus({ preventScroll: true });
+    if (focusedSailing) {
+      const replacement = [...rows.children].find(el => sailingKeys.get(el) === focusedSailing);
+      (replacement?.querySelector(focusedControl) || replacement?.querySelector("summary") || route)
+        .focus({preventScroll: true});
+    } else if (previousFocus) {
+      document.querySelector('[data-focus-key="' + CSS.escape(previousFocus) + '"]')
+        ?.focus({preventScroll: true});
+    }
+    document.dispatchEvent(new Event("nextferry:rows-updated"));
   }
+  rows.addEventListener("toggle", event => {
+    const item = event.target;
+    const key = sailingKeys.get(item);
+    if (!key || !item.isConnected) return;
+    if (item.open) openSailings.add(key);
+    else openSailings.delete(key);
+  }, true);
   route.onchange = () => {
-    selected = null;
+    openSailings.clear();
     showEarlier = false;
     rememberSelection();
     render();
   };
+  let refreshing = false, boardExpiry;
   async function refresh() {
+    if (refreshing) return;
+    refreshing = true;
     try {
-      const r = await fetch("/live/outlook.json");
-      if (!r.ok) throw Error();
-      live = await r.json();
-      render();
-    } catch {
-      if (!live && !Object.keys(week).length)
-        rows.textContent = "Live outlook unavailable.";
+      await Promise.allSettled([
+        (async () => {
+          const r = await fetch("/live/outlook.json");
+          if (r.ok) live = await r.json();
+        })(),
+        (async () => {
+          const r = await fetch("/next-sailings");
+          if (!r.ok) return;
+          const doc = new DOMParser().parseFromString(await r.text(), "text/html");
+          const warning = doc.querySelector("#space-freshness");
+          const stamp = warning?.dataset;
+          if (!stamp?.snapshotTime || !Number(stamp.pollSeconds)) return;
+          const byOrigin = new Map();
+          for (const terminal of doc.querySelectorAll(".terminal-card[data-origin]")) {
+            byOrigin.set(Number(terminal.dataset.origin), [...terminal.querySelectorAll(".sailing-item[data-departure]")]);
+          }
+          board = {now: Number(stamp.snapshotTime), interval: Number(stamp.pollSeconds), warning: warning.textContent, byOrigin};
+          clearTimeout(boardExpiry);
+          const expiresIn = (board.now + 2 * board.interval) * 1000 - Date.now();
+          if (window.NEXTFERRY_REPLAY_NOW == null && expiresIn > 0)
+            boardExpiry = setTimeout(render, expiresIn);
+        })()
+      ]);
+      if (!live && !board && !Object.keys(week).length) rows.textContent = "Timetable unavailable.";
       else render();
+    } finally {
+      refreshing = false;
     }
   }
   if (!window.REPLAYS) {
     refresh();
-    setInterval(refresh, 60000);
+    setInterval(refresh, 30000);
     async function refreshWeek() {
       try {
         const r = await fetch("/live/timetable.json");

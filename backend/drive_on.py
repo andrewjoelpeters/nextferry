@@ -191,15 +191,19 @@ def save_replay(conn, artifact, observed, payload):
     )
 
 
-def load_replay(conn, at):
-    def read(artifact):
-        record = conn.execute(
-            "SELECT payload FROM drive_on_replays WHERE artifact=? AND observed<=? ORDER BY observed DESC LIMIT 1",
-            (artifact, at),
-        ).fetchone()
-        return json.loads(zlib.decompress(record[0])) if record else None
+def read_replay_artifact(conn, artifact, at):
+    record = conn.execute(
+        "SELECT payload FROM drive_on_replays WHERE artifact=? AND observed<=? ORDER BY observed DESC LIMIT 1",
+        (artifact, at),
+    ).fetchone()
+    return json.loads(zlib.decompress(record[0])) if record else None
 
-    live = read("outlook")
+
+def load_replay(conn, at):
+    live = read_replay_artifact(conn, "outlook", at)
     if live is None:
         raise ValueError("No captured outlook at or before this time")
-    return {"live": live, "week": (read("timetable") or {}).get("days", {})}
+    return {
+        "live": live,
+        "week": (read_replay_artifact(conn, "timetable", at) or {}).get("days", {}),
+    }

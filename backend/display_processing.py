@@ -244,7 +244,16 @@ def _space_outlook(row, delayed):
             start, first_count = t, n
         if first_count != count:
             detail += f" ({first_count} at {clock(start)})"
-    return {"label": label, "history": historical, "detail": detail}
+    chart = None
+    if len(points) >= 2:
+        chart = {
+            "points": points,
+            "breaks": row.get("breaks", []),
+            "state": state,
+            "fill": row.get("fill"),
+            "departure": row.get("departure", row["scheduled"]),
+        }
+    return {"label": label, "history": historical, "detail": detail, "chart": chart}
 
 
 def _departure_estimate(sailing):

@@ -55,10 +55,11 @@ def main():
         page.get_by_role("button", name="Today", exact=True).click()
         page.evaluate("""() => {
             const old = live.day;
-            const tomorrow = Object.keys(week).sort()[0];
+            const tomorrow = Object.keys(week).sort().find(d => d > old);
             const before = Date.parse(tomorrow + 'T02:59:59-07:00');
             if (serviceDay(before/1000) !== old || serviceDay((before+1000)/1000) !== tomorrow)
               throw Error('Incorrect Pacific service day');
+            week[old] = live.today;  // The old day stays in the calendar as Yesterday.
             delete window.REPLAYS;
             Date.now = () => before + 1000;
             day = old;

@@ -39,7 +39,7 @@ from .drive_on_evaluation import daily_report
 from .fill_predictor import fill_predictor
 from .live_data import build_ferry_data
 from .next_sailings import get_next_sailings, get_vessels_with_delays
-from .replay import PT, activate_replay, current_time
+from .replay import PT, activate_replay, current_time, get_replay_time
 from .sailing_space import build_sailing_space_lookup
 from .timetable import build_week, timetable_rows
 from .wsdot_client import get_sailing_space, get_schedule_today
@@ -345,7 +345,8 @@ def main(argv: list[str] | None = None) -> None:
                     )
             except Exception:
                 logger.exception("Daily drive-on backtest failed")
-        week = {"timetable.json": build_week()}
+        with closing(get_connection()) as conn:
+            week = {"timetable.json": build_week(None if get_replay_time() else conn)}
         write_local(week, args.output_dir)
         if publisher:
             publisher.publish(week)

@@ -162,3 +162,5 @@ FROM camera_polls GROUP BY camera;
 ```
 
 A missing digest records a failed poll. Equal digests identify identical image bytes. Human review of successive images is needed to establish visible queue landmarks and distinguish outages or camera movement before using them for forecasts. Source inventory: [WSDOT camera layer](https://data.wsdot.wa.gov/arcgis/rest/services/TravelInformation/TravelInfoCamerasWeather/FeatureServer/0).
+
+The same history worker polls the official WSF schedule alerts feed. It stores all-route bulletins and those scoped to routes 5 and 6 in `wsf-bulletins.db`. Each successful poll points to the content revision available at receipt. A successful empty list records withdrawal; a failed poll has a null revision. Use `bulletins_at(connection, issue_ms)` to replay the last successful bulletin list at a forecast issue time and inspect its receipt age. WSF publication times are retained inside the payload. [WSF alert fields](https://www.wsdot.wa.gov/ferries/api/schedule/rest/help/operations/GetAllAlerts)

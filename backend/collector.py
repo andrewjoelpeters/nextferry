@@ -26,6 +26,7 @@ import boto3
 from botocore.config import Config
 from fastapi.templating import Jinja2Templates
 
+from .bulletin_history import archive_bulletins
 from .config import CROSSING_TIME_MINUTES, ROUTES
 from .data_collector import (
     flatten_sailing_space,
@@ -357,6 +358,17 @@ def main(argv: list[str] | None = None) -> None:
                     week["timetable.json"],
                 )
 
+    def collect_public_history():
+        directory = get_db_path().parent
+        for collect, filename in [
+            (archive_bulletins, "wsf-bulletins.db"),
+            (archive_cameras, "kingston-cameras.db"),
+        ]:
+            try:
+                collect(directory / filename)
+            except Exception:
+                logger.exception("Public observation archive failed for %s", filename)
+
     try:
         release_sha = subprocess.check_output(
             ["git", "rev-parse", "HEAD"],
@@ -367,30 +379,28 @@ def main(argv: list[str] | None = None) -> None:
     except (FileNotFoundError, subprocess.CalledProcessError):
         release_sha = None
 
-    camera_executor = ThreadPoolExecutor(max_workers=1)
-    camera_job = None
-    next_camera = 0.0
+    history_executor = ThreadPoolExecutor(max_workers=1)
+    public_history_job = None
+    next_public_history = 0.0
     next_history = 0.0
     while True:
         started = time.monotonic()
         interval = ACTIVE_SECONDS
-        if camera_job and camera_job.done():
+        if public_history_job and public_history_job.done():
             try:
-                camera_job.result()
+                public_history_job.result()
             except Exception:
-                logger.exception("Kingston camera archive failed")
-            camera_job = None
+                logger.exception("Public history worker failed")
+            public_history_job = None
         if (
             not args.once
             and not args.no_history
             and not scenario_path
-            and camera_job is None
-            and started >= next_camera
+            and public_history_job is None
+            and started >= next_public_history
         ):
-            camera_job = camera_executor.submit(
-                archive_cameras, get_db_path().with_name("kingston-cameras.db")
-            )
-            next_camera = started + 300
+            public_history_job = history_executor.submit(collect_public_history)
+            next_public_history = started + 300
         if timetable_job and timetable_job.done():
             try:
                 timetable_job.result()

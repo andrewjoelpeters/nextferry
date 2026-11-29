@@ -13,3 +13,17 @@ The public terminal wait-time API returned advance-arrival advice for the four t
 ## Replay an alert alongside a forecast
 
 Run `uv run python -m scripts.replay_bulletins /path/to/wsf-bulletins.db --route 5 --since 2026-11-29T12:31:00-08:00 --at 2026-11-29T13:09:00-08:00`. Route 5 is Seattle–Bainbridge and route 6 is Edmonds–Kingston. The output gives the last successful list known by the cutoff, its age, the latest attempt status, and changes observed after the start time. Read the route flag and message body before associating a bulletin with an origin or sailing. A bulletin disappearing from a route feed does not establish when normal operations resumed.
+
+## A driver at Edmonds on October 5
+
+WSF’s public posts supply decision-time evidence missing from the local telemetry archive. The [seven selected records](../tests/fixtures/wsf-edmonds-kingston-october-2026.json) preserve agency post timestamps, AT Protocol record identifiers and content hashes alongside editorial summaries. They form a retrospective test fixture, with no measure of when NextFerry received these messages. The timeline is selective. Each time below is Pacific daylight time.
+
+| October 5 decision cutoff | What WSF had announced by then | Forecast behavior to test |
+|---|---|---|
+| 06:51 | A 06:50 post estimated a two-hour wait for drivers at both terminals. | Show the agency estimate with its age. The wait estimate alone cannot establish when the deck will fill or guarantee a sailing two hours later. |
+| 06:53 | At 06:52 WSF named Spokane’s scheduled 07:10 Edmonds trip as the last one. Walla Walla was unavailable, and Seattle–Bainbridge was out of service. | Keep the final trip visible. Suppress normal departure and fill forecasts for subsequent slots without promising a restart. |
+| 07:16 | At 07:15 WSF reported the route out of service. | Show the suspension. Keep the final sailing’s physical departure unresolved until vessel evidence establishes it. |
+
+Spokane’s later public export records 07:33 against its scheduled 07:10 departure, with Edmonds as origin and a blank destination. At 07:16 it would have been wrong to infer from the suspension headline that the last boat had already departed. Neither the post nor the export establishes that a driver joining the queue at 06:51 could board. [06:50 wait estimate](https://bsky.app/profile/ferries.wsdot.wa.gov/post/3mx52olwzby2m) · [06:52 final sailing notice](https://bsky.app/profile/ferries.wsdot.wa.gov/post/3mx52timyg324) · [07:15 route status](https://bsky.app/profile/ferries.wsdot.wa.gov/post/3mx543docbs2n) · [VesselWatch History](https://wsdot.com/ferries/vesselwatch/VesselWatchHis.aspx)
+
+The October 6–7 rail closure provides a second test on the same route. WSDOT published direction-specific planned restart times on September 29. In exports for all 21 listed vessels, the earliest scheduled October 7 row with an actual clock from Kingston was the 09:35 sailing, recorded at 09:50. From Edmonds it was the 10:20 sailing, recorded at 10:47. Both had complete endpoints. At 09:55 WSF publicly reported the route back in service. A model could correctly identify the first available scheduled slot in both directions and still predict departure 15 and 27 minutes early. Score trip identity and departure-time error separately. [September 29 closure advisory](https://content.govdelivery.com/accounts/WADOT/bulletins/42d0d60) · [October 7 recovery notice](https://bsky.app/profile/ferries.wsdot.wa.gov/post/3mxcfxr7zkk2k)

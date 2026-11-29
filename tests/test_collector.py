@@ -194,3 +194,20 @@ def test_forecast_fragment_expires_with_configured_cadence(replay_collector):
     assert interval == outlook["interval"] == 27
     assert f'data-snapshot-time="{outlook["now"]}"' in artifacts["next-sailings.html"]
     assert 'data-poll-seconds="27"' in artifacts["next-sailings.html"]
+
+
+def test_collector_publishes_running_release_sha(replay_collector, tmp_path):
+    import subprocess
+    from pathlib import Path
+
+    from backend import collector
+
+    output = tmp_path / "release"
+    collector.main(
+        ["--once", "--no-history", "--no-upload", "--output-dir", str(output)]
+    )
+    meta = json.loads((output / "meta.json").read_text())
+    expected = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parents[1], text=True
+    ).strip()
+    assert meta["release_sha"] == expected

@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE svg
+  PUBLIC '-//W3C//DTD SVG 1.0//EN'
+  'http://www.w3.org/TR/2001/REC-SVG-20010904/DTD/svg10.dtd'>
+<svg width="800" height="286" preserveAspectRatio="xMinYMin meet" viewBox="0 0 800 286" xmlns="http://www.w3.org/2000/svg" version="1.0" fill-rule="evenodd" xmlns:xlink="http://www.w3.org/1999/xlink">
+	<title>...</title>
+	<desc>...</desc>
+	<clipPath id="clip">
+		<rect x="0" y="0" width="800" height="286"/>
+	</clipPath>
+	<g id="group" transform="scale(1,-1) translate(0,-286)" style="clip-path: url(#clip)">
+		<g transform="">
+			<rect x="0" y="0" width="800" height="286" style="stroke: none; stroke-linecap: butt; stroke-width: 1; fill: rgb(100%,100%,100%); fill-rule: evenodd;"/>
+			<text x="16" y="258" style="font-family: Helvetica-Bold; font-size: 20px;fill: rgb(9%,16%,21%); stroke:none;" transform="translate(0,516) scale(1,-1)">How much does the previous crossing narrow the departure window?</text>
+			<text x="16" y="235" style="font-family: Helvetica; font-size: 13px;fill: rgb(35%,41%,44%); stroke:none;" transform="translate(0,470) scale(1,-1)">First matched forecast per overdue sailing</text>
+			<circle cx="21" cy="211" r="4.5" style="stroke: rgb(35%,41%,44%); stroke-linecap: butt; stroke-width: 1.5; fill: rgb(100%,100%,100%); fill-rule: evenodd;"/>
+			<text x="31" y="207" style="font-family: Helvetica; font-size: 12px;fill: rgb(9%,16%,21%); stroke:none;" transform="translate(0,414) scale(1,-1)">Route only</text>
+			<circle cx="133" cy="211" r="4.5" style="stroke: rgb(0%,43%,45%); stroke-linecap: butt; stroke-width: 1.5; fill: rgb(0%,43%,45%); fill-rule: evenodd;"/>
+			<text x="143" y="207" style="font-family: Helvetica; font-size: 12px;fill: rgb(9%,16%,21%); stroke:none;" transform="translate(0,414) scale(1,-1)">With inbound crossing</text>
+			<text x="230" y="178" style="font-family: Helvetica-Bold; font-size: 13px;fill: rgb(9%,16%,21%); stroke:none;" transform="translate(0,356) scale(1,-1)">Mean window width (minutes)</text>
+			<text x="535" y="178" style="font-family: Helvetica-Bold; font-size: 13px;fill: rgb(9%,16%,21%); stroke:none;" transform="translate(0,356) scale(1,-1)">Departures inside the window (%)</text>
+			<path d="M 230,51 L 230,158 Z" style="stroke: rgb(76%,80%,82%); stroke-linecap: butt; stroke-width: 0.5; stroke-dasharray: 2, 2;"/>
+			<text x="223" y="36" style="font-family: Helvetica; font-size: 10px;fill: rgb(35%,41%,44%); stroke:none;" transform="translate(0,72) scale(1,-1)">0</text>
+			<path d="M 290,51 L 290,158 Z" style="stroke: rgb(76%,80%,82%); stroke-linecap: butt; stroke-width: 0.5; stroke-dasharray: 2, 2;"/>
+			<text x="283" y="36" style="font-family: Helvetica; font-size: 10px;fill: rgb(35%,41%,44%); stroke:none;" transform="translate(0,72) scale(1,-1)">5</text>
+			<path d="M 350,51 L 350,158 Z" style="stroke: rgb(76%,80%,82%); stroke-linecap: butt; stroke-width: 0.5; stroke-dasharray: 2, 2;"/>
+			<text x="343" y="36" style="font-family: Helvetica; font-size: 10px;fill: rgb(35%,41%,44%); stroke:none;" transform="translate(0,72) scale(1,-1)">10</text>
+			<path d="M 410,51 L 410,158 Z" style="stroke: rgb(76%,80%,82%); stroke-linecap: butt; stroke-width: 0.5; stroke-dasharray: 2, 2;"/>
+			<text x="403" y="36" style="font-family: Helvetica; font-size: 10px;fill: rgb(35%,41%,44%); stroke:none;" transform="translate(0,72) scale(1,-1)">15</text>
+			<path d="M 470,51 L 470,158 Z" style="stroke: rgb(76%,80%,82%); stroke-linecap: butt; stroke-width: 0.5; stroke-dasharray: 2, 2;"/>
+			<text x="463" y="36" style="font-family: Helvetica; font-size: 10px;fill: rgb(35%,41%,44%); stroke:none;" transform="translate(0,72) scale(1,-1)">20</text>
+			<path d="M 565,51 L 565,158 Z" style="stroke: rgb(76%,80%,82%); stroke-linecap: butt; stroke-width: 0.5; stroke-dasharray: 2, 2;"/>
+			<text x="558" y="36" style="font-family: Helvetica; font-size: 10px;fill: rgb(35%,41%,44%); stroke:none;" transform="translate(0,72) scale(1,-1)">60%</text>
+			<path d="M 625,51 L 625,158 Z" style="stroke: rgb(76%,80%,82%); stroke-linecap: butt; stroke-width: 0.5; stroke-dasharray: 2, 2;"/>
+			<text x="618" y="36" style="font-family: Helvetica; font-size: 10px;fill: rgb(35%,41%,44%); stroke:none;" transform="translate(0,72) scale(1,-1)">70%</text>
+			<path d="M 685,51 L 685,158 Z" style="stroke: rgb(76%,80%,82%); stroke-linecap: butt; stroke-width: 0.5;"/>
+			<text x="678" y="36" style="font-family: Helvetica; font-size: 10px;fill: rgb(35%,41%,44%); stroke:none;" transform="translate(0,72) scale(1,-1)">80%</text>
+			<path d="M 745,51 L 745,158 Z" style="stroke: rgb(76%,80%,82%); stroke-linecap: butt; stroke-width: 0.5; stroke-dasharray: 2, 2;"/>
+			<text x="738" y="36" style="font-family: Helvetica; font-size: 10px;fill: rgb(35%,41%,44%); stroke:none;" transform="translate(0,72) scale(1,-1)">90%</text>
+			<text x="16" y="146" style="font-family: Helvetica; font-size: 12px;fill: rgb(9%,16%,21%); stroke:none;" transform="translate(0,292) scale(1,-1)">Winter · Seattle–Bainbridge</text>
+			<path d="M 433.64,150 L 336.56,150 Z" style="stroke: rgb(76%,80%,82%); stroke-linecap: butt; stroke-width: 2;"/>
+			<circle cx="433.64" cy="150" r="4.5" style="stroke: rgb(35%,41%,44%); stroke-linecap: butt; stroke-width: 2; fill: rgb(100%,100%,100%); fill-rule: evenodd;"/>
+			<circle cx="336.56" cy="150" r="3.5" style="stroke: none; stroke-linecap: butt; stroke-width: 1; fill: rgb(0%,43%,45%); fill-rule: evenodd;"/>
+			<path d="M 700.18,150 L 693.04,150 Z" style="stroke: rgb(76%,80%,82%); stroke-linecap: butt; stroke-width: 2;"/>
+			<circle cx="700.1800000000001" cy="150" r="4.5" style="stroke: rgb(35%,41%,44%); stroke-linecap: butt; stroke-width: 2; fill: rgb(100%,100%,100%); fill-rule: evenodd;"/>
+			<circle cx="693.04" cy="150" r="3.5" style="stroke: none; stroke-linecap: butt; stroke-width: 1; fill: rgb(0%,43%,45%); fill-rule: evenodd;"/>
+			<text x="16" y="116" style="font-family: Helvetica; font-size: 12px;fill: rgb(9%,16%,21%); stroke:none;" transform="translate(0,232) scale(1,-1)">Winter · Edmonds–Kingston</text>
+			<path d="M 362.36,120 L 310.04,120 Z" style="stroke: rgb(76%,80%,82%); stroke-linecap: butt; stroke-width: 2;"/>
+			<circle cx="362.36" cy="120" r="4.5" style="stroke: rgb(35%,41%,44%); stroke-linecap: butt; stroke-width: 2; fill: rgb(100%,100%,100%); fill-rule: evenodd;"/>
+			<circle cx="310.03999999999996" cy="120" r="3.5" style="stroke: none; stroke-linecap: butt; stroke-width: 1; fill: rgb(0%,43%,45%); fill-rule: evenodd;"/>
+			<path d="M 669.16,120 L 667.78,120 Z" style="stroke: rgb(76%,80%,82%); stroke-linecap: butt; stroke-width: 2;"/>
+			<circle cx="669.16" cy="120" r="4.5" style="stroke: rgb(35%,41%,44%); stroke-linecap: butt; stroke-width: 2; fill: rgb(100%,100%,100%); fill-rule: evenodd;"/>
+			<circle cx="667.78" cy="120" r="3.5" style="stroke: none; stroke-linecap: butt; stroke-width: 1; fill: rgb(0%,43%,45%); fill-rule: evenodd;"/>
+			<text x="16" y="86" style="font-family: Helvetica; font-size: 12px;fill: rgb(9%,16%,21%); stroke:none;" transform="translate(0,172) scale(1,-1)">Summer · Seattle–Bainbridge</text>
+			<path d="M 433.64,90 L 358.04,90 Z" style="stroke: rgb(76%,80%,82%); stroke-linecap: butt; stroke-width: 2;"/>
+			<circle cx="433.64" cy="90" r="4.5" style="stroke: rgb(35%,41%,44%); stroke-linecap: butt; stroke-width: 2; fill: rgb(100%,100%,100%); fill-rule: evenodd;"/>
+			<circle cx="358.03999999999996" cy="90" r="3.5" style="stroke: none; stroke-linecap: butt; stroke-width: 1; fill: rgb(0%,43%,45%); fill-rule: evenodd;"/>
+			<path d="M 673.42,90 L 662.44,90 Z" style="stroke: rgb(76%,80%,82%); stroke-linecap: butt; stroke-width: 2;"/>
+			<circle cx="673.42" cy="90" r="4.5" style="stroke: rgb(35%,41%,44%); stroke-linecap: butt; stroke-width: 2; fill: rgb(100%,100%,100%); fill-rule: evenodd;"/>
+			<circle cx="662.4399999999999" cy="90" r="3.5" style="stroke: none; stroke-linecap: butt; stroke-width: 1; fill: rgb(0%,43%,45%); fill-rule: evenodd;"/>
+			<text x="16" y="56" style="font-family: Helvetica; font-size: 12px;fill: rgb(9%,16%,21%); stroke:none;" transform="translate(0,112) scale(1,-1)">Summer · Edmonds–Kingston</text>
+			<path d="M 362.36,60 L 347.12,60 Z" style="stroke: rgb(76%,80%,82%); stroke-linecap: butt; stroke-width: 2;"/>
+			<circle cx="362.36" cy="60" r="4.5" style="stroke: rgb(35%,41%,44%); stroke-linecap: butt; stroke-width: 2; fill: rgb(100%,100%,100%); fill-rule: evenodd;"/>
+			<circle cx="347.12" cy="60" r="3.5" style="stroke: none; stroke-linecap: butt; stroke-width: 1; fill: rgb(0%,43%,45%); fill-rule: evenodd;"/>
+			<path d="M 592.12,60 L 645.7,60 Z" style="stroke: rgb(76%,80%,82%); stroke-linecap: butt; stroke-width: 2;"/>
+			<circle cx="592.12" cy="60" r="4.5" style="stroke: rgb(35%,41%,44%); stroke-linecap: butt; stroke-width: 2; fill: rgb(100%,100%,100%); fill-rule: evenodd;"/>
+			<circle cx="645.7" cy="60" r="3.5" style="stroke: none; stroke-linecap: butt; stroke-width: 1; fill: rgb(0%,43%,45%); fill-rule: evenodd;"/>
+			<text x="16" y="10" style="font-family: Helvetica; font-size: 11px;fill: rgb(35%,41%,44%); stroke:none;" transform="translate(0,20) scale(1,-1)">The target is 80% coverage. Winter and summer are separate evaluation blocks.</text>
+		</g>
+	</g>
+</svg>

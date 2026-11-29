@@ -60,3 +60,64 @@ def test_combined_exports_do_not_hide_duplicate_lead(tmp_path):
     )
     with pytest.raises(ValueError, match="Duplicate lead"):
         load_days(tmp_path, date(2026, 11, 28))
+
+
+def test_shadow_view_uses_matching_service_dates_and_resolved_polls(
+    tmp_path, monkeypatch
+):
+    import sqlite3
+    from datetime import datetime
+
+    from backend import database
+    from backend.replay import PT
+    from scripts.forecast_health import load_shadow, shadow_section
+
+    path = tmp_path / "collector.db"
+    monkeypatch.setattr(database, "get_db_path", lambda: path)
+    days = load_days(tmp_path, date(2026, 11, 1))
+    database.init_db()
+    start = datetime(2026, 10, 5, 3, tzinfo=PT)
+    end = datetime(2026, 11, 2, 3, tzinfo=PT)
+    with sqlite3.connect(path) as conn:
+        for stamp in (
+            int(start.timestamp()) - 1,
+            int(start.timestamp()),
+            int(end.timestamp()) - 1,
+            int(end.timestamp()),
+        ):
+            conn.execute(
+                """INSERT INTO dock_dwell_shadow VALUES(7,3,?,'Tacoma',?,?,?,'remaining-dwell-v1')""",
+                (stamp, stamp + 60, stamp + 60, stamp + 180),
+            )
+        stamp = int(start.timestamp())
+        conn.execute(
+            """INSERT INTO dock_dwell_shadow VALUES(7,3,?,'Tacoma',?,?,?,'remaining-dwell-v1')""",
+            (stamp, stamp + 360, stamp + 360, stamp + 480),
+        )
+        conn.execute(
+            "INSERT INTO inbound_dwell_shadow VALUES(7,3,?,'Tacoma',?,?,'inbound-dwell-v1')",
+            (stamp, stamp + 60, stamp + 360),
+        )
+        conn.execute(
+            """INSERT INTO sailing_events(vessel_id,vessel_name,departing_terminal_id,
+            arriving_terminal_id,scheduled_departure,actual_departure,delay_minutes,day_of_week,hour_of_day)
+            VALUES(1,'Tacoma',7,3,?,?,5,1,3)""",
+            (start.isoformat(), (start + timedelta(minutes=5)).isoformat()),
+        )
+    rows = {row["version"]: row for row in load_shadow(path, days)}
+    assert (
+        rows["remaining-dwell-v1"]["issued"] == 3
+        and rows["inbound-dwell-v1"]["issued"] == 1
+    )
+    assert rows["remaining-dwell-v1"]["resolved"] == 2
+    assert rows["remaining-dwell-v1"]["stale_dock_polls"] == 1
+    inbound = rows["inbound-dwell-v1"]
+    assert inbound["resolved"] == 1 and (
+        inbound["published_mae"],
+        inbound["matched_fixed_mae"],
+        inbound["candidate_mae"],
+    ) == (4, 2, 1)
+    html, _ = render(days, list(rows.values()))
+    assert "Seattle → Bainbridge" in html and "Inbound dwell" in html
+    assert "Already departed at issue" in html
+    assert "No saved shadow forecasts" in shadow_section([])

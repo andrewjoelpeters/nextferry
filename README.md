@@ -162,6 +162,9 @@ uv run python -m scripts.forecast_health data/backtests --output /tmp/forecast-h
 ```
 
 The standalone dashboard plots 28 completed Pacific service days, shows raw outcome denominators at each lead, and leaves gaps for missing results. Pass `--through YYYY-MM-DD` to replay a historical report. With `--check` the command returns a nonzero status when the latest day has missing reports, no departure or drive-on outcomes, or a false-room or costly-late rate above every comparable previous day. The rate comparison needs at least ten calls per day and seven prior measured days in the displayed window. Alerts identify cases to inspect; multiple polls and sailings in the same disruption are correlated.
+
+Add `--shadow-db /path/to/collector.db` to compare saved overdue-dock estimates on the same polls by direction. The 28-day window uses the scheduled Pacific service date. The comparison shows resolved and issued polls, unique sailings, forecasts issued after a reported departure, mean absolute error and costly late estimates. An older export without shadow predictions shows an empty comparison.
+
 ### Kingston queue observations
 
 During continuous live collection with history enabled, a separate worker samples four public WSDOT SR 104 views at most every five minutes (less often during idle polling). Images and failed polls are stored locally in `kingston-cameras.db` beside the main database for 14 days. At four new 70 KB images every five minutes this uses about 1.1 GB for two weeks. Collection skips the entire batch when the shared volume has less than 2 GiB free. Expired rows are pruned before inserting a new batch. SQLite reuses free pages after expiration. The archive can be joined to the numerical sailing history on receipt time. To replay a forecast, use only polls received by its issue time. A poll timestamp describes receipt; the camera may have displayed the same frame for several polls.

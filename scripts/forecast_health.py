@@ -2,11 +2,14 @@
 
 import argparse
 import json
+import sqlite3
+from contextlib import closing
 from datetime import date, datetime, timedelta
 from html import escape
 from pathlib import Path
 
 from backend.replay import PT
+from scripts.backtest_overdue_dock import prospective
 
 METRICS = {
     "scored_fraction": "Drive-on calls with known outcomes / eligible assignments",
@@ -58,7 +61,86 @@ def chart(days, key):
     <g fill="#216780">{"".join(dots)}</g></svg><small>Scale 0–{ceiling:g}{" (fraction)" if ceiling == 1 else " min"} · {len(known)}/28 days measured</small></figure>'''
 
 
-def render(days):
+def shadow_section(rows):
+    if rows is None:
+        return ""
+    heading = "<h2>Overdue dock departures</h2>"
+    if not rows:
+        return heading + "<p>No saved shadow forecasts for these service dates.</p>"
+    terminals = {3: "Bainbridge", 7: "Seattle", 8: "Edmonds", 12: "Kingston"}
+    body = []
+    for row in rows:
+        models = [("Published", "published"), ("Fixed dwell", "matched_fixed")]
+        if row["version"] != "remaining-dwell-v1":
+            models.append(("Inbound dwell", "candidate"))
+        origin = terminals.get(row["origin"], str(row["origin"]))
+        dest = terminals.get(row["destination"], str(row["destination"]))
+        cells = [
+            f"{origin} → {dest}",
+            row["version"],
+            f"{row['resolved']} / {row['issued']}",
+            row["resolved_sailings"],
+            row["stale_dock_polls"],
+        ]
+        for i, (label, prefix) in enumerate(models):
+            values = [
+                label,
+                row[prefix + "_mae"],
+                row[prefix + "_late_over_2"],
+                row[prefix + "_late_over_10"],
+            ]
+            group = (
+                "".join(
+                    f'<td rowspan="{len(models)}">{escape(str(value)) if value is not None else "—"}</td>'
+                    for value in cells
+                )
+                if i == 0
+                else ""
+            )
+            body.append(
+                "<tr>"
+                + group
+                + "".join(
+                    f"<td>{escape(str(value)) if value is not None else '—'}</td>"
+                    for value in values
+                )
+                + "</tr>"
+            )
+    headers = [
+        "Direction",
+        "Saved cohort",
+        "Resolved / issued polls",
+        "Resolved sailings",
+        "Already departed at issue",
+        "Estimate",
+        "MAE (min)",
+        "Over 2 min late",
+        "Over 10 min late",
+    ]
+    return (
+        heading
+        + "<p>Each group scores all resolved polls against recorded departures. “Already departed at issue” counts dock reports received at or after that departure. Those polls contribute to the errors shown. A sailing can appear in several polls.</p><main><table><thead><tr>"
+        + "".join(f"<th>{name}</th>" for name in headers)
+        + "</tr></thead><tbody>"
+        + "".join(body)
+        + "</tbody></table></main>"
+    )
+
+
+def load_shadow(path, days):
+    start = datetime.combine(min(days), datetime.min.time(), PT).replace(hour=3)
+    end = datetime.combine(
+        max(days) + timedelta(days=1), datetime.min.time(), PT
+    ).replace(hour=3)
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        if not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='dock_dwell_shadow'"
+        ).fetchone():
+            return []
+        return prospective(db, int(start.timestamp()), int(end.timestamp()))
+
+
+def render(days, shadow=None):
     sources = {
         row.get("source", "unspecified")
         for leads in days.values()
@@ -171,6 +253,7 @@ def render(days):
     <ul>{"".join(f"<li>{a}</li>" for a in alerts)}</ul><h2>15 minutes before schedule</h2>
     <section>{"".join(chart(days, key) for key in METRICS)}</section>
     {("<details><summary>Comparisons with insufficient data</summary><ul>" + "".join(f"<li>{v}</li>" for v in unassessed) + "</ul></details>") if unassessed else ""}
+    {shadow_section(shadow)}
     <h2>Outcomes by lead time</h2><p>Late misses are predictions over ten minutes after actual departure. Dashes indicate missing measurements.</p>
     <main><table><thead><tr>{"".join(f"<th>{v}</th>" for v in ["Service day", "Lead (min)", "Eligible", "Fill scored", "Conditional warnings resolved / issued", "False room / room", "Late misses / departures", "Departure MAE (min)", "Fill times bracketed / issued", "Median minimum fill error (min)", "Median observation interval (min)", "Fill estimates early / late"])}</tr></thead>
     <tbody>{"".join(rows)}</tbody></table></main></html>""",
@@ -190,8 +273,16 @@ if __name__ == "__main__":
     parser.add_argument(
         "--check", action="store_true", help="Exit 1 on missing latest-day evidence"
     )
+    parser.add_argument(
+        "--shadow-db",
+        type=Path,
+        help="Collector SQLite export for matched overdue departure forecasts",
+    )
     args = parser.parse_args()
-    html, warnings = render(load_days(args.directory, args.through))
+    days = load_days(args.directory, args.through)
+    html, warnings = render(
+        days, load_shadow(args.shadow_db, days) if args.shadow_db else None
+    )
     args.output.write_text(html)
     print(json.dumps({"through": args.through.isoformat(), "warnings": warnings}))
     raise SystemExit(int(args.check and bool(warnings)))

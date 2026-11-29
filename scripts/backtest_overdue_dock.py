@@ -91,7 +91,7 @@ def compare(conn, split):
     return rows
 
 
-def prospective(conn):
+def prospective(conn, since=None, until=None):
     """Score both issued times on identical polls with an unambiguous assignment."""
     conn.create_function(
         "pacific_epoch",
@@ -141,7 +141,8 @@ def prospective(conn):
                 strict=True,
             )
         )
-        for row in conn.execute(f"""
+        for row in conn.execute(
+            f"""
         WITH candidates AS ({candidates}), paired AS (
           SELECT s.*, CASE WHEN NOT EXISTS (
             SELECT 1 FROM drive_on_history h WHERE h.origin=s.origin AND h.destination=s.destination
@@ -150,6 +151,7 @@ def prospective(conn):
             AND (h.vessel<>s.vessel OR h.availability IN ('ambiguous','reassigned') OR h.state='cancelled')
           ) THEN o.actual END AS actual FROM candidates s
           LEFT JOIN dock_outcomes o USING(origin,destination,scheduled,vessel)
+          WHERE s.scheduled >= ? AND s.scheduled < ?
         )
         SELECT origin,destination,version,count(*),count(actual),
                count(DISTINCT CASE WHEN actual IS NOT NULL THEN scheduled || '/' || vessel END),
@@ -159,7 +161,12 @@ def prospective(conn):
                round(avg(abs(fixed-actual))/60,2),sum(fixed-actual>600),
                sum(departure-actual>120),sum(fixed-actual>120),sum(candidate-actual>120)
         FROM paired GROUP BY origin,destination,version ORDER BY origin,destination,version
-    """)
+    """,
+            (
+                since if since is not None else -(2**62),
+                until if until is not None else 2**62,
+            ),
+        )
     ]
 
 

@@ -33,6 +33,9 @@ def flatten_sailing_space(sailing_space: SailingSpace):
         )
         for space in sailing_space.departing_spaces
         for arrival in space.space_for_arrival_terminals
+        if arrival.display_drive_up_space
+        and not space.is_cancelled
+        and 0 <= arrival.drive_up_space_count <= arrival.max_space_count
     ]
 
 

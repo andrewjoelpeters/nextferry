@@ -252,7 +252,7 @@ def _format_vessel_status(sailing) -> dict:
 
 def process_routes_for_display(
     routes_data: list[RouteSchedule],
-    space_lookup: dict[tuple[int, str], dict] | None = None,
+    space_lookup: dict[tuple[int, int, str, str], dict] | None = None,
 ):
     processed_routes = []
     for route in routes_data:
@@ -303,7 +303,10 @@ def process_routes_for_display(
                     # For departed sailings, get actual space from DB snapshots
                     departure_iso = sailing.scheduled_departure.isoformat()
                     space_info = get_departed_sailing_space(
-                        schedule.departing_terminal_id, departure_iso
+                        schedule.departing_terminal_id,
+                        departure_iso,
+                        arriving_terminal_id=schedule.arriving_terminal_id,
+                        vessel_name=sailing.vessel_name,
                     )
                     if space_info and space_info["max_space_count"] > 0:
                         cars_on_board = max(
@@ -332,7 +335,12 @@ def process_routes_for_display(
                 elif space_lookup and sailing.scheduled_departure:
                     time_key = sailing.scheduled_departure.strftime("%Y-%m-%d %H:%M")
                     space_info = space_lookup.get(
-                        (schedule.departing_terminal_id, time_key)
+                        (
+                            schedule.departing_terminal_id,
+                            schedule.arriving_terminal_id,
+                            time_key,
+                            sailing.vessel_name,
+                        )
                     )
                     if space_info and space_info["max_space_count"] > 0:
                         fill_pct = max(

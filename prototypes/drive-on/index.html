@@ -1,0 +1,489 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#102c28" />
+    <title>Drive-on · Next Ferry</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #edf0e9;
+        color: #192c28;
+        font:
+          16px/1.4 -apple-system,
+          BlinkMacSystemFont,
+          "Segoe UI",
+          sans-serif;
+      }
+      button,
+      select {
+        font: inherit;
+      }
+      button,
+      select,
+      a {
+        touch-action: manipulation;
+      }
+      button:focus-visible,
+      select:focus-visible,
+      a:focus-visible {
+        outline: 3px solid #db682c;
+        outline-offset: 3px;
+      }
+      .page {
+        max-width: 840px;
+        margin: auto;
+        padding: 20px clamp(14px, 4vw, 36px) 50px;
+      }
+      .bar,
+      .controls,
+      .headline,
+      .axis,
+      .srow,
+      .sectionhead {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      .bar {
+        padding-bottom: 22px;
+      }
+      .bar a {
+        color: inherit;
+      }
+      .brand {
+        font-weight: 800;
+        letter-spacing: -0.05em;
+        font-size: 24px;
+      }
+      .route {
+        font-size: clamp(26px, 6vw, 44px);
+        font-weight: 750;
+        letter-spacing: -0.05em;
+        background: transparent;
+        border: 0;
+        color: inherit;
+        max-width: 100%;
+        padding: 0;
+        cursor: pointer;
+      }
+      .controls {
+        margin-bottom: 16px;
+      }
+      .dates {
+        display: flex;
+        overflow: auto;
+        gap: 5px;
+        padding: 4px 3px 12px;
+      }
+      .dates button {
+        border: 1px solid #bec9bd;
+        border-radius: 20px;
+        background: transparent;
+        padding: 7px 14px;
+        white-space: nowrap;
+        cursor: pointer;
+        color: inherit;
+      }
+      .dates button[aria-pressed="true"] {
+        background: #19372e;
+        color: #fff;
+        border-color: #19372e;
+      }
+      .hero {
+        background: #103830;
+        color: #f4f5de;
+        border-radius: 20px;
+        padding: clamp(18px, 4vw, 32px);
+        margin-top: 8px;
+      }
+      .hero h2 {
+        font-size: clamp(36px, 8vw, 62px);
+        margin: 2px 0;
+        line-height: 1;
+        letter-spacing: -0.06em;
+      }
+      .kicker,
+      .axis,
+      small {
+        font-size: 13px;
+      }
+      .kicker {
+        color: #cae0d1;
+      }
+      .metric {
+        font-variant-numeric: tabular-nums;
+        font-size: clamp(32px, 7vw, 50px);
+        line-height: 1.1;
+        letter-spacing: -0.06em;
+      }
+      .metric small {
+        display: block;
+        color: #cae0d1;
+        letter-spacing: 0;
+      }
+      .headline {
+        align-items: flex-end;
+      }
+      .signal {
+        font-size: clamp(21px, 4vw, 31px);
+        letter-spacing: -0.04em;
+        font-weight: 650;
+        margin: 22px 0 3px;
+      }
+      .plot {
+        width: 100%;
+        height: 96px;
+        display: block;
+      }
+      .axis {
+        color: #c4d8cc;
+      }
+      .sectionhead {
+        margin: 27px 0 8px;
+      }
+      .sectionhead h2 {
+        font-size: 22px;
+        margin: 0;
+        letter-spacing: -0.04em;
+      }
+      .srow {
+        width: 100%;
+        text-align: left;
+        border: 0;
+        border-bottom: 1px solid #c7d0c7;
+        background: transparent;
+        color: inherit;
+        padding: 13px 6px;
+        cursor: pointer;
+      }
+      .srow[aria-pressed="true"] {
+        border-left: 4px solid #197757;
+        padding-left: 10px;
+        background: #e0e9dd;
+      }
+      .srow strong {
+        font:
+          700 19px/1.2 ui-monospace,
+          monospace;
+      }
+      .srow small {
+        color: #40554a;
+      }
+      .srow span:last-child {
+        text-align: right;
+      }
+      .earlier {
+        border: 0;
+        background: transparent;
+        color: #375549;
+        padding: 8px 6px;
+        text-decoration: underline;
+        cursor: pointer;
+      }
+      .unavailable {
+        padding: 1em 0;
+      }
+      .fixture {
+        margin: 0 0 12px;
+        font-size: 13px;
+      }
+      .fixture select {
+        max-width: 100%;
+      }
+      .stamp {
+        font-size: 13px;
+        margin-top: 10px;
+        color: #c4d8cc;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="page">
+      <div class="bar">
+        <span class="brand">Next Ferry</span><a href="/">Next sailings</a>
+      </div>
+      <!-- REPLAY_CONTROLS -->
+      <div class="controls">
+        <select id="route" class="route" aria-label="Direction"></select>
+      </div>
+      <nav class="dates" aria-label="Sailing date"></nav>
+      <section id="hero" aria-label="Selected sailing"></section>
+      <div class="sectionhead">
+        <h2>Timetable</h2>
+        <small>Pacific time</small>
+      </div>
+      <section id="rows" aria-label="Full timetable"></section>
+    </main>
+    <script>
+      const names = {
+        3: "Bainbridge",
+        7: "Seattle",
+        8: "Edmonds",
+        12: "Kingston",
+      };
+      const pairs = [
+        [3, 7],
+        [7, 3],
+        [8, 12],
+        [12, 8],
+      ];
+      const route = document.querySelector("#route"),
+        dates = document.querySelector(".dates"),
+        hero = document.querySelector("#hero"),
+        rows = document.querySelector("#rows");
+      for (const [a, b] of pairs)
+        route.add(new Option(names[a] + " → " + names[b], a));
+      const clock = (t) =>
+        new Date(t * 1000).toLocaleTimeString("en-US", {
+          hour: "numeric",
+          minute: "2-digit",
+          timeZone: "America/Los_Angeles",
+        });
+      const dayLabel = (d) =>
+        new Date(d + "T12:00:00Z").toLocaleDateString("en-US", {
+          weekday: "short",
+          day: "numeric",
+          timeZone: "UTC",
+        });
+      const safe = (s) =>
+        String(s ?? "").replace(
+          /[&<>"']/g,
+          (ch) =>
+            ({
+              "&": "&amp;",
+              "<": "&lt;",
+              ">": "&gt;",
+              '"': "&quot;",
+              "'": "&#39;",
+            })[ch],
+        );
+      let live,
+        week = {},
+        day,
+        selected,
+        showEarlier = false;
+      function graph(s) {
+        const points = s.points || [];
+        if (points.length < 2) return "";
+        const start = points[0][0],
+          end = Math.max(points.at(-1)[0] + 1, s.departure, s.fill || 0);
+        const x = (t) => 4 + (392 * (t - start)) / (end - start),
+          y = (n) => 75 - (66 * n) / Math.max(1, ...points.map((p) => p[1]));
+        const path = points
+          .map(([t, n], i) => (i ? "L" : "M") + x(t) + " " + y(n))
+          .join(" ");
+        const [t, n] = points.at(-1);
+        const projection =
+          s.state === "filling"
+            ? '<path d="M' +
+              x(t) +
+              " " +
+              y(n) +
+              " L" +
+              x(s.fill) +
+              ' 75" stroke="#ffb585" stroke-dasharray="5 4"/>'
+            : "";
+        return (
+          '<svg class="plot" viewBox="0 0 400 84" preserveAspectRatio="none" role="img" aria-label="Observed spaces remaining' +
+          (projection ? " and projected time to zero" : "") +
+          '"><g fill="none" stroke-width="2"><path d="M4 75H396" stroke="#658579"/><path d="' +
+          path +
+          " L" +
+          x(t) +
+          ' 75 L4 75Z" fill="#275645"/><path d="' +
+          path +
+          '" stroke="#adf0bc"/>' +
+          projection +
+          '</g><circle cx="' +
+          x(t) +
+          '" cy="' +
+          y(n) +
+          '" r="3" fill="#c3f8c3"/></svg><div class="axis"><span>' +
+          clock(start) +
+          "</span><span>" +
+          clock(end) +
+          "</span></div>"
+        );
+      }
+      function render() {
+        if (!live) return;
+        const choices = { ...week, [live.day]: live.today };
+        if (!choices[day]) day = live.day;
+        dates.replaceChildren(
+          ...Object.keys(choices)
+            .sort()
+            .map((d) => {
+              const b = document.createElement("button");
+              b.textContent = d === live.day ? "Today" : dayLabel(d);
+              b.setAttribute("aria-pressed", String(d === day));
+              b.onclick = () => {
+                day = d;
+                selected = null;
+                showEarlier = false;
+                render();
+              };
+              return b;
+            }),
+        );
+        const origin = Number(route.value),
+          dest = pairs.find((p) => p[0] === origin)[1];
+        const trips = choices[day]
+          .filter((s) => s.origin === origin && s.destination === dest)
+          .sort((a, b) => a.scheduled - b.scheduled);
+        const signals =
+          day === live.day
+            ? live.sailings.filter(
+                (s) => s.origin === origin && s.destination === dest,
+              )
+            : [];
+        const signal = (s) =>
+          signals.find(
+            (r) => r.scheduled === s.scheduled && r.vessel === s.vessel,
+          );
+        const id = (s) => s.scheduled + "-" + s.vessel;
+        let trip =
+          trips.find((t) => id(t) === selected) ||
+          trips.find((t) => signal(t) && signal(t).departure >= live.now) ||
+          trips.find((t) => t.scheduled >= live.now) ||
+          trips.at(-1);
+        if (!trip) {
+          hero.innerHTML = "";
+          rows.innerHTML =
+            '<p class="unavailable">No published sailings for this date.</p>';
+          return;
+        }
+        const active = id(trip);
+        const s = signal(trip),
+          points = s?.points || [],
+          last = points.at(-1);
+        const stale =
+          !window.REPLAYS &&
+          Date.now() / 1000 - live.now > 2 * (live.interval || 600);
+        const label =
+          stale && s
+            ? "Update delayed"
+            : {
+                filling:
+                  "Expected full around " + (s?.fill ? clock(s.fill) : ""),
+                space: "Space likely at departure",
+                full: "Reported full",
+                cancelled: "Cancelled",
+                unknown:
+                  s?.remaining == null
+                    ? "Current space unknown"
+                    : "Forecast pending",
+              }[s?.state] || "Scheduled sailing";
+        const observed = s?.remaining != null && !stale,
+          showCount = s?.state !== "cancelled" && last;
+        const departure = s?.departure || trip.scheduled;
+        hero.innerHTML =
+          '<div class="hero"><div class="headline"><div><div class="kicker">' +
+          safe(trip.vessel) +
+          " · Departure</div><h2>" +
+          clock(departure) +
+          "</h2></div>" +
+          (showCount
+            ? '<div class="metric">' +
+              safe(last[1]) +
+              "<small>" +
+              (observed ? "spaces left" : "last reported") +
+              "</small></div>"
+            : "") +
+          "</div>" +
+          (departure !== trip.scheduled
+            ? "<small>Scheduled " + clock(trip.scheduled) + "</small>"
+            : "") +
+          '<p class="signal">' +
+          label +
+          "</p>" +
+          (s ? graph(stale ? { ...s, state: "unknown" } : s) : "") +
+          (last
+            ? '<div class="stamp">WSDOT · ' + clock(last[0]) + "</div>"
+            : "") +
+          "</div>";
+        const earlier = trips.filter(
+          (t) =>
+            day === live.day &&
+            t.scheduled < live.now &&
+            !signal(t) &&
+            id(t) !== active,
+        );
+        const visible = showEarlier
+          ? trips
+          : trips.filter((t) => !earlier.includes(t));
+        rows.replaceChildren(
+          ...visible.map((t) => {
+            const b = document.createElement("button"),
+              r = signal(t);
+            b.className = "srow";
+            b.setAttribute("aria-pressed", String(id(t) === active));
+            b.innerHTML =
+              "<span><strong>" +
+              clock(t.scheduled) +
+              "</strong><br><small>" +
+              safe(t.vessel) +
+              "</small></span><span>" +
+              (r?.state === "cancelled"
+                ? "Cancelled"
+                : r?.remaining != null && !stale
+                  ? r.remaining + " spaces"
+                  : r?.departure > t.scheduled
+                    ? "Est. " + clock(r.departure)
+                    : "Scheduled") +
+              "</span>";
+            b.onclick = () => {
+              selected = id(t);
+              render();
+            };
+            return b;
+          }),
+        );
+        if (earlier.length) {
+          const b = document.createElement("button");
+          b.className = "earlier";
+          b.textContent = showEarlier
+            ? "Hide earlier sailings"
+            : "Earlier sailings (" + earlier.length + ")";
+          b.onclick = () => {
+            showEarlier = !showEarlier;
+            render();
+          };
+          rows.prepend(b);
+        }
+      }
+      route.onchange = () => {
+        selected = null;
+        showEarlier = false;
+        render();
+      };
+      async function refresh() {
+        try {
+          const r = await fetch("/live/outlook.json");
+          if (!r.ok) throw Error();
+          live = await r.json();
+          render();
+        } catch {
+          if (!live) rows.textContent = "Live outlook unavailable.";
+          else render();
+        }
+      }
+      if (!window.REPLAYS) {
+        refresh();
+        setInterval(refresh, 60000);
+        fetch("/live/timetable.json")
+          .then((r) => r.json())
+          .then((v) => {
+            week = v.days;
+            render();
+          })
+          .catch(() => {});
+      }
+    </script>
+  </body>
+</html>

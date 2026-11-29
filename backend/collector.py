@@ -15,6 +15,8 @@ import json
 import logging
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -30,13 +32,16 @@ from .data_collector import (
     store_sailing_space_to_db,
     store_vessels_to_db,
 )
-from .database import extract_sailing_events, init_db
+from .database import extract_sailing_events, get_connection, get_db_path, init_db
 from .display_processing import process_routes_for_display
+from .drive_on import build_outlook, record_outlook, save_replay
+from .drive_on_evaluation import daily_report
 from .fill_predictor import fill_predictor
 from .live_data import build_ferry_data
 from .next_sailings import get_next_sailings, get_vessels_with_delays
 from .replay import PT, activate_replay, current_time
 from .sailing_space import build_sailing_space_lookup
+from .timetable import build_week, timetable_rows
 from .wsdot_client import get_sailing_space, get_schedule_today
 
 logger = logging.getLogger(__name__)
@@ -44,11 +49,12 @@ logger = logging.getLogger(__name__)
 _TEMPLATE_DIR = Path(__file__).resolve().parent.parent / "templates"
 _templates = Jinja2Templates(directory=str(_TEMPLATE_DIR))
 
-LIVE_OBJECTS = ("ferry-data.json", "next-sailings.html", "meta.json")
 CONTENT_TYPES = {
     "ferry-data.json": "application/json",
     "next-sailings.html": "text/html; charset=utf-8",
     "meta.json": "application/json",
+    "outlook.json": "application/json",
+    "timetable.json": "application/json",
 }
 CACHE_CONTROL = "public, max-age=30, stale-while-revalidate=30"
 ACTIVE_SECONDS = 60
@@ -139,6 +145,11 @@ def _collect_cycle(persist_history):
     )
     ferry_data = build_ferry_data(vessels)
 
+    with closing(get_connection()) as conn:
+        outlook = build_outlook(
+            conn, routes_data, terminals, int(generated_at.timestamp())
+        )
+
     history_written = False
     if persist_history:
         try:
@@ -155,7 +166,14 @@ def _collect_cycle(persist_history):
                 "Failed to persist history; live artifacts are still valid"
             )
 
+    service_day = (generated_at.astimezone(PT) - timedelta(hours=3)).date().isoformat()
     artifacts = {
+        "outlook.json": {
+            "now": int(generated_at.timestamp()),
+            "day": service_day,
+            "sailings": outlook,
+            "today": timetable_rows(schedules.values()),
+        },
         "ferry-data.json": ferry_data,
         "next-sailings.html": html,
         "meta.json": {
@@ -183,7 +201,7 @@ def _artifact_body(content: Any) -> bytes:
 def write_local(artifacts: dict[str, Any], output_dir: Path) -> None:
     """Write artifacts to a local directory for inspection/testing."""
     output_dir.mkdir(parents=True, exist_ok=True)
-    for name in LIVE_OBJECTS:
+    for name in artifacts:
         (output_dir / name).write_bytes(_artifact_body(artifacts[name]))
 
 
@@ -243,7 +261,7 @@ class R2Publisher:
         return cls(bucket=bucket, prefix=os.getenv("R2_PREFIX", "live"))
 
     def publish(self, artifacts: dict[str, Any]) -> None:
-        for name in LIVE_OBJECTS:
+        for name in artifacts:
             key = f"{self.prefix}/{name}" if self.prefix else name
             self.client.put_object(
                 Bucket=self.bucket,
@@ -306,19 +324,65 @@ def main(argv: list[str] | None = None) -> None:
     else:
         logger.info(f"R2 upload disabled; writing to {args.output_dir}")
 
+    timetable_executor = ThreadPoolExecutor(max_workers=1)
+    next_timetable = 0.0
+    timetable_job = None
+
+    def publish_week():
+        if not args.no_history:
+            try:
+                with closing(get_connection()) as conn:
+                    daily_report(
+                        conn, current_time(), get_db_path().parent / "backtests"
+                    )
+            except Exception:
+                logger.exception("Daily drive-on backtest failed")
+        week = {"timetable.json": build_week()}
+        write_local(week, args.output_dir)
+        if publisher:
+            publisher.publish(week)
+        if not args.no_history:
+            with closing(get_connection()) as conn, conn:
+                save_replay(
+                    conn,
+                    "timetable",
+                    int(current_time().timestamp()),
+                    week["timetable.json"],
+                )
+
     next_history = 0.0
     while True:
         started = time.monotonic()
         interval = ACTIVE_SECONDS
+        if timetable_job and timetable_job.done():
+            try:
+                timetable_job.result()
+                next_timetable = started + 3600
+            except Exception:
+                logger.exception("Timetable refresh failed")
+                next_timetable = started + 300
+            timetable_job = None
+        if timetable_job is None and started >= next_timetable and not args.once:
+            timetable_job = timetable_executor.submit(publish_week)
         try:
             artifacts, suggested_interval, history_written = _collect_cycle(
                 not args.no_history and started >= next_history
             )
             if history_written:
                 next_history = started + HISTORY_SECONDS
+            artifacts["outlook.json"]["interval"] = (
+                max(1, args.interval)
+                if args.interval is not None
+                else suggested_interval
+            )
             write_local(artifacts, args.output_dir)
             if publisher:
                 publisher.publish(artifacts)
+            if not args.no_history:
+                with closing(get_connection()) as conn, conn:
+                    outlook = artifacts["outlook.json"]
+                    record_outlook(conn, outlook["sailings"])
+                    save_replay(conn, "outlook", outlook["now"], outlook)
             interval = suggested_interval
             logger.info(
                 "Published %s vessels across %s routes",

@@ -82,6 +82,7 @@ def test_r2_publisher_uploads_live_objects(artifacts):
         "live/ferry-data.json",
         "live/next-sailings.html",
         "live/meta.json",
+        "live/outlook.json",
     }
     assert client.objects["live/next-sailings.html"]["ContentType"] == (
         "text/html; charset=utf-8"
@@ -155,7 +156,10 @@ def test_history_uses_elapsed_time_through_idle_and_active_polls(monkeypatch, tm
     def cycle(due):
         attempts.append((elapsed, due))
         return (
-            {"meta.json": {"route_count": 2, "vessel_count": 1}},
+            {
+                "meta.json": {"route_count": 2, "vessel_count": 1},
+                "outlook.json": {"sailings": [], "now": 0},
+            },
             next(intervals),
             due,
         )
@@ -167,6 +171,10 @@ def test_history_uses_elapsed_time_through_idle_and_active_polls(monkeypatch, tm
             raise StopIteration
 
     monkeypatch.delenv("NEXTFERRY_SCENARIO", raising=False)
+    monkeypatch.setattr(collector, "build_week", lambda: {"days": {}})
+    monkeypatch.setattr(collector, "record_outlook", lambda *_: None)
+    monkeypatch.setattr(collector, "save_replay", lambda *_: None)
+    monkeypatch.setenv("RAILWAY_VOLUME_MOUNT_PATH", str(tmp_path))
     monkeypatch.setattr(collector, "_collect_cycle", cycle)
     monkeypatch.setattr(collector, "write_local", lambda *_: None)
     monkeypatch.setattr(collector, "init_db", lambda: None)

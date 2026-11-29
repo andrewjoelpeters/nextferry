@@ -9,7 +9,7 @@ logger = logging.getLogger(__name__)
 
 
 # Key: (departing_terminal_id, departure_time_iso) -> {drive_up_space_count, max_space_count}
-SpaceLookup = dict[tuple[int, str], dict]
+SpaceLookup = dict[tuple[int, int, str, str], dict]
 
 
 def build_sailing_space_lookup(terminals: list[TerminalSpace]) -> SpaceLookup:
@@ -26,7 +26,20 @@ def build_sailing_space_lookup(terminals: list[TerminalSpace]) -> SpaceLookup:
             # Use minute-level key for matching (ignore seconds)
             time_key = sailing.departure.strftime("%Y-%m-%d %H:%M")
             for arrival in sailing.space_for_arrival_terminals:
-                lookup[(terminal.terminal_id, time_key)] = {
+                if (
+                    not arrival.display_drive_up_space
+                    or sailing.is_cancelled
+                    or not 0 <= arrival.drive_up_space_count <= arrival.max_space_count
+                ):
+                    continue
+                lookup[
+                    (
+                        terminal.terminal_id,
+                        arrival.terminal_id,
+                        time_key,
+                        sailing.vessel_name,
+                    )
+                ] = {
                     "drive_up_space_count": arrival.drive_up_space_count,
                     "max_space_count": arrival.max_space_count,
                 }

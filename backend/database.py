@@ -34,6 +34,20 @@ def init_db():
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(
             """
+            CREATE TABLE IF NOT EXISTS drive_on_replays (
+                artifact TEXT, observed INTEGER, payload BLOB NOT NULL,
+                PRIMARY KEY(artifact, observed)
+            ) WITHOUT ROWID;
+
+            CREATE TABLE IF NOT EXISTS drive_on_history (
+                origin INTEGER, destination INTEGER, scheduled INTEGER, vessel TEXT,
+                observed INTEGER, departure INTEGER, remaining INTEGER, capacity INTEGER,
+                state TEXT, fill INTEGER, version TEXT, availability TEXT,
+                PRIMARY KEY(origin,destination,scheduled,vessel,observed)
+            ) WITHOUT ROWID;
+
+            CREATE INDEX IF NOT EXISTS idx_drive_on_scheduled ON drive_on_history(scheduled);
+
             CREATE TABLE IF NOT EXISTS vessel_snapshots (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 collected_at TEXT NOT NULL,
@@ -428,7 +442,11 @@ def get_docked_since(vessel_id: int, scheduled_departure: str) -> datetime | Non
 
 
 def get_departed_sailing_space(
-    departing_terminal_id: int, departure_time: str
+    departing_terminal_id: int,
+    departure_time: str,
+    *,
+    arriving_terminal_id=None,
+    vessel_name=None,
 ) -> dict | None:
     """Get the last known space snapshot for a departed sailing.
 
@@ -445,12 +463,23 @@ def get_departed_sailing_space(
             FROM sailing_space_snapshots
             WHERE departing_terminal_id = ?
               AND departure_time = ?
+              AND (? IS NULL OR arriving_terminal_id=?)
+              AND (? IS NULL OR vessel_name=?)
+              AND drive_up_space_count BETWEEN 0 AND max_space_count
               AND collected_at <= ?
               AND max_space_count > 0
             ORDER BY collected_at DESC
             LIMIT 1
             """,
-            (departing_terminal_id, departure_time, departure_time),
+            (
+                departing_terminal_id,
+                departure_time,
+                arriving_terminal_id,
+                arriving_terminal_id,
+                vessel_name,
+                vessel_name,
+                departure_time,
+            ),
         ).fetchone()
         if row:
             return {

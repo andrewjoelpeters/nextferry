@@ -97,3 +97,34 @@ To deploy this application to Railway, you will need to:
 3. **Add the `WSDOT_API_KEY` as a secret in your Railway project.**
 
 Railway will then automatically build and deploy the application. The `startCommand` in the `railway.toml` file is configured to run the application using `uvicorn`, and the repository-level `nixpacks.toml` pins the `uv` version needed for Nixpacks builds.
+
+### Drive-on outlook and replay
+
+Open a standalone local preview with no WSDOT key or map tiles:
+
+```sh
+uv run python -m scripts.preview_drive_on --output /tmp/nextferry-drive-on-preview.html
+open /tmp/nextferry-drive-on-preview.html
+```
+
+The scenario selector includes a late Wenatchee sailing based on archived observations from June 21, 2026. Its last recorded reading was one space at 2:59 PM Pacific for the 3 PM sailing. The boat departed at 3:22 PM. The sample timetable and other six scenarios are illustrative. Controls for direction, sailing and date use the same outlook page.
+
+The collector publishes `live/outlook.json` each cycle and refreshes `live/timetable.json` hourly on a background thread. The timetable contains seven WSDOT trip dates starting at the Pacific 3 AM service-day boundary. The live count uses the direction, sailing time and vessel. A solid line follows reported observations; a dashed line projects a fill time from the median recent depletion slope. That estimate requires three readings spanning five minutes, and resets on an upward revision or a long gap. A missing or withheld count suspends the forecast. The last valid count retains its observation time.
+
+With history enabled, SQLite records the numerical inputs, published forecasts and model version. Compressed outlook and timetable snapshots are retained for seven days so individual cases can be opened locally. Use an ISO timestamp with offset:
+
+```sh
+uv run python -m scripts.preview_drive_on --database data/ferry.db --at '2026-11-28T17:20:00-08:00'
+uv run python -m scripts.backtest_drive_on data/ferry.db --source published --since 2026-11-28
+uv run python -m scripts.backtest_drive_on data/ferry.db --source candidate --since 2026-11-28
+```
+
+The published report scores the recorded forecast; candidate mode runs the current fill function on observations available at the same cutoff. Both use subsequently recorded actual departures and evaluate at 5, 15 and 30 minutes before scheduled departure. For a pre-upgrade database, use `--source archive` to evaluate from legacy space observations using scheduled departure as the forecast horizon. Those records omit the WSDOT display flag and historical prediction outputs. An observed zero before actual departure counts as a fill. Scoring an open sailing requires positive readings through the final 90 seconds with gaps of at most seven minutes. Unresolved outcomes and abstentions are counted separately. Fill-time error is measured against the first observed zero.
+
+With desktop Chrome installed, run the offline mobile interaction checks and save the rendered screen:
+
+```sh
+uv run --script scripts/check_drive_on_preview.py /tmp/nextferry-drive-on-preview.html --screenshot /tmp/nextferry-drive-on-mobile.png
+```
+
+In continuous collection the previous completed service day's scores are written once to `backtests/YYYY-MM-DD.json` alongside the SQLite database. The report runs on the timetable worker, outside the live polling loop.

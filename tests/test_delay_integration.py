@@ -11,6 +11,7 @@ Agent workflow:
 
 import pytest
 
+from backend.utils import parse_ms_date
 from tests.scenarios import (
     scenario_at_dock_overdue,
     scenario_en_route_delayed,
@@ -81,6 +82,25 @@ class TestAtDockOverdue:
 # ===================================================================
 
 
+def test_spokane_can_reach_bainbridge_before_recorded_docking():
+    scenario = scenario_en_route_delayed()
+    spokane = _find_vessel(scenario["vessels"], "Spokane")
+    bainbridge_departure = parse_ms_date(spokane["ScheduledDeparture"])
+    docked = parse_ms_date(spokane["Eta"])
+    seattle = next(
+        leg
+        for leg in scenario["schedules"][5]["TerminalCombos"]
+        if leg["DepartingTerminalName"] == "Seattle"
+    )
+    last_crossing_arrival = max(
+        parse_ms_date(trip["ArrivingTime"])
+        for trip in seattle["Times"]
+        if trip["VesselID"] == spokane["VesselID"]
+        and parse_ms_date(trip["DepartingTime"]) < bainbridge_departure
+    )
+    assert last_crossing_arrival <= docked < bainbridge_departure
+
+
 @pytest.mark.parametrize("replay_client", [scenario_en_route_delayed()], indirect=True)
 class TestEnRouteDelayed:
     def test_en_route_delay_computed(self, replay_client):
@@ -108,6 +128,32 @@ class TestEnRouteDelayed:
         html = replay_client.get("/next-sailings").text
         assert "Walla Walla" in html
         assert "Spokane" in html
+
+    def test_docked_spokane_has_earlier_bainbridge_assignment(self, replay_client):
+        html = replay_client.get("/next-sailings").text
+        bainbridge = html.split('data-departing="Bainbridge Island">', 1)[1].split(
+            'data-departing="Seattle">', 1
+        )[0]
+        rows = bainbridge.split('data-vessel="')[1:]
+        assert rows[0].startswith('Spokane"')
+        assert "<strong>2:05 PM</strong>" in rows[0]
+        assert rows[1].startswith('Walla Walla"')
+        assert "<strong>Est. 2:30 PM</strong>" in rows[1]
+
+    def test_return_departure_allows_turnaround(self, replay_client):
+        html = replay_client.get("/next-sailings").text
+        assert "Est. 2:30 PM" in html and "10 min late" in html
+        assert "<dt>Departed Seattle</dt><dd>1:15 PM</dd>" in html
+        assert "<dt>Arrives Bainbridge</dt><dd>Est. 2:20 PM</dd>" in html
+        assert "<dt>Departs Bainbridge</dt><dd>Est. 2:30 PM</dd>" in html
+        assert "<dt>Docked Bainbridge</dt><dd>1:45 PM (15m ago)</dd>" in html
+        assert "<dt>Departs Bainbridge</dt><dd>Scheduled 2:05 PM</dd>" in html
+        predictions = replay_client.get("/debug/predictions").json()["70"]["sailings"]
+        returning = next(
+            s for s in predictions if s["departing"] == "Bainbridge Island"
+        )
+        assert returning["delay"] == 10
+        assert returning["trace"]["turnaround_source"] == "p10_floor"
 
     def test_predictions_debug(self, replay_client):
         replay_client.get("/next-sailings")  # trigger computation

@@ -14,7 +14,7 @@ TEMPLATES_DIR = ROOT / "templates"
 
 def _asset_version() -> str:
     h = hashlib.md5()
-    for name in sorted(["style.css", "alerts.js"]):
+    for name in sorted(["style.css", "alerts.js", "space-history.js"]):
         path = STATIC_DIR / name
         if path.exists():
             h.update(path.read_bytes())
@@ -32,7 +32,9 @@ def build() -> None:
     version = _asset_version()
 
     (SITE_DIR / "index.html").write_text(
-        templates.get_template("index.html").render(asset_version=version)
+        templates.get_template("index.html").render(
+            asset_version=version, drive_on_enabled=True
+        )
     )
     (SITE_DIR / "map-tab.html").write_text(
         templates.get_template("map_fragment.html").render()
@@ -40,6 +42,13 @@ def build() -> None:
     (SITE_DIR / "sailings-tab.html").write_text(
         templates.get_template("sailings_tab_fragment.html").render()
     )
+
+    for view, filename in [("map", "map.html"), ("timetable", "drive-on.html")]:
+        (SITE_DIR / filename).write_text(
+            templates.get_template("index.html").render(
+                asset_version=version, drive_on_enabled=True, view=view
+            )
+        )
 
     print(f"Built static site in {SITE_DIR} (asset version {version})")
 

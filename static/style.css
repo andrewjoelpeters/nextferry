@@ -44,78 +44,58 @@
 
 body {
     font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif;
-    background: linear-gradient(to bottom, var(--wave-foam), #f8fafc);
+    background: #f6f8fa;
     color: var(--ocean-midnight);
     line-height: 1.4;
     -webkit-font-smoothing: antialiased;
     min-height: 100vh;
-    padding-bottom: 80px; /* space for bottom nav */
 }
 
-/* Header (hidden after scroll) */
-header {
-    position: fixed;
-    top: var(--sm);
-    left: 50%;
-    transform: translateX(-50%);
-    background: rgba(255, 255, 255, 0.92);
-    backdrop-filter: blur(10px);
-    border-radius: 12px;
-    padding: var(--sm) var(--lg);
-    box-shadow: var(--shadow-floating);
+:root { --app-bar-height: 52px; }
+.app-bar {
+    position: sticky;
+    top: 0;
     z-index: 100;
-    transition: opacity 0.3s ease;
-    max-width: 320px;
-}
-
-header.hidden {
-    opacity: 0;
-    pointer-events: none;
-}
-
-header h1 {
-    font-size: var(--text-base);
-    font-weight: 600;
-    text-align: center;
-    color: var(--ocean-deep);
-}
-
-/* Bottom navigation */
-.tab-nav {
-    position: fixed;
-    bottom: var(--lg);
-    left: 50%;
-    transform: translateX(-50%);
     background: var(--hull-white);
-    border-radius: 50px;
-    padding: var(--xs);
-    box-shadow: var(--shadow-floating);
-    display: flex;
-    gap: var(--xs);
-    z-index: 100;
+    border-bottom: 1px solid #d3e0e9;
 }
-
+.app-bar-inner {
+    min-height: var(--app-bar-height);
+    max-width: 1040px;
+    padding: 0 var(--lg);
+    margin: auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sm);
+}
+header h1 { font-size: var(--text-base); color: var(--ocean-deep); letter-spacing: -.025em; }
+.tab-nav { display: flex; gap: 2px; }
 .tab-button {
     padding: var(--md) var(--xl);
     border: none;
     background: transparent;
-    border-radius: 50px;
+    border-radius: 0;
     font-size: var(--text-sm);
     font-weight: 600;
     color: var(--deck-gray);
     cursor: pointer;
-    transition: all 0.3s var(--ease-out);
+    transition: background 0.15s var(--ease-out);
+    text-decoration: none;
+    white-space: nowrap;
 }
 
-.tab-button.active {
-    background: var(--ocean-deep);
-    color: white;
+.tab-button[aria-current="page"] {
+    color: var(--ocean-deep);
+    text-decoration: underline;
+    text-decoration-thickness: 2px;
+    text-underline-offset: .45em;
 }
 
 /* Main container */
 .next-sailings-container {
-    padding: calc(60px + var(--xl)) var(--lg) calc(80px + var(--xl));
-    max-width: 1200px;
+    padding: var(--lg) var(--lg) var(--2xl);
+    max-width: 1040px;
     margin: 0 auto;
 }
 
@@ -143,16 +123,21 @@ header h1 {
     gap: var(--lg);
 }
 
+.from-label { margin-right: .25rem; font-size: var(--text-sm); font-weight: 550; color: #435970; }
+
 /* Direction toggle */
 .direction-toggle {
     display: flex;
-    padding: var(--sm);
+    align-items: center;
+    padding: var(--xs) var(--md);
     gap: var(--xs);
     background: var(--wave-foam);
 }
 
 .direction-btn {
     flex: 1;
+    min-height: 44px;
+    line-height: 1.2;
     padding: var(--sm) var(--md);
     border: none;
     background: transparent;
@@ -161,7 +146,6 @@ header h1 {
     font-weight: 600;
     color: var(--deck-gray);
     cursor: pointer;
-    transition: all 0.2s var(--ease-out);
 }
 
 .direction-btn.active {
@@ -170,11 +154,41 @@ header h1 {
 }
 
 .terminal-card {
-    border: 1px solid rgba(0, 0, 0, 0.05);
-    border-radius: var(--lg);
     background: white;
-    overflow: hidden;
 }
+
+.route-heading {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) max-content;
+    align-items: center;
+    gap: .5rem;
+    padding: .25rem var(--lg);
+    border-bottom: 1px solid #dce3e9;
+}
+.route-heading h2 {
+    font-size: 1.075rem;
+    line-height: 1.3;
+    font-weight: 650;
+    letter-spacing: -.02em;
+}
+.route-heading h2 span { color: #687d90; font-weight: 400; }
+.route-actions { display: grid; grid-auto-flow: column; align-items: center; gap: .5rem; white-space: nowrap; }
+.reverse-direction, .route-actions .full-timetable {
+    display: inline-flex;
+    align-items: center;
+    gap: .3rem;
+    min-height: 44px;
+    flex-shrink: 0;
+    border: 0;
+    padding: 0 .25rem;
+    background: transparent;
+    color: #385770;
+    font: inherit;
+    font-size: .8125rem;
+    cursor: pointer;
+}
+.route-actions .full-timetable { text-decoration: none; }
+.route-actions :is(button, a):hover { text-decoration: underline; }
 
 .terminal-card.direction-hidden {
     display: none;
@@ -204,17 +218,24 @@ header h1 {
 .sailing-summary::-webkit-details-marker { display: none; }
 .sailing-summary::marker { display: none; content: ''; }
 
-/* Expand hint chevron */
-.has-details .sailing-row-main::after {
-    content: '\25BE'; /* small down triangle */
-    font-size: 0.65rem;
-    color: var(--deck-gray);
-    opacity: 0.4;
-    flex-shrink: 0;
+/* Reserve a disclosure gutter so both lines end on the same edge. */
+.has-details > .sailing-summary, .timetable details > .srow {
+    position: relative;
+    padding-right: 2.4rem;
 }
-
-.has-details[open] .sailing-row-main::after {
-    content: '\25B4'; /* small up triangle */
+.has-details > .sailing-summary::after, .timetable details > .srow::after {
+    content: "";
+    position: absolute;
+    right: var(--lg);
+    top: 1.25rem;
+    width: .42rem;
+    height: .42rem;
+    border: solid #53687b;
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(45deg);
+}
+.has-details[open] > .sailing-summary::after, .timetable details[open] > .srow::after {
+    transform: rotate(225deg);
 }
 
 /* Row 1: countdown + times + alert */
@@ -229,6 +250,7 @@ header h1 {
     font-weight: 700;
     color: var(--ocean-deep);
     min-width: 60px;
+    white-space: nowrap;
 }
 
 .display-time {
@@ -241,7 +263,6 @@ header h1 {
 /* Scheduled time is the faded anchor; estimated is the actionable time */
 .display-time .scheduled-part {
     color: var(--deck-gray);
-    opacity: 0.6;
 }
 
 .display-time .arrow-part {
@@ -255,15 +276,15 @@ header h1 {
 
 /* Delay severity: yellow 5-10m, orange 10-20m, red 20m+ */
 .display-time.delay-moderate .estimated-part {
-    color: var(--warning-orange);
+    color: #845600;
 }
 
 .display-time.delay-significant .estimated-part {
-    color: #ea580c; /* orange-600 */
+    color: #984000;
 }
 
 .display-time.delay-severe .estimated-part {
-    color: var(--danger-red);
+    color: #a53434;
 }
 
 /* Row 2: vessel status text */
@@ -278,7 +299,7 @@ header h1 {
 }
 
 .vessel-at_dock {
-    color: var(--warning-orange);
+    color: #845600;
 }
 
 .vessel-en_route {
@@ -305,6 +326,7 @@ header h1 {
 /* Row 3: capacity */
 .sailing-row-capacity {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--sm);
 }
@@ -451,7 +473,7 @@ header h1 {
     background: var(--ocean-surface);
 }
 
-.alert-picker-cancel {
+.alert-picker-cancel, .alert-picker-dismiss {
     display: block;
     width: 100%;
     padding: var(--sm) var(--md);
@@ -465,6 +487,9 @@ header h1 {
     font-weight: 600;
 }
 
+.alert-picker-dismiss { color: var(--deck-gray); }
+.alert-picker button { min-height: 44px; }
+.alert-picker-dismiss:hover { background: var(--wave-foam); }
 .alert-picker-cancel:hover {
     background: rgba(239, 68, 68, 0.05);
 }
@@ -526,13 +551,15 @@ header h1 {
 }
 
 .vessel-live-info {
-    font-size: var(--text-xs);
-    color: var(--deck-gray);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+    background: #f5f9fc;
+    color: #41566a;
     display: flex;
     flex-direction: column;
     gap: 4px;
-    padding: var(--sm) var(--lg) var(--md);
-    border-top: 1px dashed rgba(0, 0, 0, 0.06);
+    padding: var(--md) var(--lg) var(--lg);
+    border-top: 1px solid #d8e3ec;
 }
 
 /* Status indicators */
@@ -611,7 +638,7 @@ header h1 {
 
 .map-container {
     position: fixed;
-    top: 0;
+    top: var(--app-bar-height);
     left: 0;
     right: 0;
     bottom: 0;
@@ -683,24 +710,6 @@ header h1 {
     overflow-y: auto;
 }
 
-.detail-row {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    padding: var(--sm) 0;
-    border-bottom: 1px solid rgba(0, 0, 0, 0.1);
-}
-
-.detail-row:last-child {
-    border-bottom: none;
-}
-
-.detail-label {
-    font-weight: 600;
-    color: var(--deck-gray);
-    font-size: var(--text-sm);
-}
-
 .route-status {
     padding: 2px 8px;
     border-radius: 12px;
@@ -744,6 +753,7 @@ header h1 {
 }
 
 .ferry-marker {
+    filter: drop-shadow(0 0 1px white) drop-shadow(0 1px 2px #334b60);
     cursor: pointer;
 }
 
@@ -752,7 +762,7 @@ header h1 {
     .ferry-info-panel {
         right: 10px;
         left: 10px;
-        top: 80px;
+        top: var(--lg);
         width: auto;
     }
 
@@ -771,4 +781,307 @@ header h1 {
     display: flex;
     justify-content: center;
     padding: var(--xl);
+}
+
+.tab-button:hover:not([aria-current]) { background: var(--wave-foam); }
+.tab-nav .tab-button { padding-inline: clamp(10px, 3vw, 20px); }
+:where(a, button, summary, select):focus-visible {
+    outline: 3px solid #3679b3;
+    outline-offset: -3px;
+}
+.full-timetable {
+    display: block;
+    padding: var(--md) var(--lg);
+    color: var(--ocean-deep);
+    font-size: var(--text-sm);
+    font-weight: 600;
+    text-underline-offset: 3px;
+}
+.space-trend { display: block; }
+.timetable { max-width: 760px; }
+.timetable .route-title { text-align: left; background: white; color: var(--ocean-midnight); }
+.tt-secondary {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--sm);
+    flex-wrap: wrap;
+}
+.tt-secondary, .stamp { color: #495d70; font-size: var(--text-sm); }
+.timetable #route {
+    font: inherit;
+    color: inherit;
+    border: 0;
+    background: white;
+    max-width: 100%;
+    cursor: pointer;
+}
+.dates {
+    display: flex;
+    overflow-x: auto;
+    background: var(--wave-foam);
+    padding: var(--xs) var(--sm);
+    gap: 2px;
+}
+.dates button, .earlier {
+    border: 0;
+    font: inherit;
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--ocean-deep);
+    cursor: pointer;
+    background: transparent;
+    min-height: 44px;
+    padding: var(--xs) var(--md);
+}
+.dates button { flex: 1 0 auto; min-width: 2.55rem; padding-inline: .35rem; border-radius: 8px; }
+.dates button strong, .dates button small { display: block; }
+.dates button small { font-size: .7rem; font-weight: 450; }
+.dates button[aria-pressed="true"] { background: var(--ocean-deep); color: white; }
+.dates button:hover:not([aria-pressed="true"]) { background: #cde6f6; }
+.timetable-vessel { color: var(--ocean-midnight); font-weight: 550; }
+.timetable div.srow { cursor: default; }
+.tt-detail { background: #f4f9fc; padding: var(--md) var(--lg); }
+.tt-detail .signal { font-weight: 600; }
+.tt-detail .plot, space-history .plot { display: block; width: min(100%, 380px); height: auto; margin-top: var(--sm); }
+.earlier { text-decoration: underline; text-underline-offset: 3px; }
+.unavailable, #feed-status { padding: var(--md) var(--lg); }
+#feed-status, .space-warning { background: #fff3d9; color: #714009; font-size: var(--text-sm); }
+
+@media (min-width: 880px) {
+    #sailings-content {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        align-items: start;
+        gap: var(--xl);
+    }
+    #sailings-content > :not(.route-section) { grid-column: 1 / -1; }
+    #sailings-content > .route-section { margin: 0; }
+}
+
+.space-warning { padding: var(--md) var(--lg); border-radius: 8px; margin-bottom: var(--md); }
+
+.fixture { display: block; margin: var(--lg) auto 0; padding-inline: var(--lg); max-width: 760px; }
+.fixture select { max-width: 100%; }
+.fixture ~ .timetable { padding-top: var(--lg); }
+
+.sailing-row-status { display: flex; align-items: baseline; gap: var(--sm); }
+.delay-offset { font-weight: 600; }
+
+/* The same car and value mark the deck reading in both sailing views. */
+.sailing-readings, .deck-reading {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: .35rem .65rem;
+}
+.sailing-readings { justify-content: space-between; }
+.sailing-readings:not(:has(.sailing-row-status > *, .deck-reading, .deck-signal, .sailing-cancelled)) { display: none; }
+.sailing-row-status { flex-wrap: wrap; }
+.deck-reading { align-items: center; }
+.deck-signal {
+    display: inline-flex;
+    align-items: center;
+    gap: .3rem;
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+    color: #264b66;
+}
+.deck-signal::before {
+    content: "";
+    width: 1.1rem;
+    height: 1.1rem;
+    background: currentColor;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linejoin='round' stroke-linecap='round'%3E%3Cpath d='M3 17v-5l2-2 2-5h10l2 5 2 2v5H3Zm2-7h14M5 17v2m14-2v2M6.5 13.5h2m7 0h2'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.deck-full, .sailing-cancelled { color: #983d24; font-weight: 650; }
+.deck-forecast { color: #4b5d70; font-size: var(--text-xs); }
+
+.vessel-status {
+    display: inline-flex;
+    align-items: center;
+    gap: .35rem;
+    color: #41576a;
+}
+.pin-underway {
+    clip-path: polygon(50% 0, 95% 100%, 50% 81%, 5% 100%);
+}
+.vessel-pin {
+    display: block;
+    position: absolute;
+    inset: 5px;
+    border: 2px solid white;
+    box-shadow: 0 1px 3px #192b3e;
+}
+.pin-underway {
+    inset: 2px 4px;
+    transform: rotate(var(--heading));
+    border: 0;
+    background: #185385;
+}
+.pin-at-dock { background: #edb958; border-radius: 2px; }
+.pin-off-service { background: #87929d; border-radius: 50%; }
+.vessel-overview { display: grid; gap: .25rem; }
+.vessel-overview small { color: #495d70; }
+.vessel-overview + dl { margin-top: var(--sm); font-size: var(--text-sm); }
+
+
+/* The shape key and marker labels stay anchored to the live map. */
+.map-key, .map-notice {
+    position: absolute;
+    z-index: 600;
+    display: flex;
+    align-items: center;
+    gap: .85rem;
+    padding: .45rem .7rem;
+    border: 1px solid #c6d3df;
+    border-radius: .5rem;
+    background: white;
+    color: #203d55;
+    box-shadow: var(--shadow-card);
+    font-size: .8rem;
+    font-weight: 600;
+}
+.map-key { top: .75rem; right: .75rem; }
+.map-key > span { display: inline-flex; align-items: center; gap: .35rem; }
+.map-key i { width: 10px; height: 10px; }
+.map-key .pin-underway { transform: rotate(55deg); }
+.map-key [hidden], .map-key[hidden], .map-notice[hidden] { display: none; }
+.map-notice { bottom: 1.5rem; left: .75rem; }
+.map-notice button {
+    font: inherit; color: var(--ocean-deep); background: none;
+    padding: .2rem; border: 0; text-decoration: underline; cursor: pointer;
+}
+.ferry-marker .vessel-pin { inset: 9px; }
+.ferry-marker .pin-underway { inset: 6px 8px; }
+.pin-name {
+    position: absolute;
+    top: 50%; left: calc(100% - 2px);
+    transform: translateY(-50%);
+    padding: 1px 5px;
+    border-radius: 3px;
+    background: rgba(255,255,255,.94);
+    color: #17384e;
+    font: 650 12px/1.4 system-ui, sans-serif;
+    white-space: nowrap; pointer-events: none;
+    display: none;
+}
+.ferry-marker[data-phase="underway"] .pin-name,
+.show-dock-names .pin-name,
+.ferry-marker:is(:hover,:focus-visible,[data-selected]) .pin-name { display: block; }
+.ferry-info-panel { top: 3.5rem; }
+@media (max-width: 768px) {
+    .ferry-info-panel { top: auto; bottom: 1.55rem; }
+    .ferry-info-panel .panel-content { max-height: min(38vh, 320px); }
+    .map-container:has(.ferry-info-panel:not(.hidden)) .map-notice {
+        inset: 3.5rem .75rem auto auto;
+        max-width: calc(100% - 4.5rem);
+    }
+}
+
+.departure-clock { margin-left: auto; text-align: right; font-variant-numeric: tabular-nums; }
+.departure-clock strong { font-size: 1rem; color: var(--ocean-midnight); font-weight: 650; }
+.departure-clock small { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 0 .5rem; color: #536578; font-size: .75rem; }
+[data-level="minor"] { --delay-ink: #795400; }
+[data-level="moderate"] { --delay-ink: #a14308; }
+[data-level="major"] { --delay-ink: #a02535; }
+[data-level="early"] { --delay-ink: #356174; }
+.departure-clock[data-level] strong, .delay-offset, .delay-severity[data-level] { color: var(--delay-ink); }
+@media (max-width: 768px) {
+    .app-bar { position: static; }
+}
+@media (max-width: 420px) {
+    .route-heading { padding-inline: .75rem; }
+    .route-actions { gap: .25rem; }
+    .route-actions svg { display: none; }
+}
+.deck-key { display: none; margin: .65rem var(--lg); color: #536578; font-size: .75rem; }
+#sailings-content:has(.terminal-card:not(.direction-hidden) .deck-reading):not(:has(.space-warning:not([hidden]))) > .deck-key,
+.timetable:has(#rows .deck-reading):not(:has(#feed-status:not([hidden]))) > .deck-key { display: block; }
+.deck-key .deck-signal { font-size: inherit; font-weight: 550; }
+@media (max-width: 360px) {
+    .app-bar-inner { padding-inline: .65rem; }
+    .tab-nav .tab-button { padding-inline: .65rem; }
+    .sailing-row-main { gap: .4rem; }
+}
+
+
+.leg-timeline { max-width: 34rem; margin: .15rem 0 0; }
+.leg-event {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: baseline;
+    gap: .5rem;
+    position: relative;
+    padding: .12rem 0 .12rem 1rem;
+}
+.leg-event::before {
+    content: "";
+    position: absolute;
+    top: .61rem;
+    left: 0;
+    width: .44rem;
+    height: .44rem;
+    border: 1.5px solid #506d80;
+    border-radius: 50%;
+}
+.leg-event:only-child { padding-left: 0; }
+.leg-event:only-child::before { content: none; }
+.leg-event.observed::before { background: #506d80; }
+.leg-event:not(:last-child)::after {
+    content: "";
+    position: absolute;
+    left: .19rem;
+    top: 1.05rem;
+    bottom: -.61rem;
+    border-left: 1px solid #b5c6d1;
+}
+.leg-event dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.departure-event { font-weight: 650; color: var(--ocean-midnight); }
+/* Keep the disclosure name intact when the same time is visible in its timeline. */
+.sailing-item[open] .departure-clock[data-in-timeline] strong,
+.sailing-item[open] .timeline-arrival {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+.drive-details:not(:has(> *)) { display: none; }
+.drive-details { margin-top: .5rem; }
+.sailing-detail-heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: .125rem .75rem;
+    max-width: 34rem;
+    margin-bottom: .25rem;
+}
+.sailing-detail-heading strong { color: var(--ocean-midnight); }
+.sailing-detail-heading small { margin-inline-start: auto; font-size: .75rem; font-variant-numeric: tabular-nums; }
+.sailing-actions { align-items: center; gap: .4rem .75rem; margin-top: .65rem; }
+.sailing-actions .alert-btn {
+    min-height: 44px;
+    padding: .4rem .65rem;
+    color: var(--ocean-deep);
+    border-color: #b8c9d7;
+    background: white;
+}
+.sailing-actions .report-btn {
+    padding-inline: 0;
+    border-color: transparent;
+    background: transparent;
+    color: #526578;
+    text-decoration: underline;
+    text-underline-offset: .18em;
+}
+.sailing-actions .alert-active { background: #e0eef8; border-color: #54758c; }
+.departure-clock small { align-items: baseline; column-gap: .4rem; row-gap: .1rem; line-height: 1.4; margin-top: .125rem; }
+.departure-clock small span { white-space: nowrap; }
+.time-until-prominent, .sailing-readings { font-variant-numeric: tabular-nums; }
+@media (max-width: 360px) {
+    .direction-btn { padding-inline: .35rem; }
 }

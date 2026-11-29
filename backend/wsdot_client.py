@@ -71,3 +71,22 @@ def get_sailing_space():
         data = response.json()
 
     return [TerminalSpace(**terminal) for terminal in data]
+
+
+def get_schedule_for_date(route_id, day):
+    if get_replay_time():
+        data = (
+            get_scenario_data()
+            .get("dated_schedules", {})
+            .get(day.isoformat(), {})
+            .get(str(route_id))
+        )
+    else:
+        url = f"https://www.wsdot.wa.gov/ferries/api/schedule/rest/schedule/{day.isoformat()}/{route_id}"
+        response = requests.get(url, params={"apiaccesscode": APIAccessCode}, timeout=8)
+        if not response.ok:
+            raise RuntimeError(
+                f"Dated schedule returned HTTP {response.status_code} for {day}"
+            )
+        data = response.json()
+    return RawRouteSchedule(**data).terminal_combos if data else []

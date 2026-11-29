@@ -12,8 +12,8 @@ from datetime import datetime, timedelta, timezone
 
 PT = timezone(timedelta(hours=-7))
 
-_SEA = {"id": 3, "name": "Seattle", "abbrev": "SEA"}
-_BI = {"id": 7, "name": "Bainbridge Island", "abbrev": "BI"}
+_SEA = {"id": 7, "name": "Seattle", "abbrev": "SEA"}
+_BI = {"id": 3, "name": "Bainbridge Island", "abbrev": "BI"}
 _ED = {"id": 8, "name": "Edmonds", "abbrev": "ED"}
 _KING = {"id": 12, "name": "Kingston", "abbrev": "KING"}
 
@@ -31,7 +31,9 @@ def _make_sailing(
 ) -> dict:
     return {
         "DepartingTime": _ms_date(dep_time),
-        "ArrivingTime": _ms_date(dep_time + timedelta(minutes=35)),
+        "ArrivingTime": _ms_date(
+            dep_time + timedelta(minutes=35 if route_ids == [5] else 25)
+        ),
         "VesselName": vessel_name,
         "VesselPositionNum": vessel_pos,
         "LoadingRule": 0,
@@ -63,12 +65,24 @@ def _schedule_block(
     ]
 
 
-def _sea_bi_schedule(now: datetime) -> dict:
-    base = now.replace(hour=5, minute=0, second=0, microsecond=0)
-    seattle = _schedule_block(base, 20, 70, "Walla Walla", 1, 70, [5])
-    bainbridge = _schedule_block(
-        base + timedelta(minutes=35), 20, 70, "Spokane", 2, 62, [5]
-    )
+def _sea_bi_schedule(walla_seattle: datetime) -> dict:
+    # Each boat crosses the Sound and returns every 140 minutes. Its next
+    # departure from the opposite shore is 70 minutes after the outbound trip.
+    spokane_bainbridge = walla_seattle.replace(hour=14, minute=5)
+    seattle, bainbridge = [], []
+    for first, name, pos, vessel_id, outbound, returning in [
+        (walla_seattle, "Walla Walla", 1, 70, seattle, bainbridge),
+        (spokane_bainbridge, "Spokane", 2, 62, bainbridge, seattle),
+    ]:
+        start = first - timedelta(minutes=4 * 140)
+        outbound.extend(_schedule_block(start, 9, 140, name, pos, vessel_id, [5]))
+        returning.extend(
+            _schedule_block(
+                start + timedelta(minutes=70), 9, 140, name, pos, vessel_id, [5]
+            )
+        )
+    seattle.sort(key=lambda trip: trip["DepartingTime"])
+    bainbridge.sort(key=lambda trip: trip["DepartingTime"])
     return {
         "ScheduleID": 101,
         "ScheduleName": "Summer 2026",
@@ -103,7 +117,7 @@ def _sea_bi_schedule(now: datetime) -> dict:
 
 
 def _ed_king_schedule(now: datetime) -> dict:
-    base = now.replace(hour=5, minute=30, second=0, microsecond=0)
+    base = now.replace(hour=6, minute=10, second=0, microsecond=0)
     edmonds = _schedule_block(base, 16, 80, "Puyallup", 1, 45, [6])
     kingston = _schedule_block(
         base + timedelta(minutes=40), 16, 80, "Puyallup", 1, 45, [6]
@@ -177,7 +191,6 @@ def _vessel(
         "ScheduledDeparture": (
             _ms_date(scheduled_departure) if scheduled_departure else None
         ),
-        "TimeStamp": _ms_date(_now()),
         "OpRouteAbbrev": [route],
         "VesselPositionNum": pos,
         "SortSeq": pos,
@@ -201,6 +214,8 @@ def _scenario(
     now: datetime | None = None,
 ) -> dict:
     t = now or _now()
+    for vessel in vessels:
+        vessel["TimeStamp"] = _ms_date(t)
     return {
         "captured_at": t.isoformat(),
         "vessels": vessels,
@@ -254,11 +269,11 @@ def scenario_at_dock_overdue():
                 True,
                 None,
                 now - timedelta(minutes=10),
-                now.replace(hour=14, minute=55),
+                now.replace(hour=14, minute=5),
                 "sea-bi",
             ),
         ],
-        schedules={5: _sea_bi_schedule(now)},
+        schedules={5: _sea_bi_schedule(sched)},
     )
 
 
@@ -271,12 +286,14 @@ def scenario_en_route_delayed():
     """Vessel en route Seattle→Bainbridge with a 5-minute delay.
 
     LeftDock(13:15) - ScheduledDeparture(13:10) = 5 min delay.
-    Flat-propagated to all future sailings.
+    Spokane departs Bainbridge at 14:05. Walla Walla arrives at 14:20,
+    the scheduled time of its own return sailing.
     """
     now = _now()
     sched = now.replace(hour=13, minute=10)
     left = sched + timedelta(minutes=5)  # 13:15
     eta = now + timedelta(minutes=20)  # 14:20
+    spokane_departure = now.replace(hour=14, minute=5)
     return _scenario(
         vessels=[
             _vessel(
@@ -308,11 +325,11 @@ def scenario_en_route_delayed():
                 True,
                 None,
                 now - timedelta(minutes=15),
-                now.replace(hour=14, minute=55),
+                spokane_departure,
                 "sea-bi",
             ),
         ],
-        schedules={5: _sea_bi_schedule(now)},
+        schedules={5: _sea_bi_schedule(sched)},
     )
 
 
@@ -353,20 +370,20 @@ def scenario_just_departed():
                 62,
                 "Spokane",
                 2,
-                _BI,
                 _SEA,
-                47.6228,
-                -122.5095,
-                0.0,
-                90,
-                True,
-                None,
-                now - timedelta(minutes=20),
-                now.replace(hour=14, minute=55),
+                _BI,
+                47.61,
+                -122.42,
+                14.0,
+                280,
+                False,
+                now.replace(hour=12, minute=55),
+                now.replace(hour=13, minute=30),
+                now.replace(hour=12, minute=55),
                 "sea-bi",
             ),
         ],
-        schedules={5: _sea_bi_schedule(now)},
+        schedules={5: _sea_bi_schedule(sched)},
         now=now,
     )
 
@@ -414,11 +431,11 @@ def scenario_null_fields():
                 True,
                 None,
                 now - timedelta(minutes=10),
-                now.replace(hour=14, minute=55),
+                now.replace(hour=14, minute=5),
                 "sea-bi",
             ),
         ],
-        schedules={5: _sea_bi_schedule(now)},
+        schedules={5: _sea_bi_schedule(now.replace(hour=13, minute=10))},
     )
 
 
@@ -444,7 +461,7 @@ def scenario_normal_ops():
                 270,
                 True,
                 None,
-                now - timedelta(minutes=55),
+                now - timedelta(minutes=10),
                 now.replace(hour=14, minute=20),
                 "sea-bi",
             ),
@@ -461,11 +478,11 @@ def scenario_normal_ops():
                 True,
                 None,
                 now - timedelta(minutes=10),
-                now.replace(hour=14, minute=55),
+                now.replace(hour=14, minute=5),
                 "sea-bi",
             ),
         ],
-        schedules={5: _sea_bi_schedule(now)},
+        schedules={5: _sea_bi_schedule(now.replace(hour=14, minute=20))},
     )
 
 
@@ -491,7 +508,7 @@ def scenario_multi_route():
                 270,
                 True,
                 None,
-                now - timedelta(minutes=55),
+                now - timedelta(minutes=10),
                 now.replace(hour=14, minute=20),
                 "sea-bi",
             ),
@@ -508,7 +525,7 @@ def scenario_multi_route():
                 True,
                 None,
                 now - timedelta(minutes=10),
-                now.replace(hour=14, minute=55),
+                now.replace(hour=14, minute=5),
                 "sea-bi",
             ),
             _vessel(
@@ -524,12 +541,12 @@ def scenario_multi_route():
                 True,
                 None,
                 now - timedelta(minutes=5),
-                now.replace(hour=14, minute=30),
+                now.replace(hour=14, minute=10),
                 "ed-king",
             ),
         ],
         schedules={
-            5: _sea_bi_schedule(now),
+            5: _sea_bi_schedule(now.replace(hour=14, minute=20)),
             6: _ed_king_schedule(now),
         },
     )

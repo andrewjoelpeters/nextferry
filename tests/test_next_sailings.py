@@ -74,6 +74,43 @@ def _make_directional_sailing(minutes_from_now, position_num=1, vessel="Walla Wa
     )
 
 
+def test_delay_fallback_survives_a_missing_poll_but_not_a_relief_boat_or_new_service_day(
+    monkeypatch,
+):
+    from backend import next_sailings
+
+    now = datetime(2026, 7, 2, 23, 30, tzinfo=PT)
+    monkeypatch.setattr(next_sailings, "current_time", lambda: now)
+    monkeypatch.setattr(next_sailings, "CACHED_DELAYS", {})
+    vessel = _make_vessel(
+        at_dock=False, scheduled_departure=now - timedelta(minutes=20)
+    )
+    vessel.left_dock = vessel.scheduled_departure + timedelta(minutes=10)
+    monkeypatch.setattr(next_sailings, "get_vessel_positions", lambda: [vessel])
+    assert next_sailings.get_vessels_with_delays()[0].delay == timedelta(minutes=10)
+
+    vessel.left_dock = None
+    vessel.scheduled_departure = None
+    now = now.replace(day=3, hour=0)
+    assert next_sailings.get_vessels_with_delays()[0].delay == timedelta(minutes=10)
+    original = vessel
+    vessel = vessel.model_copy(update={"vessel_id": 2, "vessel_name": "Spokane"})
+    assert next_sailings.get_vessels_with_delays()[0].delay is None
+    vessel = original
+    now = now.replace(hour=2, minute=58)
+    vessel.scheduled_departure = now + timedelta(minutes=12)
+    assert next_sailings.get_vessels_with_delays()[0].delay is None
+    now = now.replace(hour=3, minute=0)
+    # An underway final crossing can still report its prior-day departure after 3am.
+    vessel.scheduled_departure = now - timedelta(minutes=20)
+    vessel.left_dock = now - timedelta(minutes=10)
+    assert next_sailings.get_vessels_with_delays()[0].delay == timedelta(minutes=10)
+    vessel.scheduled_departure = now + timedelta(minutes=30)
+    vessel.left_dock = None
+    vessel.at_dock = True
+    assert next_sailings.get_vessels_with_delays()[0].delay is None
+
+
 class TestGetRouteVessels:
     def test_filters_by_route(self):
         v1 = _make_vessel(route="sea-bi")
@@ -290,11 +327,10 @@ class TestPredictEtaBoundedDelay:
         """Delay ≤ threshold: floor clamp applies, no ceiling."""
         eta = datetime(2026, 4, 9, 15, 43, tzinfo=PT)
         sched = datetime(2026, 4, 9, 15, 45, tzinfo=PT)
-        # ETA + 9.3min floor = 15:52.3, sched = 15:45 → floor = 7.3 → round(7.3)=7
-        # delay=2 < 4 → result = max(2, 7) = 7
+        # ETA + 9.3 min is 15:52:18. The first permissible minute is 15:53.
         trace = predict_eta_bounded_delay(2, eta, sched, "sea-bi")
         assert trace is not None
-        assert trace.delay_minutes == 7
+        assert trace.delay_minutes == 8
         assert trace.source == "eta_bounded"
         assert trace.turnaround_source == "p10_floor"
         assert trace.predicted_arrival == eta
@@ -302,11 +338,9 @@ class TestPredictEtaBoundedDelay:
 
     def test_high_delay_ceiling_fires(self):
         """Delay > threshold: ceiling caps the prediction."""
-        eta = datetime(2026, 4, 9, 15, 40, tzinfo=PT)
+        eta = datetime(2026, 4, 9, 15, 40, 45, tzinfo=PT)
         sched = datetime(2026, 4, 9, 15, 45, tzinfo=PT)
-        # floor = (15:40 + 9.3 - 15:45) = 4.3 min
-        # ceiling = (15:40 + 22 - 15:45) = 17 min
-        # delay=18 > 4 → result = max(4.3, min(18, 17)) = max(4.3, 17) = 17
+        # The p75 ceiling is 16:02:45. Rounding to 16:03 would exceed it.
         trace = predict_eta_bounded_delay(18, eta, sched, "sea-bi")
         assert trace is not None
         assert trace.delay_minutes == 17
@@ -321,7 +355,7 @@ class TestPredictEtaBoundedDelay:
         trace = predict_eta_bounded_delay(0, eta, sched, "sea-bi")
         assert trace is not None
         assert trace.delay_minutes == 0
-        assert trace.turnaround_source == "p10_floor"
+        assert trace.turnaround_source == "observed_delay"
 
     def test_unknown_route_returns_none(self):
         """Unknown route falls back gracefully."""
@@ -351,7 +385,7 @@ class TestPredictEtaBoundedDelay:
         assert trace.turnaround_source == "p10_floor"
 
     def test_predicted_departure_set(self):
-        """predicted_departure is ETA + turnaround constant."""
+        """The diagnostic time matches the rider-facing whole-minute estimate."""
         from datetime import timedelta
 
         eta = datetime(2026, 4, 9, 15, 43, tzinfo=PT)
@@ -359,8 +393,10 @@ class TestPredictEtaBoundedDelay:
         trace = predict_eta_bounded_delay(2, eta, sched, "sea-bi")
         assert trace is not None
         # p10 for sea-bi = 9.3 minutes
-        expected = eta + timedelta(minutes=9.3)
-        assert trace.predicted_departure == expected
+        assert trace.predicted_departure >= eta + timedelta(minutes=9.3)
+        assert trace.predicted_departure == sched + timedelta(
+            minutes=trace.delay_minutes
+        )
 
 
 class TestPropigateDelaysZeroDelay:
@@ -540,8 +576,8 @@ class TestEtaBoundedTraces:
         for s in sailings:
             assert s.prediction_trace.source != "re_propagated"
 
-    def test_opposite_departures_before_eta_no_note(self):
-        """Opposite-terminal departures before vessel ETA skip the WSDOT note."""
+    def test_late_arrival_constrains_only_its_immediate_return(self):
+        """A missed schedule slot remains the next return, even before the ETA."""
         vessel = self._make_en_route_vessel(delay_minutes=10, eta_offset_minutes=30)
         vessel.delay = timedelta(minutes=10)
 
@@ -579,14 +615,48 @@ class TestEtaBoundedTraces:
         )
         sailings = [s for s in result[1] if not s.departed]
 
-        # All sailings are flat_propagation
-        for s in sailings:
-            assert s.prediction_trace is not None
-            assert s.prediction_trace.source == "flat_propagation"
-            assert s.delay_in_minutes == 10
+        assert sailings[0].delay_in_minutes == 35
+        assert sailings[0].prediction_trace.turnaround_source == "p10_floor"
+        for later in sailings[1:]:
+            assert later.prediction_trace.source == "flat_propagation"
+            assert later.delay_in_minutes == 10
+            assert later.inbound_prediction_trace is None
 
-        # The one after ETA has a wsdot_note
-        assert sailings[2].wsdot_note is not None
+    def test_previous_crossings_eta_does_not_constrain_return(self):
+        vessel = self._make_en_route_vessel(delay_minutes=5, eta_offset_minutes=20)
+        vessel.delay = timedelta(minutes=5)
+        vessel.eta = vessel.left_dock - timedelta(minutes=1)
+        next_leg = _make_directional_sailing(20, vessel="Tacoma").model_copy(
+            update={
+                "departing_terminal_id": vessel.arriving_terminal_id,
+                "arriving_terminal_id": vessel.departing_terminal_id,
+                "departing_terminal_name": vessel.arriving_terminal_name,
+                "arriving_terminal_name": vessel.departing_terminal_name,
+            }
+        )
+        [returning] = get_next_sailings_by_boat({1: [next_leg]}, [vessel])[1]
+        assert returning.inbound_vessel_left_dock == vessel.left_dock
+        assert returning.inbound_vessel_eta is None
+        assert returning.inbound_prediction_trace is None
+        assert returning.delay_in_minutes == 5
+
+    def test_future_sailing_cannot_inherit_unrelated_leg_eta(self):
+        vessel = self._make_en_route_vessel(delay_minutes=5, eta_offset_minutes=20)
+        vessel.delay = timedelta(minutes=5)
+        repeated_origin = _make_directional_sailing(20, vessel="Tacoma")
+        swapped_return = repeated_origin.model_copy(
+            update={
+                "departing_terminal_id": 7,
+                "arriving_terminal_id": 3,
+                "vessel_name": "Spokane",
+            }
+        )
+        for sailing in (repeated_origin, swapped_return):
+            [future] = get_next_sailings_by_boat({1: [sailing]}, [vessel])[1]
+            assert future.vessel_eta is None
+            assert future.vessel_at_dock is None
+            assert future.inbound_vessel_eta is None
+            assert future.inbound_prediction_trace is None
 
     def test_inbound_prediction_trace_en_route(self):
         """En-route inbound vessel: inbound_prediction_trace is set from ETA computation."""
@@ -634,4 +704,13 @@ class TestEtaBoundedTraces:
         assert bi.inbound_prediction_trace.source == "eta_bounded"
         assert bi.inbound_prediction_trace.arrival_source == "estimated_crossing"
         assert bi.inbound_prediction_trace.arriving_terminal_name == "Bainbridge Island"
-        assert "(est.)" in bi.inbound_prediction_trace.explanation
+        assert bi.inbound_prediction_trace.predicted_departure == bi_sched
+        assert bi.inbound_prediction_trace.delay_minutes == 0
+        earliest = bi.inbound_prediction_trace.predicted_arrival
+        tight_slot = bi_sailing.model_copy(update={"scheduled_departure": earliest})
+        [tight] = get_next_sailings_by_boat({1: [tight_slot]}, [vessel])[1]
+        assert tight.delay_in_minutes == 10
+        assert (
+            tight.inbound_prediction_trace.predicted_departure
+            == earliest + timedelta(minutes=10)
+        )

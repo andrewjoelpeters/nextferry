@@ -1,0 +1,172 @@
+# /// script
+# requires-python = ">=3.13"
+# dependencies = ["playwright>=1.50,<2"]
+# ///
+"""Check both sailing views against the same snapshot from scripts.replay_app."""
+
+import argparse
+from datetime import datetime, timedelta
+
+from playwright.sync_api import expect, sync_playwright
+
+
+def check(page, base, scenario):
+    page.goto(f"{base}/?replay={scenario}")
+    origin = 3 if scenario == "crossing" else 7
+    terminal = page.locator(f'.terminal-card[data-origin="{origin}"]')
+    expect(terminal).to_be_visible()
+    board_cards = terminal.locator("details.sailing-item:not(.sailing-departed)")
+    expect(board_cards).to_have_count(3)
+    if scenario == "departed":
+        expect(
+            terminal.locator('.sailing-departed[data-vessel="Walla Walla"] summary')
+        ).to_contain_text("1:10 PM")
+    if scenario == "missing":
+        map_feed = page.request.get(f"{base}/ferry-data?replay=missing").json()
+        boat = next(v for v in map_feed if v["VesselName"] == "Walla Walla")
+        assert boat["AtDock"] is False and boat["PredictedDeparture"] is None
+    board = board_cards.evaluate_all("(rows) => rows.map(row => row.outerHTML)")
+    for summary in board_cards.locator("summary").all():
+        summary.click()
+    opened = board_cards.evaluate_all("(rows) => rows.map(row => row.outerHTML)")
+
+    terminal.locator(".full-timetable").click()
+    current = page.locator(
+        "#rows details.sailing-item[data-departure]:not(.sailing-departed)"
+    )
+    expect(page.get_by_role("button", name="Yesterday", exact=True)).to_be_visible()
+    expect(current.first).to_be_visible()
+    assert (
+        current.evaluate_all("(rows) => rows.slice(0, 3).map(row => row.outerHTML)")
+        == board
+    )
+    for i in range(3):
+        current.nth(i).locator("summary").click()
+    assert (
+        current.evaluate_all("(rows) => rows.slice(0, 3).map(row => row.outerHTML)")
+        == opened
+    )
+    assert page.locator("#rows .sailing-item").count() > 3
+
+    page.get_by_role("button", name="Yesterday", exact=True).click()
+    expect(page.locator("#rows .sailing-item").first).to_be_visible()
+    expect(page.locator("#rows [data-live-space]")).to_have_count(0)
+    page.locator(".dates button").nth(2).click()
+    future = page.locator("#rows details").first
+    future.locator("summary").click()
+    labels = future.locator(".leg-timeline dt").all_text_contents()
+    assert (
+        len(labels) == 2
+        and labels[0].startswith("Departs ")
+        and labels[1].startswith("Arrives ")
+    )
+    assert all(
+        t.startswith("Scheduled ")
+        for t in future.locator(".leg-timeline dd").all_text_contents()
+    )
+    page.get_by_role("button", name="Today", exact=True).click()
+    expect(current.first).to_be_visible()
+
+
+def check_boat_at_opposite_terminal(page, base):
+    page.goto(f"{base}/?replay=crossing")
+    for origin, vessel, dock, destination in [
+        (12, "Puyallup", "Edmonds", "Kingston"),
+        (7, "Spokane", "Bainbridge", "Seattle"),
+    ]:
+        terminal = page.locator(f'.terminal-card[data-origin="{origin}"]')
+        if not terminal.is_visible():
+            page.locator(f'.reverse-direction[data-origin="{origin}"]:visible').click()
+        card = terminal.locator(f'details[data-vessel="{vessel}"]').first
+        clock = card.locator(".departure-clock strong").inner_text()
+        card.locator("summary").click()
+        timeline = card.locator(".leg-timeline")
+        expect(timeline.locator("dt")).to_have_text(
+            [
+                f"Docked {dock}",
+                f"Departs {dock}",
+                f"Arrives {destination}",
+                f"Departs {destination}",
+            ]
+        )
+        assert timeline.locator(".observed dd").first.inner_text().strip()
+        expect(timeline.locator(".departure-event dd")).to_have_text(
+            "Scheduled " + clock
+        )
+
+
+def check_map_timeline(page, base):
+    panel = page.locator("#ferry-info-panel")
+    for scenario, labels, times in [
+        (
+            "crossing",
+            ["Departed Seattle", "Arrives Bainbridge"],
+            ["1:15 PM", "Est. 2:20 PM"],
+        ),
+        (
+            "filling",
+            ["Docked Seattle", "Departs Seattle"],
+            ["1:50 PM (10m ago)", "Scheduled 2:20 PM"],
+        ),
+        (
+            "overdue",
+            ["Docked Seattle", "Departs Seattle"],
+            ["1:05 PM (55m ago)", "Est. 2:00 PM"],
+        ),
+        ("missing", [], []),
+    ]:
+        page.goto(f"{base}/map?replay={scenario}")
+        marker = page.get_by_role("button", name="Walla Walla,", exact=False)
+        marker.press("Enter")
+        expect(panel).to_be_visible()
+        expect(panel.locator("dt")).to_have_text(labels)
+        expect(panel.locator("dd")).to_have_text(times)
+        if labels:
+            expect(panel.locator(".leg-timeline .observed")).to_have_count(1)
+        expect(panel.locator("#close-panel")).to_be_focused()
+        page.keyboard.press("Escape")
+        expect(marker).to_be_focused()
+
+    # The vessel is still underway. Its elapsed ETA cannot describe a future arrival.
+    vessel = next(
+        v
+        for v in page.request.get(f"{base}/ferry-data?replay=crossing").json()
+        if v["VesselName"] == "Walla Walla"
+    )
+    vessel["Eta"] = (
+        datetime.fromisoformat(vessel["LeftDock"]) + timedelta(minutes=5)
+    ).isoformat()
+    page.route("**/ferry-data", lambda route: route.fulfill(json=[vessel]))
+    try:
+        page.goto(f"{base}/map?replay=crossing")
+        page.get_by_role("button", name="Walla Walla, Underway").press("Space")
+        expect(panel.locator("dt")).to_have_text(["Departed Seattle"])
+        expect(panel.locator(".leg-timeline")).to_have_count(0)
+    finally:
+        page.unroute("**/ferry-data")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--base", default="http://127.0.0.1:8765")
+    args = parser.parse_args()
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(channel="chrome")
+        for width in (320, 1100):
+            page = browser.new_page(
+                viewport={"width": width, "height": 850}, service_workers="block"
+            )
+            page.set_default_timeout(7000)
+            for scenario in ("crossing", "filling", "overdue", "departed", "missing"):
+                check(page, args.base.rstrip("/"), scenario)
+            check_boat_at_opposite_terminal(page, args.base.rstrip("/"))
+            check_map_timeline(page, args.base.rstrip("/"))
+            page.close()
+        browser.close()
+    print(
+        "Sailing card HTML matched on the board and timetable, collapsed and expanded."
+    )
+
+
+if __name__ == "__main__":
+    main()

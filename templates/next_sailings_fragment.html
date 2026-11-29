@@ -1,124 +1,35 @@
+{% if snapshot_time is defined %}
+<p id="space-freshness" class="space-warning" role="status" hidden data-snapshot-time="{{ snapshot_time }}" data-poll-seconds="{{ poll_seconds }}"{% if replay_now %} data-replay-now="{{ replay_now }}"{% endif %}>Live updates delayed · last updated {{ last_updated }}</p>
+{% endif %}
 {% for route in routes %}
 <div class="route-section" data-route="{{ route.route_name }}">
-    <h3 class="route-title">{{ route.route_name }}</h3>
-    <div class="direction-toggle">
-        {% for schedule in route.schedules %}
-        <button class="direction-btn" data-terminal="{{ schedule.departing_terminal_name }}">From {{ schedule.departing_terminal_name }}</button>
-        {% endfor %}
-    </div>
     <div class="terminals-grid">
 
         {% for schedule in route.schedules %}
-        <div class="terminal-card" data-departing="{{ schedule.departing_terminal_name }}">
+        <div class="terminal-card{% if not loop.first %} direction-hidden{% endif %}" data-origin="{{ schedule.departing_terminal_id }}" data-departing="{{ schedule.departing_terminal_name }}">
+            <div class="route-heading">
+                <h2 aria-label="From {{ schedule.departing_terminal_name }} to {{ schedule.arriving_terminal_name }}">{{ schedule.departing_terminal_name|replace('Bainbridge Island', 'Bainbridge') }} <span aria-hidden="true">→</span> {{ schedule.arriving_terminal_name|replace('Bainbridge Island', 'Bainbridge') }}</h2>
+                <div class="route-actions">
+                {% for reverse in route.schedules if reverse.departing_terminal_name == schedule.arriving_terminal_name %}
+                <button type="button" class="reverse-direction" data-terminal="{{ reverse.departing_terminal_name }}" data-origin="{{ reverse.departing_terminal_id }}" aria-label="Reverse direction, from {{ reverse.departing_terminal_name }} to {{ schedule.departing_terminal_name }}"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h13l-3-3M17 14H4l3 3"/></svg>Reverse</button>
+                {% endfor %}
+                {% if drive_on_enabled %}
+                <a class="full-timetable" href="/drive-on?origin={{ schedule.departing_terminal_id }}" aria-label="Full timetable from {{ schedule.departing_terminal_name }}">Timetable</a>
+                {% endif %}
+                </div>
+            </div>
             <div class="sailings-list">
 
                 {% if schedule.sailings %}
                     {% for sailing in schedule.sailings %}
-                    {% set has_detail_content = sailing.vessel_info or sailing.vessel_name or sailing.fill_risk or sailing.inbound_detail_lines %}
-                    {% set show_actions = not sailing.departed %}
-                    {% set show_detail_panel = show_actions or has_detail_content %}
-                    <details class="sailing-item {{ sailing.status_class }}{% if sailing.departed %} sailing-departed{% endif %}{% if show_detail_panel %} has-details{% endif %}"
-                         data-vessel="{{ sailing.vessel_name or '' }}"
-                         data-terminal="{{ sailing.departing_terminal_name or '' }}"
-                         data-departure="{{ sailing.scheduled_departure_iso or '' }}">
-                        <summary class="sailing-summary">
-                            {% if sailing.departed %}
-                            <div class="sailing-row-main">
-                                <span class="time-until-prominent">{{ sailing.time_until }}</span>
-                                <span class="display-time">Departed {{ sailing.departed_display_time }}</span>
-                            </div>
-                            {% if sailing.capacity %}
-                            <div class="sailing-row-capacity">
-                                <div class="capacity-bar">
-                                    <div class="capacity-fill {% if sailing.capacity.percent > 80 %}capacity-full{% elif sailing.capacity.percent > 50 %}capacity-low{% else %}capacity-ok{% endif %}" style="width: {{ sailing.capacity.percent }}%"></div>
-                                </div>
-                                <span class="capacity-text">{{ sailing.capacity.cars_on_board }} / {{ sailing.capacity.total }} cars</span>
-                            </div>
-                            {% endif %}
-                            {% else %}
-                            <div class="sailing-row-main">
-                                <span class="time-until-prominent">{{ sailing.time_until }}</span>
-                                <span class="display-time{% if sailing.delay_minutes and sailing.delay_minutes > 20 %} delay-severe{% elif sailing.delay_minutes and sailing.delay_minutes > 10 %} delay-significant{% elif sailing.delay_minutes and sailing.delay_minutes > 5 %} delay-moderate{% endif %}">{{ sailing.display_time_html | safe }}</span>
-                            </div>
-                            {% if sailing.vessel_info and sailing.vessel_info.vessel_status %}
-                            <div class="sailing-row-status">
-                                <span class="vessel-status vessel-{{ sailing.vessel_info.vessel_status_key }}{% if sailing.vessel_info.overdue %} vessel-overdue{% endif %}">{% if sailing.vessel_info.overdue %}⚠ Overdue{% else %}{{ sailing.vessel_info.vessel_status }}{% endif %}</span>
-                            </div>
-                            {% endif %}
-                            {% if sailing.capacity %}
-                            <div class="sailing-row-capacity">
-                                <div class="capacity-bar">
-                                    <div class="capacity-fill {% if sailing.capacity.percent > 80 %}capacity-full{% elif sailing.capacity.percent > 50 %}capacity-low{% else %}capacity-ok{% endif %}" style="width: {{ sailing.capacity.percent }}%"></div>
-                                </div>
-                                <span class="capacity-text">{{ sailing.capacity.spaces }} spaces</span>
-                            </div>
-                            {% endif %}
-                            {% endif %}
-                        </summary>
-                        {% if show_detail_panel %}
-                        <div class="vessel-live-info">
-                            {% if sailing.vessel_name %}
-                            <span class="detail-item"><strong>{{ sailing.vessel_name }}</strong></span>
-                            {% endif %}
-                            {% for line in sailing.vessel_detail_lines %}
-                            <span class="detail-item{% if line.css_class %} {{ line.css_class }}{% endif %}">{{ line.text }}</span>
-                            {% endfor %}
-                            {% for line in sailing.inbound_detail_lines %}
-                            <span class="detail-item{% if line.css_class %} {{ line.css_class }}{% endif %}">{{ line.text }}</span>
-                            {% endfor %}
-                            {% if sailing.capacity %}
-                                {% if sailing.departed %}
-                            <span class="detail-item">Cars on board: {{ sailing.capacity.cars_on_board }} / {{ sailing.capacity.total }} cars</span>
-                                {% else %}
-                            <span class="detail-item">Capacity: {{ sailing.capacity.spaces }} / {{ sailing.capacity.total }} drive-up</span>
-                                {% endif %}
-                            {% endif %}
-                            {% if sailing.fill_risk %}
-                            <span class="detail-item fill-risk fill-risk-{{ sailing.fill_risk.risk_level }}">{{ sailing.fill_risk.label }}</span>
-                            {% endif %}
-                            {% if show_actions %}
-                            <div class="sailing-actions">
-                                <form method="post" action="{{ report_url | default('/report-prediction-error') }}">
-                                    <input type="hidden" name="route_name" value="{{ route.route_name }}">
-                                    <input type="hidden" name="departing_terminal" value="{{ schedule.departing_terminal_name }}">
-                                    <input type="hidden" name="arriving_terminal" value="{{ schedule.arriving_terminal_name }}">
-                                    <input type="hidden" name="scheduled_departure" value="{{ sailing.scheduled_departure_iso }}">
-                                    <input type="hidden" name="displayed_time" value="{{ sailing.display_time }}">
-                                    <input type="hidden" name="time_until" value="{{ sailing.time_until }}">
-                                    <input type="hidden" name="delay_text" value="{{ sailing.delay_text }}">
-                                    {% if sailing.vessel_name %}
-                                    <input type="hidden" name="vessel_name" value="{{ sailing.vessel_name }}">
-                                    {% endif %}
-                                    <input type="hidden" name="last_updated" value="{{ last_updated }}">
-                                    <button class="alert-btn report-btn"
-                                            aria-label="Open a page to continue reporting this prediction issue on GitHub"
-                                            type="submit"
-                                            title="Report an incorrect prediction">
-                                        <span class="alert-btn-label">Report prediction issue</span>
-                                    </button>
-                                </form>
-                            {% if sailing.vessel_name %}
-                                <button class="alert-btn"
-                                        onclick="openAlertPicker(this)"
-                                        title="Set arrival alert">
-                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                        <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>
-                                        <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
-                                    </svg>
-                                    <span class="alert-btn-label">Set arrival alert</span>
-                                </button>
-                            {% endif %}
-                            </div>
-                            {% endif %}
-                        </div>
-                        {% endif %}
-                    </details>
+                    {% include "sailing_card.html" %}
                     {% endfor %}
                 {% else %}
                     <div class="no-sailings">No upcoming sailings</div>
                 {% endif %}
 
             </div>
+
         </div>
         {% endfor %}
 
@@ -126,7 +37,7 @@
 </div>
 {% endfor %}
 
-<!-- Footer with last updated time -->
+{% include "deck_key.html" %}
 <div class="last-updated">
     <p>By <a href="https://github.com/andrewjoelpeters/nextferry">@andrewjoelpeters</a></p>
     Last updated: {{ last_updated }}
@@ -148,31 +59,18 @@
 
     function applyToggles() {
         document.querySelectorAll('.route-section').forEach(function(route) {
-            var routeName = route.dataset.route;
-            var prefs = getPrefs();
-            var selected = prefs[routeName];
-            var buttons = route.querySelectorAll('.direction-btn');
-            var cards = route.querySelectorAll('.terminal-card');
-
-            // If no preference saved, default to first terminal
-            if (!selected && buttons.length > 0) {
-                selected = buttons[0].dataset.terminal;
-            }
-
-            buttons.forEach(function(btn) {
-                btn.classList.toggle('active', btn.dataset.terminal === selected);
-            });
-
-            cards.forEach(function(card) {
-                card.classList.toggle('direction-hidden', card.dataset.departing !== selected);
-            });
+            const cards = Array.from(route.querySelectorAll('.terminal-card'));
+            let origin;
+            try { origin = sessionStorage.getItem('nextferry_origin'); } catch {}
+            const selected = cards.find(card => card.dataset.origin === origin)
+                || cards.find(card => card.dataset.departing === getPrefs()[route.dataset.route])
+                || cards[0];
+            cards.forEach(card => card.classList.toggle('direction-hidden', card !== selected));
         });
     }
 
-    // Handle toggle clicks (use event delegation for HTMX-replaced content)
-    document.addEventListener('click', function(e) {
-        var btn = e.target.closest('.direction-btn');
-        if (!btn) return;
+    const root = document.querySelector('#sailings-content') || document.body;
+    root.querySelectorAll('.reverse-direction').forEach(btn => btn.onclick = function() {
 
         var route = btn.closest('.route-section');
         var routeName = route.dataset.route;
@@ -181,12 +79,26 @@
         var prefs = getPrefs();
         prefs[routeName] = terminal;
         savePrefs(prefs);
+        sessionStorage.setItem("nextferry_origin", btn.dataset.origin);
 
         applyToggles();
+        route.querySelector('.terminal-card:not(.direction-hidden) .reverse-direction')?.focus({preventScroll: true});
     });
 
-    // Apply on initial load and after every HTMX swap
     applyToggles();
-    document.body.addEventListener('htmx:afterSwap', applyToggles);
+    clearTimeout(window.nextFerrySpaceExpiry);
+    const warning = root.querySelector('#space-freshness');
+    if (!warning) return;
+    const expires = Number(warning.dataset.snapshotTime) + 2 * Number(warning.dataset.pollSeconds);
+    const frozen = window.NEXTFERRY_REPLAY_NOW ?? warning.dataset.replayNow;
+    const now = frozen == null ? Date.now() / 1000 : Number(frozen);
+    function expire() {
+        if (!warning.isConnected) return;
+        warning.hidden = false;
+        root.querySelectorAll('[data-live-space]').forEach(el => el.style.display = 'none');
+    }
+    if (expires <= now) expire();
+    else if (frozen == null)
+        window.nextFerrySpaceExpiry = setTimeout(expire, (expires - now) * 1000);
 })();
 </script>

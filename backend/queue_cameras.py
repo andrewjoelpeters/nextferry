@@ -2,10 +2,12 @@
 
 import hashlib
 import logging
+import shutil
 import sqlite3
 import time
 from contextlib import closing
 from http.client import HTTPException
+from pathlib import Path
 from urllib.request import urlopen
 
 # WSDOT TravelInfoCamerasWeather FeatureServer, Kingston SR 104 camera inventory.
@@ -17,6 +19,7 @@ CAMERAS = {
 }
 RETENTION_SECONDS = 14 * 86400
 MAX_FRAME_BYTES = 256 * 1024
+MIN_FREE_BYTES = 2 * 1024**3
 logger = logging.getLogger(__name__)
 
 
@@ -32,6 +35,9 @@ def fetch_frame(camera):
 
 
 def archive_cameras(path):
+    if shutil.disk_usage(Path(path).parent).free < MIN_FREE_BYTES:
+        logger.warning("Kingston camera archive skipped: less than 2 GiB free")
+        return
     with closing(sqlite3.connect(path)) as db:
         db.executescript("""
             CREATE TABLE IF NOT EXISTS frames (
@@ -42,6 +48,23 @@ def archive_cameras(path):
                 digest TEXT, PRIMARY KEY (camera, received_at)
             );
         """)
+        with db:
+            db.execute(
+                "DELETE FROM camera_polls WHERE received_at < ?",
+                (int(time.time()) - RETENTION_SECONDS,),
+            )
+        # Bound the rollback journal even after a long collection outage.
+        while True:
+            with db:
+                deleted = db.execute("""
+                    DELETE FROM frames WHERE digest IN (
+                        SELECT digest FROM frames WHERE digest NOT IN (
+                            SELECT digest FROM camera_polls WHERE digest IS NOT NULL
+                        ) LIMIT 32
+                    )
+                """).rowcount
+            if deleted < 32:
+                break
         for camera in CAMERAS:
             try:
                 frame = fetch_frame(camera)
@@ -59,11 +82,3 @@ def archive_cameras(path):
                     "INSERT OR REPLACE INTO camera_polls VALUES (?,?,?)",
                     (camera, received, digest),
                 )
-        with db:
-            db.execute(
-                "DELETE FROM camera_polls WHERE received_at < ?",
-                (int(time.time()) - RETENTION_SECONDS,),
-            )
-            db.execute(
-                "DELETE FROM frames WHERE digest NOT IN (SELECT digest FROM camera_polls WHERE digest IS NOT NULL)"
-            )

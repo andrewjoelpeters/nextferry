@@ -151,7 +151,7 @@ The static build includes the full timetable at `/drive-on`. Each route on Saili
 
 ### Kingston queue observations
 
-During continuous live collection with history enabled, a separate worker samples four public WSDOT SR 104 views at most every five minutes (less often during idle polling). Images and failed polls are stored locally in `kingston-cameras.db` beside the main database for 14 days. At four new 70 KB images every five minutes this uses about 1.1 GB for two weeks. SQLite reuses free pages after expiration. The archive can be joined to the numerical sailing history on receipt time. To replay a forecast, use only polls received by its issue time. A poll timestamp describes receipt; the camera may have displayed the same frame for several polls.
+During continuous live collection with history enabled, a separate worker samples four public WSDOT SR 104 views at most every five minutes (less often during idle polling). Images and failed polls are stored locally in `kingston-cameras.db` beside the main database for 14 days. At four new 70 KB images every five minutes this uses about 1.1 GB for two weeks. Collection skips the entire batch when the shared volume has less than 2 GiB free. Expired rows are pruned before inserting a new batch. SQLite reuses free pages after expiration. The archive can be joined to the numerical sailing history on receipt time. To replay a forecast, use only polls received by its issue time. A poll timestamp describes receipt; the camera may have displayed the same frame for several polls.
 
 To inspect pilot coverage by camera, run this SQL on the archive:
 

@@ -28,3 +28,18 @@ def test_poll_history_keeps_missing_and_repeated_images(tmp_path, monkeypatch):
         cams.archive_cameras(path)
         assert db.execute("SELECT jpeg FROM frames").fetchall() == [(b"new",)]
         assert db.execute("SELECT count(*) FROM camera_polls").fetchone() == (2,)
+
+
+def test_disk_reserve_suspends_collection_and_recovers(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    free = 1
+    monkeypatch.setattr(cams.shutil, "disk_usage", lambda _: SimpleNamespace(free=free))
+    monkeypatch.setattr(cams, "fetch_frame", lambda _: b"frame")
+    path = tmp_path / "archive.db"
+    cams.archive_cameras(path)
+    assert not path.exists()
+    free = cams.MIN_FREE_BYTES * 2
+    cams.archive_cameras(path)
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT count(*) FROM camera_polls").fetchone() == (4,)

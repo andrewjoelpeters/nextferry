@@ -154,3 +154,11 @@ The static build includes the full timetable at `/drive-on`. Each route on Saili
 In each daily backtest, `sailings` counts observed sailing assignments at that lead. Coverage uses the eligible assignments after excluding boats that departed by the cutoff. A scheduled trip absent from all history is outside this denominator. `issued_fraction` measures the share with a room or filling prediction, including those whose outcome remains unresolved. `scored_fraction` counts only forecasts with a resolved outcome. Compare both when judging a model change. Already-full observations and abstentions are counted separately.
 
 `false_room_fraction` is the share of resolved room calls followed by a reported zero. `false_full_fraction` is the share of resolved filling calls followed by observed space through departure. A null rate means there were no qualifying calls. Departure bias is predicted minus actual minutes. The over-ten-minute early and late counts use the same resolved assignments as departure MAE. A forecast more than ten minutes later than actual is particularly costly for riders trying to catch the boat.
+
+Run the developer monitor on the collector's backtests directory, or on a downloaded copy:
+
+```sh
+uv run python -m scripts.forecast_health data/backtests --output /tmp/forecast-health.html --check
+```
+
+The standalone dashboard plots 28 completed Pacific service days, shows raw outcome denominators at each lead, and leaves gaps for missing results. Pass `--through YYYY-MM-DD` to replay a historical report. With `--check` the command returns a nonzero status when the latest day has missing reports, no departure or drive-on outcomes, or a false-room or costly-late rate above every comparable previous day. The rate comparison needs at least ten calls per day and seven prior measured days in the displayed window. Alerts identify cases to inspect; multiple polls and sailings in the same disruption are correlated.

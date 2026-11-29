@@ -1,3 +1,4 @@
+import {arrivalAlert} from "./alerts.mjs";
 const CACHE_CONTROL = "public, no-cache";
 const HTML_TYPE = "text/html; charset=utf-8";
 const JSON_TYPE = "application/json";
@@ -98,6 +99,7 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const { pathname } = url;
+    if (pathname === "/api/arrival-alert") return arrivalAlert(request, env, prefixFor(env));
 
     if (
       (request.method === "GET" || request.method === "HEAD") &&

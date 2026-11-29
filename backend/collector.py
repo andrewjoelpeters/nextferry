@@ -26,6 +26,7 @@ import boto3
 from botocore.config import Config
 from fastapi.templating import Jinja2Templates
 
+from .arrival_alerts import dispatch, public_key, signing_key
 from .config import CROSSING_TIME_MINUTES, ROUTES
 from .data_collector import (
     flatten_sailing_space,
@@ -186,6 +187,17 @@ def _collect_cycle(persist_history, interval_override=None):
         "meta.json": {
             "generated_at": generated_at.isoformat(),
             "last_updated": last_updated,
+            "alert_trips": {
+                sailing["alert_trip"]: {
+                    "eta": sailing["alert_eta"],
+                    "vessel": sailing["vessel_name"],
+                    "terminal": schedule["departing_terminal_name"],
+                }
+                for route in processed_routes
+                for schedule in route["schedules"]
+                for sailing in schedule["sailings"]
+                if sailing.get("alert_trip")
+            },
             "route_count": len(processed_routes),
             "vessel_count": len(ferry_data),
         },
@@ -324,12 +336,15 @@ def main(argv: list[str] | None = None) -> None:
     init_db()
 
     publisher = None if args.no_upload else R2Publisher.from_env()
+    push_key = signing_key() if publisher else None
     if publisher:
         logger.info(f"Publishing to R2 bucket {publisher.bucket}/{publisher.prefix}")
     else:
         logger.info(f"R2 upload disabled; writing to {args.output_dir}")
 
     timetable_executor = ThreadPoolExecutor(max_workers=1)
+    alert_executor = ThreadPoolExecutor(max_workers=1)
+    alert_job = None
     next_timetable = 0.0
     timetable_job = None
 
@@ -388,9 +403,22 @@ def main(argv: list[str] | None = None) -> None:
                 next_history = started + HISTORY_SECONDS
             if release_sha:
                 artifacts["meta.json"]["release_sha"] = release_sha
+            if push_key:
+                artifacts["meta.json"]["push_key"] = public_key(push_key)
             write_local(artifacts, args.output_dir)
             if publisher:
                 publisher.publish(artifacts)
+                if alert_job is None or alert_job.done():
+                    if alert_job:
+                        try:
+                            alert_job.result()
+                        except Exception as exc:
+                            logger.warning(
+                                "Alert dispatch incomplete (%s)", type(exc).__name__
+                            )
+                    alert_job = alert_executor.submit(
+                        dispatch, publisher, push_key, artifacts["meta.json"], time.time
+                    )
             if not args.no_history:
                 with closing(get_connection()) as conn, conn:
                     outlook = artifacts["outlook.json"]
@@ -413,6 +441,8 @@ def main(argv: list[str] | None = None) -> None:
             logger.exception("Collection cycle failed; keeping previous artifacts")
 
         if args.once:
+            if alert_job:
+                alert_job.result()
             break
         if args.interval is not None:
             time.sleep(max(1, args.interval))

@@ -54,16 +54,11 @@ git worktree add /tmp/nextferry-feat-short-description feat/short-description
 
 Work inside the worktree: `/tmp/nextferry-feat-short-description`. This keeps the main repo clean and allows parallel sessions.
 
-### 4.3 Prototype Frontend (if UI changes)
+### 4.3 Frontend changes
 
-Write HTML to `prototypes/` directory first. This lets changes be reviewed before touching templates.
-
-```bash
-prototypes/my-feature.html   # Full HTML draft
-prototypes/my-feature.css    # CSS additions (if any)
-```
-
-Once approved, move to `templates/` or `static/`.
+UI changes can proceed without design guidance, a prototype, or prototype approval.
+Test the changed rider flow end to end and include screenshots from that test in
+the pull request.
 
 ### 4.4 Implement Code
 
@@ -101,7 +96,7 @@ Before creating a PR:
 - [ ] Format is correct (`uv run ruff format --check .`)
 - [ ] Types check (`uv run mypy backend/`)
 - [ ] No unintended changes to unrelated files
-- [ ] Frontend changes look correct in browser (if applicable)
+- [ ] UI changes have passed end-to-end testing and the PR includes screenshots
 
 ### 4.7 Commit and PR
 

@@ -316,7 +316,7 @@
               : "Last report · " + countLabel(last[1]) + " at " + clock(last[0]);
             detail.append(stamp);
           }
-          detail.insertAdjacentHTML("beforeend", spaceHistoryChart(stale ? {...s, state: "unknown"} : s));
+          detail.insertAdjacentHTML("beforeend", spaceHistoryChart(stale ? {...s, state: "unknown", evidence: null} : s));
         }
         item.append(detail);
       }

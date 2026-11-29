@@ -112,7 +112,9 @@ class TestEnRouteDelayed:
     def test_return_departure_allows_turnaround(self, replay_client):
         html = replay_client.get("/next-sailings").text
         assert "Est. 2:30 PM" in html and "10 min late" in html
-        assert "arriving Bainbridge Island ~2:20 PM" in html
+        assert "<dt>Left Seattle</dt><dd>1:15 PM</dd>" in html
+        assert "<dt>Bainbridge Island arrival</dt><dd>~2:20 PM</dd>" in html
+        assert "<dt>Est. departure</dt><dd>2:30 PM</dd>" in html
         predictions = replay_client.get("/debug/predictions").json()["70"]["sailings"]
         returning = next(
             s for s in predictions if s["departing"] == "Bainbridge Island"

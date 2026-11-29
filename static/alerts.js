@@ -79,8 +79,11 @@
     if (!('Notification' in window)) return false;
     if (Notification.permission === 'granted') return true;
     if (Notification.permission === 'denied') return false;
-    const result = await Notification.requestPermission();
-    return result === 'granted';
+    try {
+      return await Notification.requestPermission() === 'granted';
+    } catch {
+      return false;
+    }
   }
 
   function sendNotification(title, body) {
@@ -186,19 +189,14 @@
 
   // ——— UI: Alert picker ———
 
-  function closePickers() {
-    document.querySelectorAll('.alert-picker').forEach((el) => el.remove());
-  }
+  let openPicker;
 
   window.openAlertPicker = function (btn) {
-    // If a picker is already open for this button, close it
-    const existing = btn.closest('.vessel-live-info').querySelector('.alert-picker');
-    if (existing) {
-      existing.remove();
-      return;
+    if (openPicker) {
+      const sameButton = openPicker.button === btn;
+      openPicker.close(false);
+      if (sameButton) return;
     }
-
-    closePickers();
 
     const item = btn.closest('.sailing-item');
     const vesselName = item.dataset.vessel;
@@ -209,11 +207,15 @@
 
     const current = findAlert(vesselName, departure);
 
-    const picker = document.createElement('div');
+    const picker = document.createElement('form');
+    picker.id = 'arrival-alert-picker';
+    picker.setAttribute('role', 'dialog');
+    picker.setAttribute('aria-labelledby', 'arrival-alert-title');
     picker.className = 'alert-picker';
 
     const title = document.createElement('div');
     title.className = 'alert-picker-title';
+    title.id = 'arrival-alert-title';
     title.textContent = 'Alert when ' + vesselName + ' is near ' + terminal;
     picker.appendChild(title);
 
@@ -225,32 +227,34 @@
     input.className = 'alert-picker-input';
     input.min = '1';
     input.max = '60';
-    input.placeholder = 'min';
+    input.required = true;
+    input.id = 'arrival-alert-minutes';
     input.value = current ? current.minutes : '10';
-    input.addEventListener('click', (e) => e.stopPropagation());
 
-    const label = document.createElement('span');
+    const label = document.createElement('label');
+    label.htmlFor = input.id;
     label.className = 'alert-picker-label';
     label.textContent = 'minutes before arrival';
 
     const setBtn = document.createElement('button');
     setBtn.className = 'alert-picker-set';
     setBtn.textContent = current ? 'Update alert' : 'Set alert';
-    setBtn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      const min = parseInt(input.value, 10);
-      if (!min || min < 1 || min > 60) {
-        input.focus();
-        return;
-      }
+    setBtn.type = 'submit';
+    picker.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const min = input.valueAsNumber;
+      setBtn.disabled = true;
       const granted = await requestPermission();
+      if (!picker.isConnected) return;
       if (!granted) {
-        showToast('Please enable notifications in your browser settings');
-        closePickers();
+        showToast('Notification' in window
+          ? 'Allow notifications for this site in your browser settings.'
+          : 'Arrival alerts require a browser that supports notifications.');
+        close();
         return;
       }
       addAlert(vesselName, terminal, departure, min);
-      closePickers();
+      close();
       updateBellStates();
       showToast('Alert set: ' + vesselName + ' ' + min + 'min from dock');
     });
@@ -265,39 +269,83 @@
       const cancelBtn = document.createElement('button');
       cancelBtn.className = 'alert-picker-cancel';
       cancelBtn.textContent = 'Remove alert';
-      cancelBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
+      cancelBtn.type = 'button';
+      cancelBtn.addEventListener('click', () => {
         removeAlert(vesselName, departure);
-        closePickers();
+        close();
         updateBellStates();
         showToast('Alert removed');
       });
       picker.appendChild(cancelBtn);
     }
 
+    const dismissBtn = document.createElement('button');
+    dismissBtn.type = 'button';
+    dismissBtn.className = 'alert-picker-dismiss';
+    dismissBtn.textContent = 'Close';
+    dismissBtn.addEventListener('click', () => close());
+    picker.appendChild(dismissBtn);
+
     // Append to body with fixed positioning so overflow:hidden on parent cards
     // doesn't clip the picker on mobile.
-    const btnRect = btn.getBoundingClientRect();
-    const pickerWidth = 220;
-    const edgeMargin = 8; // minimum gap from viewport edges
-    const left = Math.max(edgeMargin, Math.min(btnRect.right - pickerWidth, window.innerWidth - pickerWidth - edgeMargin));
-    const top = btnRect.bottom + 4;
+    const listeners = new AbortController();
+    const options = {signal: listeners.signal};
+    function close(restoreFocus = true) {
+      listeners.abort();
+      picker.remove();
+      btn.setAttribute('aria-expanded', 'false');
+      btn.removeAttribute('aria-controls');
+      openPicker = null;
+      if (restoreFocus) btn.focus({preventScroll: true});
+    }
+
+    function position() {
+      const rect = btn.getBoundingClientRect();
+      const {width, height} = picker.getBoundingClientRect();
+      const below = rect.bottom + 4;
+      const top = below + height <= window.innerHeight - 8 ? below : rect.top - height - 4;
+      picker.style.left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8)) + 'px';
+      picker.style.top = Math.max(8, Math.min(top, window.innerHeight - height - 8)) + 'px';
+    }
+
+    openPicker = {button: btn, close};
+    btn.setAttribute('aria-expanded', 'true');
+    btn.setAttribute('aria-controls', picker.id);
     picker.style.position = 'fixed';
-    picker.style.left = left + 'px';
-    picker.style.top = top + 'px';
+    picker.style.maxHeight = 'calc(100dvh - 16px)';
+    picker.style.overflowY = 'auto';
     document.body.appendChild(picker);
-    input.focus();
+    position();
+    input.focus({preventScroll: true});
     input.select();
 
-    // Close when clicking outside
-    setTimeout(() => {
-      document.addEventListener('click', function handler(e) {
-        if (!picker.contains(e.target) && e.target !== btn) {
-          closePickers();
-          document.removeEventListener('click', handler);
-        }
-      });
-    }, 0);
+    window.addEventListener('resize', position, options);
+    window.addEventListener('scroll', position, {...options, capture: true});
+    document.addEventListener('pointerdown', e => {
+      if (!picker.contains(e.target) && !btn.contains(e.target)) close(false);
+    }, options);
+    picker.addEventListener('keydown', e => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        close();
+      }
+    });
+    document.addEventListener('focusin', e => {
+      if (!picker.contains(e.target) && !btn.contains(e.target)) close(false);
+    }, options);
+    // The board replaces the trigger on refresh; keep the open form and its draft.
+    document.addEventListener('htmx:afterSwap', () => {
+      if (btn.isConnected) return;
+      const replacement = Array.from(document.querySelectorAll('.sailing-item[open]')).find(row =>
+        row.dataset.vessel === vesselName && row.dataset.departure === departure && row.dataset.terminal === terminal
+      )?.querySelector('.alert-btn:not(.report-btn)');
+      if (!replacement) return close(false);
+      btn = replacement;
+      openPicker.button = btn;
+      btn.setAttribute('aria-expanded', 'true');
+      btn.setAttribute('aria-controls', picker.id);
+      position();
+    }, options);
   };
 
   // ——— UI: Update bell states ———
@@ -307,7 +355,7 @@
     document.querySelectorAll('.sailing-item').forEach((item) => {
       const vessel = item.dataset.vessel;
       const departure = item.dataset.departure;
-      const btn = item.querySelector('.alert-btn');
+      const btn = item.querySelector('.alert-btn:not(.report-btn)');
       if (!btn || !vessel || !departure) return;
 
       const hasAlert = alerts.some(
@@ -315,6 +363,11 @@
           a.vesselName === vessel && a.departure === departure && !a.notified
       );
       btn.classList.toggle('alert-active', hasAlert);
+      const label = hasAlert ? 'Edit arrival alert' : 'Set arrival alert';
+      btn.querySelector('.alert-btn-label').textContent = label;
+      btn.title = label;
+      btn.setAttribute('aria-haspopup', 'dialog');
+      btn.setAttribute('aria-expanded', String(openPicker?.button === btn));
     });
   }
 
@@ -325,6 +378,7 @@
     if (!toast) {
       toast = document.createElement('div');
       toast.className = 'alert-toast';
+      toast.setAttribute('role', 'status');
       document.body.appendChild(toast);
     }
     toast.textContent = message;

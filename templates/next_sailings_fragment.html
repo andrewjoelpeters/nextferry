@@ -4,9 +4,10 @@
 {% for route in routes %}
 <div class="route-section" data-route="{{ route.route_name }}">
     <h3 class="route-title">{{ route.route_name }}</h3>
-    <div class="direction-toggle">
+    <div class="direction-toggle" role="group" aria-label="Departure terminal for {{ route.route_name }}">
+        <span class="from-label" aria-hidden="true">From</span>
         {% for schedule in route.schedules %}
-        <button class="direction-btn" data-terminal="{{ schedule.departing_terminal_name }}" data-origin="{{ schedule.departing_terminal_id }}">From {{ schedule.departing_terminal_name }}</button>
+        <button class="direction-btn" data-terminal="{{ schedule.departing_terminal_name }}" data-origin="{{ schedule.departing_terminal_id }}" aria-label="From {{ schedule.departing_terminal_name }}">{{ "Bainbridge" if schedule.departing_terminal_name == "Bainbridge Island" else schedule.departing_terminal_name }}</button>
         {% endfor %}
     </div>
     <div class="terminals-grid">
@@ -84,9 +85,20 @@
                             {% for line in sailing.vessel_detail_lines %}
                             <span class="detail-item{% if line.css_class %} {{ line.css_class }}{% endif %}">{{ line.text }}</span>
                             {% endfor %}
+                            {% if sailing.inbound_eta_display %}
+                            <dl class="leg-timeline">
+                                {% if sailing.inbound_left_display %}
+                                <dt>Left {{ sailing.inbound_origin }}</dt><dd>{{ sailing.inbound_left_display }}</dd>
+                                {% endif %}
+                                <dt>{{ schedule.departing_terminal_name }} arrival</dt><dd>~{{ sailing.inbound_eta_display }}</dd>
+                                <dt>Est. departure</dt><dd>{{ sailing.estimated_departure }}</dd>
+                            </dl>
+                            {% else %}
                             {% for line in sailing.inbound_detail_lines %}
                             <span class="detail-item{% if line.css_class %} {{ line.css_class }}{% endif %}">{{ line.text }}</span>
                             {% endfor %}
+                            {% endif %}
+                            <div class="drive-details">
                             {% if sailing.capacity and sailing.capacity.total %}
                                 {% if sailing.departed %}
                             <span class="detail-item">Cars on board: {{ sailing.capacity.cars_on_board }} / {{ sailing.capacity.total }} cars</span>
@@ -105,8 +117,20 @@
                             {% if sailing.fill_risk and not (sailing.space_outlook and sailing.space_outlook.label) %}
                             <span class="detail-item fill-risk fill-risk-{{ sailing.fill_risk.risk_level }}" data-live-space>{{ sailing.fill_risk.label }}</span>
                             {% endif %}
+                            </div>
                             {% if show_actions %}
                             <div class="sailing-actions">
+                            {% if sailing.vessel_name %}
+                                <button class="alert-btn"
+                                        onclick="openAlertPicker(this)"
+                                        title="Set arrival alert">
+                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>
+                                        <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+                                    </svg>
+                                    <span class="alert-btn-label">Set arrival alert</span>
+                                </button>
+                            {% endif %}
                                 <form method="post" action="{{ report_url | default('/report-prediction-error') }}">
                                     <input type="hidden" name="route_name" value="{{ route.route_name }}">
                                     <input type="hidden" name="departing_terminal" value="{{ schedule.departing_terminal_name }}">
@@ -126,17 +150,6 @@
                                         <span class="alert-btn-label">Report prediction issue</span>
                                     </button>
                                 </form>
-                            {% if sailing.vessel_name %}
-                                <button class="alert-btn"
-                                        onclick="openAlertPicker(this)"
-                                        title="Set arrival alert">
-                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                        <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>
-                                        <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
-                                    </svg>
-                                    <span class="alert-btn-label">Set arrival alert</span>
-                                </button>
-                            {% endif %}
                             </div>
                             {% endif %}
                         </div>

@@ -182,7 +182,7 @@ class EtaBoundedTrace(BaseModel):
         arrival_source = " (WSDOT)" if self.arrival_source == "wsdot_eta" else ""
         delay_label = f" (+{self.delay_minutes} min)" if self.delay_minutes > 0 else ""
         return (
-            f"Arrives at {self.arriving_terminal_name} · Est. "
+            f"Arrives {self.arriving_terminal_name} · Est. "
             f"{_fmt(self.predicted_arrival)}{arrival_source}. "
             f"Departs · Est. {_fmt(self.predicted_departure)}{delay_label}"
         )

@@ -59,9 +59,9 @@
                             <div class="sailing-readings">
                                 <div class="sailing-row-status">
                                     {% if sailing.inbound_eta_display %}
-                                    <span class="vessel-status vessel-en_route">Arrives at {{ schedule.departing_terminal_name|replace('Bainbridge Island', 'Bainbridge') }} · Est. {{ sailing.inbound_eta_display }}</span>
+                                    <span class="vessel-status vessel-en_route">Arrives {{ schedule.departing_terminal_name|replace('Bainbridge Island', 'Bainbridge') }} · Est. {{ sailing.inbound_eta_display }}</span>
                                     {% elif sailing.vessel_info and sailing.vessel_info.vessel_status %}
-                                    <span class="vessel-status vessel-{{ sailing.vessel_info.vessel_status_key }}{% if sailing.vessel_info.overdue %} vessel-overdue{% endif %}">{% if sailing.vessel_info.overdue %}Overdue{% elif sailing.vessel_info.vessel_status_key == 'en_route' and sailing.vessel_info.eta %}Arrives at {{ schedule.departing_terminal_name|replace('Bainbridge Island', 'Bainbridge') }} · Est. {{ sailing.vessel_info.eta }}{% else %}{{ sailing.vessel_info.vessel_status }}{% endif %}</span>
+                                    <span class="vessel-status vessel-{{ sailing.vessel_info.vessel_status_key }}{% if sailing.vessel_info.overdue %} vessel-overdue{% endif %}">{% if sailing.vessel_info.overdue %}Overdue{% elif sailing.vessel_info.vessel_status_key == 'en_route' and sailing.vessel_info.eta %}Arrives {{ schedule.departing_terminal_name|replace('Bainbridge Island', 'Bainbridge') }} · Est. {{ sailing.vessel_info.eta }}{% else %}{{ sailing.vessel_info.vessel_status }}{% endif %}</span>
                                     {% endif %}
                                 </div>
                                 {% if outlook and outlook.label == 'Cancelled' %}
@@ -92,7 +92,7 @@
                                 {% if sailing.inbound_left_display %}
                                 <dt>Departed {{ sailing.inbound_origin|replace('Bainbridge Island', 'Bainbridge') }}</dt><dd>{{ sailing.inbound_left_display }}</dd>
                                 {% endif %}
-                                <dt>Arrives at {{ schedule.departing_terminal_name|replace('Bainbridge Island', 'Bainbridge') }}</dt><dd>Est. {{ sailing.inbound_eta_display }}</dd>
+                                <dt>Arrives {{ schedule.departing_terminal_name|replace('Bainbridge Island', 'Bainbridge') }}</dt><dd>Est. {{ sailing.inbound_eta_display }}</dd>
                                 <dt>Departs {{ schedule.departing_terminal_name|replace('Bainbridge Island', 'Bainbridge') }}</dt><dd>Est. {{ sailing.estimated_departure }}</dd>
                             </dl>
                             {% else %}

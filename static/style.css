@@ -158,9 +158,9 @@ header h1 { font-size: var(--text-base); color: var(--ocean-deep); letter-spacin
 }
 
 .route-heading {
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) max-content;
     align-items: center;
-    justify-content: space-between;
     gap: .5rem;
     padding: .25rem var(--lg);
     border-bottom: 1px solid #dce3e9;
@@ -172,7 +172,7 @@ header h1 { font-size: var(--text-base); color: var(--ocean-deep); letter-spacin
     letter-spacing: -.02em;
 }
 .route-heading h2 span { color: #687d90; font-weight: 400; }
-.route-actions { display: flex; align-items: center; gap: .5rem; flex-shrink: 0; }
+.route-actions { display: grid; grid-auto-flow: column; align-items: center; gap: .5rem; white-space: nowrap; }
 .reverse-direction, .route-actions .full-timetable {
     display: inline-flex;
     align-items: center;

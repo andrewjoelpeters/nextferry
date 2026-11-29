@@ -113,7 +113,7 @@ class TestEnRouteDelayed:
         html = replay_client.get("/next-sailings").text
         assert "Est. 2:30 PM" in html and "10 min late" in html
         assert "<dt>Departed Seattle</dt><dd>1:15 PM</dd>" in html
-        assert "<dt>Arrives at Bainbridge</dt><dd>Est. 2:20 PM</dd>" in html
+        assert "<dt>Arrives Bainbridge</dt><dd>Est. 2:20 PM</dd>" in html
         assert "<dt>Departs Bainbridge</dt><dd>Est. 2:30 PM</dd>" in html
         predictions = replay_client.get("/debug/predictions").json()["70"]["sailings"]
         returning = next(

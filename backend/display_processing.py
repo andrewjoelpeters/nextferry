@@ -171,7 +171,7 @@ def _build_inbound_detail_lines(
             eta_str = fmt(sailing.inbound_vessel_eta)
             arriving = departing_terminal_name
         if eta_str:
-            line += f". Arrives at {arriving} · Est. {eta_str}"
+            line += f". Arrives {arriving} · Est. {eta_str}"
 
         lines.append({"text": line, "css_class": ""})
 

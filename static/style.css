@@ -747,6 +747,7 @@ header h1 {
 }
 
 .ferry-marker {
+    filter: drop-shadow(0 0 1px white) drop-shadow(0 1px 2px #334b60);
     cursor: pointer;
 }
 
@@ -942,7 +943,7 @@ header h1 {
     inset: 2px 4px;
     transform: rotate(var(--heading));
     border: 0;
-    background: #83cfff;
+    background: #185385;
 }
 .pin-at-dock { background: #edb958; border-radius: 2px; }
 .pin-off-service { background: #87929d; border-radius: 50%; }

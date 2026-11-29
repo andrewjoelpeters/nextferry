@@ -38,6 +38,8 @@ class Vessel(BaseModel):
     # delay as timedelta, added in next_sailings.py (not provided by WSDOT)
     delay: timedelta | None = None
 
+    completed_departure: datetime | None = Field(default=None, exclude=True)
+
     # EtaBasis: Optional[str]
     route_name: list[str] = Field(alias="OpRouteAbbrev")
 

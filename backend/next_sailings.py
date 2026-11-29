@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 from backend.config import CROSSING_TIME_MINUTES, ROUTES
 
-from .database import get_docked_since
+from .database import confirmed_departure, get_docked_since
 from .replay import PT, current_time
 from .serializers import (
     DirectionalSailing,
@@ -88,6 +88,12 @@ def get_vessels_with_delays():
     vessel_positions = get_vessel_positions()
     now = current_time()
     for v in vessel_positions:
+        v.completed_departure = None
+        if v.in_service and v.at_dock and v.scheduled_departure:
+            v.completed_departure = confirmed_departure(v, now)
+            if v.completed_departure:
+                v.delay = v.completed_departure - v.scheduled_departure
+                continue
         vessel_delay = (
             v.left_dock - v.scheduled_departure
             if not v.at_dock
@@ -369,15 +375,15 @@ def _predict_assigned_sailings(sailings, vessel):
     # The schedule may be reused with updated vessel observations on the next poll.
     trips = [trip.model_copy() for trip in sailings[current_index:]]
     current = trips[0]
-    current.departed = not vessel.at_dock
-    current.vessel_at_dock = vessel.at_dock
-    current.vessel_left_dock = (
+    current.departed = vessel.completed_departure is not None or not vessel.at_dock
+    current.vessel_at_dock = None if vessel.completed_departure else vessel.at_dock
+    current.vessel_left_dock = vessel.completed_departure or (
         vessel.left_dock
         if current.departed and vessel.left_dock and vessel.left_dock <= now
         else None
     )
-    current.vessel_eta = vessel.eta
-    if vessel.at_dock and (not vessel.eta or vessel.eta > now):
+    current.vessel_eta = None if vessel.completed_departure else vessel.eta
+    if current.vessel_at_dock and (not vessel.eta or vessel.eta > now):
         current.vessel_docked_since = get_docked_since(
             vessel.vessel_id, vessel.scheduled_departure.isoformat()
         )
@@ -386,7 +392,7 @@ def _predict_assigned_sailings(sailings, vessel):
         propigate_delays(
             vessel.delay,
             [current],
-            reason="at_dock_delay" if vessel.at_dock else "en_route_delay",
+            reason="at_dock_delay" if current.vessel_at_dock else "en_route_delay",
         )
 
     route = _route_abbrev_for_terminal(current.departing_terminal_id)

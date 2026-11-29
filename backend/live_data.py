@@ -16,6 +16,14 @@ def build_ferry_data(vessels: list[Vessel]) -> list[dict[str, Any]]:
     for v in vessels:
         data = v.model_dump(mode="json", by_alias=True)
 
+        if v.completed_departure:
+            data.update(
+                CompletedAssignmentDeparture=v.completed_departure.isoformat(),
+                DockedSince=None, DelayMinutes=None, PredictedDeparture=None,
+            )
+            result.append(data)
+            continue
+
         # Only a past ETA can describe a docking that already happened.
         if v.at_dock and (v.eta is None or v.eta > now) and v.scheduled_departure:
             docked_since = get_docked_since(

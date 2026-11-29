@@ -203,10 +203,7 @@ function showFerryDetails(ferry) {
     const delay = ferry.DelayMinutes;
     const events = [];
     let scheduleInTimeline = false;
-    if (ferry.CompletedAssignmentDeparture) {
-        events.push({label: origin ? 'Departed ' + origin : 'Departed',
-            time: timeFormat.format(Date.parse(ferry.CompletedAssignmentDeparture)), kind: 'observed'});
-    } else if (ferry.AtDock) {
+    if (ferry.AtDock) {
         // WSDOT retains the arrival from the previous leg while the boat is docked.
         const docked = eta <= asOf ? eta : Date.parse(ferry.DockedSince);
         if (docked <= asOf) {

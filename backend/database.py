@@ -107,9 +107,6 @@ def init_db():
             CREATE INDEX IF NOT EXISTS idx_snapshot_docking
                 ON vessel_snapshots(vessel_id, scheduled_departure, collected_at)
                 WHERE at_dock = 1;
-            CREATE INDEX IF NOT EXISTS idx_confirmed_departure
-                ON vessel_snapshots(vessel_id, scheduled_departure)
-                WHERE in_service = 1 AND at_dock = 0;
             CREATE TABLE IF NOT EXISTS sailing_event_progress (
                 singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
                 last_snapshot_id INTEGER NOT NULL
@@ -436,37 +433,6 @@ def get_turnaround_minutes(vessel_id: int, scheduled_departure: str) -> float | 
         return None
     finally:
         conn.close()
-
-
-def confirmed_departure(vessel, as_of: datetime) -> datetime | None:
-    """Resolve a docked assignment only from an earlier, matching underway report."""
-    try:
-        conn = get_connection()
-        try:
-            row = conn.execute(
-                """
-                SELECT left_dock FROM vessel_snapshots
-                WHERE vessel_id = ? AND scheduled_departure = ?
-                  AND departing_terminal_id = ? AND arriving_terminal_id = ?
-                  AND in_service = 1 AND at_dock = 0
-                  AND unixepoch(collected_at) < ?
-                  AND unixepoch(left_dock) BETWEEN unixepoch(scheduled_departure) - 300
-                                               AND unixepoch(collected_at)
-                ORDER BY unixepoch(collected_at) DESC LIMIT 1
-                """,
-                (
-                    vessel.vessel_id,
-                    vessel.scheduled_departure.isoformat(),
-                    vessel.departing_terminal_id,
-                    vessel.arriving_terminal_id,
-                    int(as_of.timestamp()),
-                ),
-            ).fetchone()
-            return datetime.fromisoformat(row[0]) if row else None
-        finally:
-            conn.close()
-    except sqlite3.OperationalError:
-        return None
 
 
 def get_docked_since(vessel_id: int, scheduled_departure: str) -> datetime | None:

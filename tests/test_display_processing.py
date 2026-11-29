@@ -137,6 +137,18 @@ class TestProcessRoutesForDisplay:
         displayed = result[0]["schedules"][0]["sailings"]
         assert len(displayed) == 3
 
+    def test_board_orders_by_expected_departure_before_selecting_three(self):
+        route = _make_route(
+            [
+                _make_sailing(5, "Delayed", delay=45),
+                _make_sailing(15, "First"),
+                _make_sailing(25, "Second"),
+                _make_sailing(35, "Third"),
+            ]
+        )
+        displayed = process_routes_for_display([route])[0]["schedules"][0]["sailings"]
+        assert [s["vessel_name"] for s in displayed] == ["First", "Second", "Third"]
+
     def test_delay_formatting(self):
         route = _make_route([_make_sailing(30, delay=5)])
         result = process_routes_for_display([route])

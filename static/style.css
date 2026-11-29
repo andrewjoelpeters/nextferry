@@ -1026,16 +1026,46 @@ header h1 { font-size: var(--text-base); color: var(--ocean-deep); letter-spacin
 }
 
 
-.leg-timeline {
+.leg-timeline { max-width: 34rem; margin: .15rem 0 0; }
+.leg-event {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: baseline;
-    gap: .35rem 1rem;
-    max-width: 34rem;
-    margin: .15rem 0 0;
+    gap: .5rem;
+    position: relative;
+    padding: .12rem 0 .12rem 1rem;
 }
-.leg-timeline dd { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.leg-timeline dt:last-of-type, .leg-timeline dd:last-of-type { font-weight: 650; color: var(--ocean-midnight); }
+.leg-event::before {
+    content: "";
+    position: absolute;
+    top: .61rem;
+    left: 0;
+    width: .44rem;
+    height: .44rem;
+    border: 1.5px solid #506d80;
+    border-radius: 50%;
+}
+.leg-event.observed::before { background: #506d80; }
+.leg-event:not(:last-child)::after {
+    content: "";
+    position: absolute;
+    left: .19rem;
+    top: 1.05rem;
+    bottom: -.61rem;
+    border-left: 1px solid #b5c6d1;
+}
+.leg-event dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.departure-event { font-weight: 650; color: var(--ocean-midnight); }
+/* Keep the disclosure name intact when the same time is visible in its timeline. */
+.sailing-item[open] .departure-clock[data-in-timeline] strong,
+.sailing-item[open] .timeline-arrival {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
 .drive-details:not(:has(> *)) { display: none; }
 .drive-details { margin-top: .5rem; }
 .sailing-detail-heading {

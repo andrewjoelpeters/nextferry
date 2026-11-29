@@ -46,7 +46,9 @@
                             {% else %}
                             <div class="sailing-row-main">
                                 <span class="time-until-prominent">{{ sailing.time_until }}</span>
-                                <span class="departure-clock"{% if sailing.has_delay %} data-level="{{ 'early' if sailing.delay_minutes < 0 else 'major' if sailing.delay_minutes >= 20 else 'moderate' if sailing.delay_minutes >= 10 else 'minor' }}"{% endif %}>
+                                {% set timeline_departure = sailing.estimated_departure if sailing.inbound_eta_display else sailing.vessel_info.predicted_departure if sailing.vessel_info else none %}
+                                {% set summary_departure = sailing.estimated_departure if sailing.has_delay else sailing.scheduled_time %}
+                                <span class="departure-clock"{% if timeline_departure and timeline_departure == summary_departure %} data-in-timeline{% endif %}{% if sailing.has_delay %} data-level="{{ 'early' if sailing.delay_minutes < 0 else 'major' if sailing.delay_minutes >= 20 else 'moderate' if sailing.delay_minutes >= 10 else 'minor' }}"{% endif %}>
                                     {% if sailing.has_delay %}
                                     <strong>Est. {{ sailing.estimated_departure }}</strong>
                                     <small><span class="delay-offset">{{ sailing.delay_minutes | abs }} min {{ 'late' if sailing.delay_minutes > 0 else 'early' }}</span></small>
@@ -59,7 +61,7 @@
                             <div class="sailing-readings">
                                 <div class="sailing-row-status">
                                     {% if sailing.inbound_eta_display %}
-                                    <span class="vessel-status vessel-en_route">Arrives {{ schedule.departing_terminal_name|replace('Bainbridge Island', 'Bainbridge') }} · Est. {{ sailing.inbound_eta_display }}</span>
+                                    <span class="vessel-status vessel-en_route timeline-arrival">Arrives {{ schedule.departing_terminal_name|replace('Bainbridge Island', 'Bainbridge') }} · Est. {{ sailing.inbound_eta_display }}</span>
                                     {% elif sailing.vessel_info and sailing.vessel_info.vessel_status %}
                                     <span class="vessel-status vessel-{{ sailing.vessel_info.vessel_status_key }}{% if sailing.vessel_info.overdue %} vessel-overdue{% endif %}">{% if sailing.vessel_info.overdue %}Overdue{% elif sailing.vessel_info.vessel_status_key == 'en_route' and sailing.vessel_info.eta %}Arrives {{ schedule.departing_terminal_name|replace('Bainbridge Island', 'Bainbridge') }} · Est. {{ sailing.vessel_info.eta }}{% else %}{{ sailing.vessel_info.vessel_status }}{% endif %}</span>
                                     {% endif %}
@@ -92,13 +94,14 @@
                             <dl class="leg-timeline">
                                 {% if sailing.inbound_eta_display %}
                                 {% if sailing.inbound_left_display %}
-                                <dt>Departed {{ sailing.inbound_origin|replace('Bainbridge Island', 'Bainbridge') }}</dt><dd>{{ sailing.inbound_left_display }}</dd>
+                                <div class="leg-event observed"><dt>Departed {{ sailing.inbound_origin|replace('Bainbridge Island', 'Bainbridge') }}</dt><dd>{{ sailing.inbound_left_display }}</dd></div>
                                 {% endif %}
-                                <dt>Arrives {{ schedule.departing_terminal_name|replace('Bainbridge Island', 'Bainbridge') }}</dt><dd>Est. {{ sailing.inbound_eta_display }}</dd>
-                                <dt>Departs {{ schedule.departing_terminal_name|replace('Bainbridge Island', 'Bainbridge') }}</dt><dd>Est. {{ sailing.estimated_departure }}</dd>
+                                <div class="leg-event"><dt>Arrives {{ schedule.departing_terminal_name|replace('Bainbridge Island', 'Bainbridge') }}</dt><dd>Est. {{ sailing.inbound_eta_display }}</dd></div>
+                                <div class="leg-event departure-event"><dt>Departs {{ schedule.departing_terminal_name|replace('Bainbridge Island', 'Bainbridge') }}</dt><dd>Est. {{ sailing.estimated_departure }}</dd></div>
                                 {% else %}
                                 {% for event, time in sailing.vessel_events %}
-                                <dt>{{ event|replace('Bainbridge Island', 'Bainbridge') }}</dt><dd>{{ time }}</dd>
+                                {% set predicts_departure = loop.last and sailing.vessel_info.vessel_status_key == 'at_dock' and sailing.vessel_info.predicted_departure %}
+                                <div class="leg-event {{ 'departure-event' if predicts_departure else 'observed' }}"><dt>{{ event|replace('Bainbridge Island', 'Bainbridge') }}</dt><dd>{{ time }}</dd></div>
                                 {% endfor %}
                                 {% endif %}
                             </dl>

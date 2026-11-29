@@ -247,6 +247,21 @@ def _space_outlook(row, delayed):
     return {"label": label, "history": historical, "detail": detail}
 
 
+def _departure_estimate(sailing):
+    if sailing.scheduled_departure is None:
+        return None
+    return sailing.scheduled_departure + timedelta(
+        minutes=sailing.delay_in_minutes or 0
+    )
+
+
+def _departure_order(sailing):
+    estimate = _departure_estimate(sailing)
+    if estimate is None:
+        return float("inf")
+    return (estimate if estimate.tzinfo else estimate.replace(tzinfo=PT)).timestamp()
+
+
 def process_routes_for_display(
     routes_data: list[RouteSchedule],
     space_lookup: dict[tuple[int, int, str, str], dict] | None = None,
@@ -264,18 +279,13 @@ def process_routes_for_display(
 
             # Show departed sailings + next 3 upcoming
             departed = [s for s in schedule.times if s.departed]
-            upcoming = [s for s in schedule.times if not s.departed][:3]
+            upcoming = sorted(
+                (s for s in schedule.times if not s.departed), key=_departure_order
+            )[:3]
             visible_sailings = departed + upcoming
 
             for sailing in visible_sailings:
-                # Calculate estimated departure
-                estimated_departure = None
-                if sailing.scheduled_departure:
-                    estimated_departure = sailing.scheduled_departure
-                    if sailing.delay_in_minutes:
-                        estimated_departure += timedelta(
-                            minutes=sailing.delay_in_minutes
-                        )
+                estimated_departure = _departure_estimate(sailing)
 
                 # Use estimated departure for time_until
                 time_until, base_status = format_time_until(

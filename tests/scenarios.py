@@ -271,7 +271,8 @@ def scenario_en_route_delayed():
     """Vessel en route Seattle→Bainbridge with a 5-minute delay.
 
     LeftDock(13:15) - ScheduledDeparture(13:10) = 5 min delay.
-    The next Bainbridge departure is scheduled for its 14:20 arrival.
+    Spokane departs Bainbridge at 14:05. Walla Walla arrives at 14:20,
+    the scheduled time of its own return sailing.
     """
     now = _now()
     sched = now.replace(hour=13, minute=10)
@@ -279,11 +280,27 @@ def scenario_en_route_delayed():
     eta = now + timedelta(minutes=20)  # 14:20
     schedule = _sea_bi_schedule(now)
     seattle, bainbridge = schedule["TerminalCombos"]
-    # Both vessels alternate shores. Walla Walla leaves Seattle at 13:10;
-    # its 14:20 sailing departs Bainbridge, as does Spokane's at 14:55.
-    slots = list(zip(seattle["Times"], bainbridge["Times"], strict=True))
-    seattle["Times"] = [trip for pair in slots[1::2] for trip in pair]
-    bainbridge["Times"] = [trip for pair in slots[::2] for trip in pair]
+    spokane_departure = now.replace(hour=14, minute=5)
+    # Give each boat its own round trip. Spokane's Seattle leg precedes its
+    # reported 13:45 docking at Bainbridge and its assigned 14:05 departure.
+    seattle["Times"] = []
+    bainbridge["Times"] = []
+    for cycle in range(-3, 5):
+        offset = timedelta(minutes=120 * cycle)
+        seattle["Times"].extend(
+            [
+                _make_sailing(
+                    now.replace(hour=12, minute=55) + offset, "Spokane", 2, 62, [5]
+                ),
+                _make_sailing(sched + offset, "Walla Walla", 1, 70, [5]),
+            ]
+        )
+        bainbridge["Times"].extend(
+            [
+                _make_sailing(spokane_departure + offset, "Spokane", 2, 62, [5]),
+                _make_sailing(eta + offset, "Walla Walla", 1, 70, [5]),
+            ]
+        )
     return _scenario(
         vessels=[
             _vessel(
@@ -315,7 +332,7 @@ def scenario_en_route_delayed():
                 True,
                 None,
                 now - timedelta(minutes=15),
-                now.replace(hour=14, minute=55),
+                spokane_departure,
                 "sea-bi",
             ),
         ],

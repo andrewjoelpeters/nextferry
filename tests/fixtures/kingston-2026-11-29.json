@@ -1,0 +1,196 @@
+{
+  "vessels": [
+    {
+      "VesselID": 30,
+      "VesselName": "Spokane",
+      "DepartingTerminalID": 8,
+      "DepartingTerminalName": "Edmonds",
+      "DepartingTerminalAbbrev": "EDM",
+      "ArrivingTerminalID": 12,
+      "ArrivingTerminalName": "Kingston",
+      "ArrivingTerminalAbbrev": "KIN",
+      "Latitude": 47.81343,
+      "Longitude": -122.385792,
+      "Speed": 0,
+      "Heading": 107,
+      "InService": true,
+      "AtDock": true,
+      "LeftDock": null,
+      "Eta": null,
+      "ScheduledDeparture": "/Date(1795988100000-0800)/",
+      "TimeStamp": "/Date(1795988034000-0800)/",
+      "OpRouteAbbrev": [
+        "ed-king"
+      ],
+      "VesselPositionNum": 1
+    },
+    {
+      "VesselID": 36,
+      "VesselName": "Walla Walla",
+      "DepartingTerminalID": 12,
+      "DepartingTerminalName": "Kingston",
+      "DepartingTerminalAbbrev": "KIN",
+      "ArrivingTerminalID": 8,
+      "ArrivingTerminalName": "Edmonds",
+      "ArrivingTerminalAbbrev": "EDM",
+      "Latitude": 47.794152,
+      "Longitude": -122.492143,
+      "Speed": 5.3,
+      "Heading": 118,
+      "InService": true,
+      "AtDock": false,
+      "LeftDock": "/Date(1795987988000-0800)/",
+      "Eta": null,
+      "ScheduledDeparture": "/Date(1795987800000-0800)/",
+      "TimeStamp": "/Date(1795988037000-0800)/",
+      "OpRouteAbbrev": [
+        "ed-king"
+      ],
+      "VesselPositionNum": 2
+    }
+  ],
+  "sailing_space": [
+    {
+      "TerminalID": 12,
+      "TerminalName": "Kingston",
+      "DepartingSpaces": [
+        {
+          "Departure": "/Date(1795987800000-0800)/",
+          "IsCancelled": false,
+          "VesselID": 36,
+          "VesselName": "Walla Walla",
+          "MaxSpaceCount": 186,
+          "SpaceForArrivalTerminals": [
+            {
+              "TerminalID": 8,
+              "TerminalName": "Edmonds",
+              "ReservableSpaceCount": null,
+              "DisplayDriveUpSpace": true,
+              "DriveUpSpaceCount": 0,
+              "MaxSpaceCount": 186
+            }
+          ]
+        },
+        {
+          "Departure": "/Date(1795991400000-0800)/",
+          "IsCancelled": false,
+          "VesselID": 30,
+          "VesselName": "Spokane",
+          "MaxSpaceCount": 186,
+          "SpaceForArrivalTerminals": [
+            {
+              "TerminalID": 8,
+              "TerminalName": "Edmonds",
+              "ReservableSpaceCount": null,
+              "DisplayDriveUpSpace": true,
+              "DriveUpSpaceCount": 158,
+              "MaxSpaceCount": 186
+            }
+          ]
+        },
+        {
+          "Departure": "/Date(1795993800000-0800)/",
+          "IsCancelled": false,
+          "VesselID": 36,
+          "VesselName": "Walla Walla",
+          "MaxSpaceCount": 186,
+          "SpaceForArrivalTerminals": [
+            {
+              "TerminalID": 8,
+              "TerminalName": "Edmonds",
+              "ReservableSpaceCount": null,
+              "DisplayDriveUpSpace": true,
+              "DriveUpSpaceCount": 186,
+              "MaxSpaceCount": 186
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "schedules": {
+    "6": {
+      "TerminalCombos": [
+        {
+          "DepartingTerminalID": 8,
+          "DepartingTerminalName": "Edmonds",
+          "ArrivingTerminalID": 12,
+          "ArrivingTerminalName": "Kingston",
+          "SailingNotes": "",
+          "Times": [
+            {
+              "DepartingTime": "/Date(1795984800000-0800)/",
+              "ArrivingTime": null,
+              "VesselName": "Walla Walla",
+              "VesselPositionNum": 2
+            },
+            {
+              "DepartingTime": "/Date(1795988100000-0800)/",
+              "ArrivingTime": null,
+              "VesselName": "Spokane",
+              "VesselPositionNum": 1
+            },
+            {
+              "DepartingTime": "/Date(1795991100000-0800)/",
+              "ArrivingTime": null,
+              "VesselName": "Walla Walla",
+              "VesselPositionNum": 2
+            },
+            {
+              "DepartingTime": "/Date(1795994100000-0800)/",
+              "ArrivingTime": null,
+              "VesselName": "Spokane",
+              "VesselPositionNum": 1
+            },
+            {
+              "DepartingTime": "/Date(1795996500000-0800)/",
+              "ArrivingTime": null,
+              "VesselName": "Walla Walla",
+              "VesselPositionNum": 2
+            }
+          ]
+        },
+        {
+          "DepartingTerminalID": 12,
+          "DepartingTerminalName": "Kingston",
+          "ArrivingTerminalID": 8,
+          "ArrivingTerminalName": "Edmonds",
+          "SailingNotes": "<p><a href=\"https://tinyurl.com/mptshczh\" target=\"_blank\" rel=\"noopener noreferrer\">Boarding pass required for vehicles</a> on weekends and during holiday weeks, 8 a.m.\u20138 p.m. to hold your place in line at Kingston. Ferry tickets sold separately.</p>",
+          "Times": [
+            {
+              "DepartingTime": "/Date(1795985100000-0800)/",
+              "ArrivingTime": null,
+              "VesselName": "Spokane",
+              "VesselPositionNum": 1
+            },
+            {
+              "DepartingTime": "/Date(1795987800000-0800)/",
+              "ArrivingTime": null,
+              "VesselName": "Walla Walla",
+              "VesselPositionNum": 2
+            },
+            {
+              "DepartingTime": "/Date(1795991400000-0800)/",
+              "ArrivingTime": null,
+              "VesselName": "Spokane",
+              "VesselPositionNum": 1
+            },
+            {
+              "DepartingTime": "/Date(1795993800000-0800)/",
+              "ArrivingTime": null,
+              "VesselName": "Walla Walla",
+              "VesselPositionNum": 2
+            },
+            {
+              "DepartingTime": "/Date(1795996800000-0800)/",
+              "ArrivingTime": null,
+              "VesselName": "Spokane",
+              "VesselPositionNum": 1
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "captured_at": "2026-11-29T13:34:08.396700-08:00"
+}

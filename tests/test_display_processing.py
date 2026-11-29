@@ -2,6 +2,8 @@ from datetime import datetime, timedelta
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from backend.display_processing import process_routes_for_display
 from backend.serializers import DirectionalSchedule, RouteSailing, RouteSchedule
 
@@ -250,119 +252,6 @@ class TestProcessRoutesForDisplay:
         displayed = result[0]["schedules"][0]["sailings"][0]
         assert displayed["fill_risk"] is None
 
-    def test_inbound_at_dock_shows_predicted_departure_when_delayed(self):
-        """When inbound vessel is at dock with a delay, the detail line should reflect
-        the adjusted departure time (scheduled + delay)."""
-        now = datetime.now(PT)
-        inbound_sched = now + timedelta(minutes=5)
-        sailing = _make_sailing(60)
-        sailing.inbound_vessel_name = "Wenatchee"
-        sailing.inbound_vessel_at_dock = True
-        sailing.inbound_vessel_from_terminal = "Bainbridge Island"
-        sailing.inbound_vessel_scheduled_departure = inbound_sched
-        sailing.inbound_vessel_delay_minutes = 15
-
-        route = _make_route([sailing])
-        result = process_routes_for_display([route])
-
-        lines = result[0]["schedules"][0]["sailings"][0]["inbound_detail_lines"]
-        assert len(lines) >= 1
-        # Line 1: "Docked at Bainbridge Island. Departs · Est. HH:MM"
-        expected_predicted = (
-            (inbound_sched + timedelta(minutes=15)).strftime("%I:%M %p").lstrip("0")
-        )
-        assert "Bainbridge Island" in lines[0]["text"]
-        assert expected_predicted in lines[0]["text"]
-
-    def test_inbound_at_dock_no_delay_shows_scheduled_as_predicted(self):
-        """When inbound vessel is at dock with no delay, the scheduled departure is
-        shown directly in the detail line."""
-        now = datetime.now(PT)
-        inbound_sched = now + timedelta(minutes=10)
-        sailing = _make_sailing(60)
-        sailing.inbound_vessel_name = "Wenatchee"
-        sailing.inbound_vessel_at_dock = True
-        sailing.inbound_vessel_from_terminal = "Bainbridge Island"
-        sailing.inbound_vessel_scheduled_departure = inbound_sched
-
-        route = _make_route([sailing])
-        result = process_routes_for_display([route])
-
-        lines = result[0]["schedules"][0]["sailings"][0]["inbound_detail_lines"]
-        assert len(lines) >= 1
-        expected_scheduled = inbound_sched.strftime("%I:%M %p").lstrip("0")
-        assert "Bainbridge Island" in lines[0]["text"]
-        assert expected_scheduled in lines[0]["text"]
-
-    def test_inbound_at_dock_estimated_arrival_shown_in_detail_lines(self):
-        """When an inbound at-dock vessel has an EtaBoundedTrace with estimated_crossing,
-        inbound_detail_lines includes a second line with the estimate label."""
-        from backend.serializers import EtaBoundedTrace
-
-        now = datetime.now(PT)
-        inbound_sched = now + timedelta(minutes=10)
-        estimated_arr = now + timedelta(minutes=45)
-        est_dep = now + timedelta(minutes=55)
-        sailing = _make_sailing(60)
-        sailing.inbound_vessel_name = "Wenatchee"
-        sailing.inbound_vessel_at_dock = True
-        sailing.inbound_vessel_from_terminal = "Bainbridge Island"
-        sailing.inbound_vessel_scheduled_departure = inbound_sched
-        sailing.inbound_prediction_trace = EtaBoundedTrace(
-            current_delay_minutes=0,
-            predicted_arrival=estimated_arr,
-            arrival_source="estimated_crossing",
-            arriving_terminal_name="Seattle",
-            turnaround_minutes=9.3,
-            turnaround_source="p10_floor",
-            predicted_departure=est_dep,
-            delay_minutes=0,
-        )
-
-        route = _make_route([sailing])
-        result = process_routes_for_display([route])
-
-        lines = result[0]["schedules"][0]["sailings"][0]["inbound_detail_lines"]
-        assert len(lines) == 2
-        assert "Bainbridge Island" in lines[0]["text"]
-        # Second line should include the local estimate from the trace and include the predicted departure time
-        assert "Est." in lines[1]["text"] and "(WSDOT)" not in lines[1]["text"]
-        est_dep_str = est_dep.strftime("%I:%M %p").lstrip("0")
-        assert est_dep_str in lines[1]["text"]
-
-    def test_inbound_at_dock_wsdot_eta_preferred_over_estimate(self):
-        """When EtaBoundedTrace has arrival_source=wsdot_eta, the arrival identifies WSDOT as the source."""
-        from backend.serializers import EtaBoundedTrace
-
-        now = datetime.now(PT)
-        inbound_sched = now + timedelta(minutes=10)
-        wsdot_arrival = now + timedelta(minutes=40)
-        est_dep = now + timedelta(minutes=50)
-        sailing = _make_sailing(60)
-        sailing.inbound_vessel_name = "Wenatchee"
-        sailing.inbound_vessel_at_dock = True
-        sailing.inbound_vessel_from_terminal = "Bainbridge Island"
-        sailing.inbound_vessel_scheduled_departure = inbound_sched
-        sailing.inbound_prediction_trace = EtaBoundedTrace(
-            current_delay_minutes=0,
-            predicted_arrival=wsdot_arrival,
-            arrival_source="wsdot_eta",
-            arriving_terminal_name="Seattle",
-            turnaround_minutes=9.3,
-            turnaround_source="p10_floor",
-            predicted_departure=est_dep,
-            delay_minutes=0,
-        )
-
-        route = _make_route([sailing])
-        result = process_routes_for_display([route])
-
-        lines = result[0]["schedules"][0]["sailings"][0]["inbound_detail_lines"]
-        assert len(lines) == 2
-        # Identify WSDOT as the arrival estimate source
-        assert "(WSDOT)" in lines[1]["text"]
-        assert "Departs · Est." in lines[1]["text"]
-
 
 class TestVesselEvents:
     def test_at_dock_pairs_events_and_times(self):
@@ -415,112 +304,113 @@ class TestVesselEvents:
         assert lines == []
 
 
-class TestBuildInboundDetailLines:
-    def test_at_dock_no_trace_falls_back_to_bridge_line(self):
-        from backend.display_processing import _build_inbound_detail_lines
+@pytest.mark.parametrize(
+    ("delay", "prefix", "outbound", "own"),
+    [
+        (0, "Scheduled", "2:00 PM", "3:15 PM"),
+        (10, "Est.", "2:10 PM", "3:25 PM"),
+    ],
+)
+def test_inbound_docked_events_use_card_departure_instead_of_trace_minimum(
+    delay, prefix, outbound, own
+):
+    from backend.serializers import EtaBoundedTrace
 
-        now = datetime.now(PT)
-        sailing = _make_sailing(60)
-        sailing.inbound_vessel_name = "Wenatchee"
-        sailing.inbound_vessel_at_dock = True
-        sailing.inbound_vessel_from_terminal = "Bainbridge Island"
-        sailing.inbound_vessel_scheduled_departure = now + timedelta(minutes=5)
+    scheduled = datetime(2026, 7, 2, 14, tzinfo=PT)
+    sailing = _make_sailing(60, delay=delay)
+    sailing.scheduled_departure = scheduled + timedelta(minutes=75)
+    sailing.inbound_vessel_name = "Wenatchee"
+    sailing.inbound_vessel_from_terminal = "Bainbridge Island"
+    sailing.inbound_vessel_at_dock = True
+    sailing.inbound_vessel_docked_at = scheduled - timedelta(minutes=15)
+    sailing.inbound_vessel_scheduled_departure = scheduled
+    sailing.inbound_vessel_delay_minutes = delay
+    arrival = scheduled + timedelta(minutes=35 + delay)
+    sailing.inbound_prediction_trace = EtaBoundedTrace(
+        current_delay_minutes=delay,
+        predicted_arrival=arrival,
+        arrival_source="estimated_crossing",
+        arriving_terminal_name="Seattle",
+        turnaround_minutes=9.3,
+        turnaround_source="p10_floor",
+        predicted_departure=arrival + timedelta(minutes=10),
+        delay_minutes=delay,
+    )
+    row = process_routes_for_display([_make_route([sailing])])[0]["schedules"][0][
+        "sailings"
+    ][0]
+    assert row["estimated_departure"] == own
+    assert row["inbound_events"] == [
+        {"label": "Docked Bainbridge Island", "time": "1:45 PM", "kind": "observed"},
+        {
+            "label": "Departs Bainbridge Island",
+            "time": f"{prefix} {outbound}",
+            "kind": "",
+        },
+        {
+            "label": "Arrives Seattle",
+            "time": f"Est. {arrival:%-I:%M %p}",
+            "kind": "",
+            "source": "estimated_crossing",
+        },
+        {
+            "label": "Departs Seattle",
+            "time": f"{prefix} {own}",
+            "kind": "departure-event",
+        },
+    ]
 
-        lines = _build_inbound_detail_lines(sailing, "Seattle", "10:45 AM", False)
-        assert len(lines) == 2
-        assert "Bainbridge Island" in lines[0]["text"]
-        # Fallback second line when no trace is available
-        assert "Seattle" in lines[1]["text"]
-        assert "10:45 AM" in lines[1]["text"]
 
-    def test_at_dock_with_estimated_crossing_trace_shows_est(self):
-        from backend.display_processing import _build_inbound_detail_lines
-        from backend.serializers import EtaBoundedTrace
+def test_inbound_docked_without_arrival_timestamp():
+    sailing = _make_sailing(60)
+    sailing.inbound_vessel_name = "Wenatchee"
+    sailing.inbound_vessel_at_dock = True
+    sailing.inbound_vessel_from_terminal = "Bainbridge Island"
+    row = process_routes_for_display([_make_route([sailing])])[0]["schedules"][0][
+        "sailings"
+    ][0]
+    assert row["inbound_events"] == [
+        {"label": "Docked Bainbridge Island", "time": "", "kind": "observed"},
+        {
+            "label": "Departs Seattle",
+            "time": f"Scheduled {row['scheduled_time']}",
+            "kind": "departure-event",
+        },
+    ]
 
-        now = datetime.now(PT)
-        est_arrival = now + timedelta(minutes=40)
-        est_dep = now + timedelta(minutes=50)
-        sailing = _make_sailing(60)
-        sailing.inbound_vessel_name = "Wenatchee"
-        sailing.inbound_vessel_at_dock = True
-        sailing.inbound_vessel_from_terminal = "Bainbridge Island"
-        sailing.inbound_vessel_scheduled_departure = now + timedelta(minutes=5)
-        sailing.inbound_prediction_trace = EtaBoundedTrace(
-            current_delay_minutes=0,
-            predicted_arrival=est_arrival,
-            arrival_source="estimated_crossing",
-            arriving_terminal_name="Seattle",
-            turnaround_minutes=9.3,
-            turnaround_source="p10_floor",
-            predicted_departure=est_dep,
-            delay_minutes=0,
+
+@pytest.mark.parametrize("has_eta", [True, False])
+def test_underway_timeline_preserves_observed_departure_without_an_eta(has_eta):
+    left = datetime(2026, 7, 2, 13, 15, tzinfo=PT)
+    sailing = _make_sailing(60, delay=5)
+    sailing.inbound_vessel_name = "Wenatchee"
+    sailing.inbound_vessel_at_dock = False
+    sailing.inbound_vessel_from_terminal = "Bainbridge Island"
+    sailing.inbound_vessel_left_dock = left
+    sailing.inbound_vessel_eta = left + timedelta(minutes=35) if has_eta else None
+    row = process_routes_for_display([_make_route([sailing])])[0]["schedules"][0][
+        "sailings"
+    ][0]
+    expected = [
+        {"label": "Departed Bainbridge Island", "time": "1:15 PM", "kind": "observed"}
+    ]
+    if has_eta:
+        expected.append(
+            {
+                "label": "Arrives Seattle",
+                "time": "Est. 1:50 PM",
+                "kind": "",
+                "source": "wsdot_eta",
+            }
         )
-
-        lines = _build_inbound_detail_lines(sailing, "Seattle", "10:45 AM", False)
-        assert len(lines) == 2
-        assert "Est." in lines[1]["text"] and "(WSDOT)" not in lines[1]["text"]
-        est_dep_str = est_dep.strftime("%I:%M %p").lstrip("0")
-        assert est_dep_str in lines[1]["text"]
-
-    def test_at_dock_with_wsdot_eta_trace_identifies_source(self):
-        from backend.display_processing import _build_inbound_detail_lines
-        from backend.serializers import EtaBoundedTrace
-
-        now = datetime.now(PT)
-        wsdot_arrival = now + timedelta(minutes=40)
-        est_dep = now + timedelta(minutes=50)
-        sailing = _make_sailing(60)
-        sailing.inbound_vessel_name = "Wenatchee"
-        sailing.inbound_vessel_at_dock = True
-        sailing.inbound_vessel_from_terminal = "Bainbridge Island"
-        sailing.inbound_vessel_scheduled_departure = now + timedelta(minutes=5)
-        sailing.inbound_prediction_trace = EtaBoundedTrace(
-            current_delay_minutes=0,
-            predicted_arrival=wsdot_arrival,
-            arrival_source="wsdot_eta",
-            arriving_terminal_name="Seattle",
-            turnaround_minutes=9.3,
-            turnaround_source="p10_floor",
-            predicted_departure=est_dep,
-            delay_minutes=0,
-        )
-
-        lines = _build_inbound_detail_lines(sailing, "Seattle", "10:45 AM", False)
-        assert len(lines) == 2
-        assert "(WSDOT)" in lines[1]["text"]
-
-    def test_en_route_uses_trace_predicted_arrival(self):
-        from backend.display_processing import _build_inbound_detail_lines
-        from backend.serializers import EtaBoundedTrace
-
-        now = datetime.now(PT)
-        left_time = now - timedelta(minutes=20)
-        eta_time = now + timedelta(minutes=15)
-        sailing = _make_sailing(60)
-        sailing.inbound_vessel_name = "Wenatchee"
-        sailing.inbound_vessel_at_dock = False
-        sailing.inbound_vessel_from_terminal = "Bainbridge Island"
-        sailing.inbound_vessel_left_dock = left_time
-        sailing.inbound_prediction_trace = EtaBoundedTrace(
-            current_delay_minutes=5,
-            predicted_arrival=eta_time,
-            arrival_source="wsdot_eta",
-            arriving_terminal_name="Seattle",
-            turnaround_minutes=9.3,
-            turnaround_source="p10_floor",
-            predicted_departure=eta_time + timedelta(minutes=9),
-            delay_minutes=5,
-        )
-
-        lines = _build_inbound_detail_lines(sailing, "Seattle", "10:45 AM", False)
-        assert len(lines) == 1
-        assert "Wenatchee" in lines[0]["text"]
-        assert "Bainbridge Island" in lines[0]["text"]
-        left_str = left_time.strftime("%I:%M %p").lstrip("0")
-        assert left_str in lines[0]["text"]
-        eta_str = eta_time.strftime("%I:%M %p").lstrip("0")
-        assert eta_str in lines[0]["text"]
-        assert "Seattle" in lines[0]["text"]
+    expected.append(
+        {
+            "label": "Departs Seattle",
+            "time": f"Est. {row['estimated_departure']}",
+            "kind": "departure-event",
+        }
+    )
+    assert row["inbound_events"] == expected
 
 
 def test_drive_on_outlook_in_sailing_row():

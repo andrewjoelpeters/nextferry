@@ -272,6 +272,7 @@ class RouteSailing(BaseModel):
     # Inbound vessel info (preceding sailing heading toward this departure terminal)
     inbound_vessel_name: str | None = None
     inbound_vessel_at_dock: bool | None = None
+    inbound_vessel_docked_at: datetime | None = None
     inbound_vessel_left_dock: datetime | None = None
     inbound_vessel_eta: datetime | None = None
     inbound_vessel_from_terminal: str | None = None
@@ -300,32 +301,7 @@ class DirectionalSailing(RouteSailing):
         )
 
     def to_route_sailing(self) -> RouteSailing:
-        return RouteSailing(
-            **self.model_dump(
-                include={
-                    "scheduled_departure",
-                    "delay_in_minutes",
-                    "vessel_name",
-                    "vessel_position_num",
-                    "departed",
-                    "prediction_trace",
-                    "vessel_at_dock",
-                    "vessel_left_dock",
-                    "vessel_eta",
-                    "vessel_delay_minutes",
-                    "vessel_docked_since",
-                    "inbound_vessel_name",
-                    "inbound_vessel_at_dock",
-                    "inbound_vessel_left_dock",
-                    "inbound_vessel_eta",
-                    "inbound_vessel_from_terminal",
-                    "inbound_vessel_scheduled_departure",
-                    "inbound_vessel_delay_minutes",
-                    "inbound_prediction_trace",
-                    "wsdot_note",
-                }
-            )
-        )
+        return RouteSailing(**self.model_dump(include=set(RouteSailing.model_fields)))
 
 
 class DirectionalSchedule(BaseModel):

@@ -7,7 +7,7 @@ from .database import get_departed_sailing_space
 from .fill_predictor import fill_predictor
 from .replay import PT, current_time
 from .serializers import EtaBoundedTrace, RouteSchedule
-from .utils import format_delay_text, format_time_until
+from .utils import format_delay_text, format_time_until, string_format_time
 
 logger = logging.getLogger(__name__)
 
@@ -49,85 +49,69 @@ def _vessel_events(
     return events
 
 
-def _build_inbound_detail_lines(
-    sailing,
-    departing_terminal_name: str,
-    estimated_departure: str,
-    departed: bool,
-) -> list[dict]:
-    """Build pre-formatted detail lines for the inbound vessel's live status.
+def _inbound_events(sailing, terminal, own_departure):
+    """Follow the incoming vessel to the departure shown on this sailing's card."""
+    if not sailing.inbound_vessel_name or sailing.departed:
+        return []
 
-    Uses ``sailing.inbound_prediction_trace`` (built by ``next_sailings.py``) so
-    the trace identifies the arrival estimate source.
-
-    Returns a list of dicts with keys:
-      - ``text``: the display string
-      - ``css_class``: optional extra CSS class(es) for the span (empty string = none)
-    """
-    lines: list[dict] = []
-    if not sailing.inbound_vessel_name:
-        return lines
-
-    def fmt(dt):
-        return dt.strftime("%I:%M %p").lstrip("0") if dt else None
-
-    from_terminal = sailing.inbound_vessel_from_terminal or ""
-    vessel_name = sailing.inbound_vessel_name
-
+    events = []
+    origin = sailing.inbound_vessel_from_terminal
     if sailing.inbound_vessel_at_dock:
-        # Line 1: vessel is docked at the other terminal with its predicted departure
-        dep_str = None
-        if sailing.inbound_vessel_scheduled_departure:
-            delay_mins = sailing.inbound_vessel_delay_minutes or 0
-            dep_str = fmt(
-                sailing.inbound_vessel_scheduled_departure
-                + timedelta(minutes=delay_mins)
+        docked = sailing.inbound_vessel_docked_at
+        events.append(
+            {
+                "label": f"Docked {origin}" if origin else "Docked",
+                "time": string_format_time(docked) if docked else "",
+                "kind": "observed",
+            }
+        )
+        if scheduled := sailing.inbound_vessel_scheduled_departure:
+            delay = sailing.inbound_vessel_delay_minutes or 0
+            departure = scheduled + timedelta(minutes=delay)
+            prefix = "Est." if delay else "Scheduled"
+            events.append(
+                {
+                    "label": f"Departs {origin}" if origin else "Departs",
+                    "time": f"{prefix} {string_format_time(departure)}",
+                    "kind": "",
+                }
             )
-        line1 = f"Docked at {from_terminal}"
-        if dep_str:
-            time_label = "Est." if delay_mins else "Scheduled"
-            line1 += f". Departs · {time_label} {dep_str}"
-        lines.append({"text": line1, "css_class": ""})
+    elif sailing.inbound_vessel_at_dock is False or sailing.inbound_vessel_left_dock:
+        left = sailing.inbound_vessel_left_dock
+        events.append(
+            {
+                "label": f"Departed {origin}" if origin else "Departed",
+                "time": string_format_time(left) if left else "",
+                "kind": "observed",
+            }
+        )
 
-        # Line 2: bridge through to the departure the user cares about.
-        # inbound_prediction_trace.explanation identifies local estimates vs official
-        # ETA via arrival_source, so no branching is needed here.
-        if sailing.inbound_prediction_trace and not departed:
-            lines.append(
-                {
-                    "text": sailing.inbound_prediction_trace.explanation,
-                    "css_class": "",
-                }
-            )
-        elif not departed:
-            lines.append(
-                {
-                    "text": f"Departs {departing_terminal_name} · {'Est.' if sailing.delay_in_minutes else 'Scheduled'} {estimated_departure}",
-                    "css_class": "",
-                }
-            )
+    trace = sailing.inbound_prediction_trace
+    if isinstance(trace, EtaBoundedTrace):
+        arrival = trace.predicted_arrival
+        source = trace.arrival_source
     else:
-        # En-route: single line with vessel name, departure, and ETA
-        line = f"{vessel_name} departed {from_terminal}"
-        left_dock_str = fmt(sailing.inbound_vessel_left_dock)
-        if left_dock_str:
-            line += f" at {left_dock_str}"
-
-        # Use predicted_arrival from the trace (EtaBoundedTrace) when available;
-        # the trace also carries the authoritative terminal name.
-        trace = sailing.inbound_prediction_trace
-        if trace and isinstance(trace, EtaBoundedTrace):
-            eta_str = fmt(trace.predicted_arrival)
-            arriving = trace.arriving_terminal_name
-        else:
-            eta_str = fmt(sailing.inbound_vessel_eta)
-            arriving = departing_terminal_name
-        if eta_str:
-            line += f". Arrives {arriving} · Est. {eta_str}"
-
-        lines.append({"text": line, "css_class": ""})
-
-    return lines
+        arrival = sailing.inbound_vessel_eta
+        source = "wsdot_eta"
+    if arrival:
+        events.append(
+            {
+                "label": f"Arrives {terminal}",
+                "time": f"Est. {string_format_time(arrival)}",
+                "kind": "",
+                "source": source,
+            }
+        )
+    if sailing.scheduled_departure:
+        prefix = "Est." if sailing.delay_in_minutes else "Scheduled"
+        events.append(
+            {
+                "label": f"Departs {terminal}",
+                "time": f"{prefix} {own_departure}",
+                "kind": "departure-event",
+            }
+        )
+    return events
 
 
 def _format_vessel_status(sailing) -> dict:
@@ -465,11 +449,8 @@ def process_routes_for_display(
                     schedule.arriving_terminal_name,
                     sailing.departed,
                 )
-                inbound_detail_lines = _build_inbound_detail_lines(
-                    sailing,
-                    schedule.departing_terminal_name,
-                    estimated_time_str,
-                    sailing.departed,
+                inbound_events = _inbound_events(
+                    sailing, schedule.departing_terminal_name, estimated_time_str
                 )
 
                 sailing_data = {
@@ -487,13 +468,7 @@ def process_routes_for_display(
                     "has_delay": has_delay,
                     "vessel_info": vessel_info,
                     "vessel_events": vessel_events,
-                    "inbound_detail_lines": inbound_detail_lines,
-                    "inbound_origin": sailing.inbound_vessel_from_terminal,
-                    "inbound_left_display": sailing.inbound_vessel_left_dock.strftime(
-                        "%I:%M %p"
-                    ).lstrip("0")
-                    if sailing.inbound_vessel_left_dock
-                    else None,
+                    "inbound_events": inbound_events,
                     "inbound_eta_display": sailing.inbound_vessel_eta.strftime(
                         "%I:%M %p"
                     ).lstrip("0")

@@ -54,6 +54,33 @@ def check(page, base, scenario):
     expect(current.first).to_be_visible()
 
 
+def check_boat_at_opposite_terminal(page, base):
+    page.goto(f"{base}/?replay=crossing")
+    for origin, vessel, dock, destination in [
+        (12, "Puyallup", "Edmonds", "Kingston"),
+        (7, "Spokane", "Bainbridge", "Seattle"),
+    ]:
+        terminal = page.locator(f'.terminal-card[data-origin="{origin}"]')
+        if not terminal.is_visible():
+            page.locator(f'.reverse-direction[data-origin="{origin}"]:visible').click()
+        card = terminal.locator(f'details[data-vessel="{vessel}"]').first
+        clock = card.locator(".departure-clock strong").inner_text()
+        card.locator("summary").click()
+        timeline = card.locator(".leg-timeline")
+        expect(timeline.locator("dt")).to_have_text(
+            [
+                f"Docked {dock}",
+                f"Departs {dock}",
+                f"Arrives {destination}",
+                f"Departs {destination}",
+            ]
+        )
+        assert timeline.locator(".observed dd").first.inner_text().strip()
+        expect(timeline.locator(".departure-event dd")).to_have_text(
+            "Scheduled " + clock
+        )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", default="http://127.0.0.1:8765")
@@ -65,6 +92,7 @@ def main():
             page.set_default_timeout(7000)
             for scenario in ("crossing", "filling", "overdue", "departed", "missing"):
                 check(page, args.base.rstrip("/"), scenario)
+            check_boat_at_opposite_terminal(page, args.base.rstrip("/"))
             page.close()
         browser.close()
     print(

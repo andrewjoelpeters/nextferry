@@ -2,6 +2,7 @@ import logging
 from collections import defaultdict
 from datetime import datetime, timedelta
 from math import ceil, floor
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 from backend.config import CROSSING_TIME_MINUTES, ROUTES
@@ -170,6 +171,8 @@ def predict_eta_bounded_delay(
     scheduled_departure: datetime,
     route_abbrev: str,
     arriving_terminal_name: str = "",
+    *,
+    arrival_source: Literal["wsdot_eta", "estimated_crossing"] = "wsdot_eta",
 ) -> EtaBoundedTrace | None:
     """Predict next-sailing delay using ETA + turnaround bounds.
 
@@ -198,18 +201,26 @@ def predict_eta_bounded_delay(
     if delay_minutes < floor_delay:
         delay_minutes = floor_delay
         turnaround_used, turnaround_source = p10, "p10_floor"
-    elif current_delay_minutes > _CEILING_THRESHOLD and delay_minutes > ceiling_delay:
+    elif (
+        arrival_source == "wsdot_eta"
+        and current_delay_minutes > _CEILING_THRESHOLD
+        and delay_minutes > ceiling_delay
+    ):
         delay_minutes = max(floor_delay, ceiling_delay)
         turnaround_used, turnaround_source = p75, "p75_ceiling"
     else:
         projected = scheduled_departure + timedelta(minutes=delay_minutes)
         turnaround_used = (projected - eta).total_seconds() / 60
-        turnaround_source = "observed_delay"
+        turnaround_source = (
+            "scheduled"
+            if arrival_source == "estimated_crossing" and not delay_minutes
+            else "observed_delay"
+        )
 
     return EtaBoundedTrace(
         current_delay_minutes=current_delay_minutes,
         predicted_arrival=eta,
-        arrival_source="wsdot_eta",
+        arrival_source=arrival_source,
         arriving_terminal_name=arriving_terminal_name,
         turnaround_minutes=turnaround_used,
         turnaround_source=turnaround_source,
@@ -368,6 +379,9 @@ def get_next_sailings_by_boat(
                     s.inbound_vessel_at_dock = vessel.at_dock
                     s.inbound_vessel_from_terminal = vessel.departing_terminal_name
                     if vessel.at_dock:
+                        docked_at = vessel.eta or next_sailings[0].vessel_docked_since
+                        if docked_at and docked_at <= current_time():
+                            s.inbound_vessel_docked_at = docked_at
                         s.inbound_vessel_scheduled_departure = (
                             vessel.scheduled_departure
                         )
@@ -382,29 +396,28 @@ def get_next_sailings_by_boat(
                             if route_abbrev
                             else None
                         )
-                        p10 = (
-                            _TURNAROUND_FLOOR.get(route_abbrev)
-                            if route_abbrev
-                            else None
-                        )
-                        if crossing and p10 and vessel.scheduled_departure:
+                        if (
+                            crossing
+                            and route_abbrev
+                            and vessel.scheduled_departure
+                            and s.scheduled_departure
+                        ):
                             inbound_dep = vessel.scheduled_departure + timedelta(
-                                minutes=vessel_first_delay
-                                if vessel_first_delay is not None
-                                else 0
+                                minutes=vessel_first_delay or 0
                             )
-                            est_arrival = inbound_dep + timedelta(minutes=crossing)
-                            s.inbound_prediction_trace = EtaBoundedTrace(
-                                current_delay_minutes=vessel_first_delay or 0,
-                                predicted_arrival=est_arrival,
+                            carried_delay = s.delay_in_minutes or 0
+                            trace = predict_eta_bounded_delay(
+                                carried_delay,
+                                inbound_dep + timedelta(minutes=crossing),
+                                s.scheduled_departure,
+                                route_abbrev,
+                                s.departing_terminal_name,
                                 arrival_source="estimated_crossing",
-                                arriving_terminal_name=s.departing_terminal_name,
-                                turnaround_minutes=p10,
-                                turnaround_source="p10_floor",
-                                predicted_departure=est_arrival
-                                + timedelta(minutes=p10),
-                                delay_minutes=s.delay_in_minutes or 0,
                             )
+                            s.inbound_prediction_trace = trace
+                            if trace and trace.delay_minutes != carried_delay:
+                                s.delay_in_minutes = trace.delay_minutes
+                                s.prediction_trace = trace
                     else:
                         s.inbound_vessel_left_dock = vessel.left_dock
                         if vessel.eta and (

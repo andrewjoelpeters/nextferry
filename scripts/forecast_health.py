@@ -75,6 +75,8 @@ def render(days):
             alerts.append(f"Missing daily report at {lead}-minute lead.")
             continue
         required = {
+            "conditional_issued",
+            "conditional_scored",
             "eligible",
             "scored",
             "predicted_space",
@@ -136,6 +138,7 @@ def render(days):
                 str(lead),
                 cell("eligible"),
                 cell("scored"),
+                f"{cell('conditional_scored')} / {cell('conditional_issued')}",
                 f"{cell('false_reassurance')} / {cell('predicted_space')}",
                 f"{cell('departure_late_over_10')} / {cell('departure_samples')}",
                 cell("departure_mae_minutes"),
@@ -149,7 +152,7 @@ def render(days):
     <section>{"".join(chart(days, key) for key in METRICS)}</section>
     {("<details><summary>Comparisons with insufficient data</summary><ul>" + "".join(f"<li>{v}</li>" for v in unassessed) + "</ul></details>") if unassessed else ""}
     <h2>Outcomes by lead time</h2><p>Late misses are predictions over ten minutes after actual departure. Dashes indicate missing measurements.</p>
-    <main><table><thead><tr>{"".join(f"<th>{v}</th>" for v in ["Service day", "Lead (min)", "Eligible", "Fill scored", "False room / room", "Late misses / departures", "Departure MAE (min)"])}</tr></thead>
+    <main><table><thead><tr>{"".join(f"<th>{v}</th>" for v in ["Service day", "Lead (min)", "Eligible", "Fill scored", "Conditional warnings resolved / issued", "False room / room", "Late misses / departures", "Departure MAE (min)"])}</tr></thead>
     <tbody>{"".join(rows)}</tbody></table></main></html>""",
         alerts,
     )

@@ -16,11 +16,13 @@ def test_monitor_compares_costly_errors_only_at_matching_lead(tmp_path):
         if last - day <= timedelta(days=7):
             days[day] = {
                 lead: dict(
-                    eligible=12,
-                    scored_fraction=10 / 12,
+                    eligible=14,
+                    conditional_issued=3,
+                    conditional_scored=2,
+                    scored_fraction=12 / 14,
                     false_room_fraction=0,
                     departure_mae_minutes=1,
-                    scored=10,
+                    scored=12,
                     departure_samples=10,
                     predicted_space=10,
                     false_reassurance=int(day == last and lead == 15),
@@ -28,7 +30,8 @@ def test_monitor_compares_costly_errors_only_at_matching_lead(tmp_path):
                 )
                 for lead in (5, 15, 30)
             }
-    _, alerts = render(days)
+    html, alerts = render(days)
+    assert "<td>2 / 3</td>" in html
     assert len(alerts) == 1 and "15-minute false room rate 10.0%" in alerts[0]
 
 

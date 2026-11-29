@@ -80,6 +80,8 @@ def score(db, lead=15, since=None, source="published", until=None):
                 "scored",
                 "observed_full",
                 "observed_space",
+                "conditional_issued",
+                "conditional_scored",
                 "predicted_space",
                 "predicted_full",
                 "false_reassurance",

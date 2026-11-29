@@ -42,3 +42,18 @@ These views demonstrate why a clear downtown approach is insufficient evidence o
 ## Reproduction
 
 Export Puyallup for Oct 21–Jan 17 and Jan 18–Feb 5 using the public history page. On the PR #109 seasonal database run `uv run python -m scripts.compare_departure_history /path/to/seasonal.db first.csv second.csv --vessel Puyallup --start 2025-10-21 --end 2026-02-05`. Conflicting clock values are reported separately even when only one source contains the slot. Overlapping files are deduplicated by assignment and actual clock. The comparator reports minute-of-day agreement, not exact elapsed time. Every CSV actual clock lacks a departure date and UTC offset; the output also counts clocks that would be ambiguous or nonexistent on the scheduled date. No actual timestamp is inferred. Scheduled times ambiguous at a clock change are excluded. The command opens the database read-only.
+
+## What does an actual route suspension look like in the export?
+
+We retrieved the public CSV for each of the 21 vessels listed by VesselWatch for September 28 through October 12, 2026. We counted rows with both Edmonds–Kingston endpoints and an actual departure clock other than blank or 00:00. On the surrounding Mondays, September 28 and October 12, each direction had 20 and 23 qualifying rows respectively. On Monday, October 5, neither direction had a qualifying row. Yet Spokane's file had four origin-only records that morning:
+
+| Origin | Scheduled | Recorded departure |
+|---|---:|---:|
+| Kingston | 04:45 | 04:52 |
+| Edmonds | 05:35 | 05:36 |
+| Kingston | 06:25 | 06:37 |
+| Edmonds | 07:10 | 07:33 |
+
+All four destination fields were blank. Mark these as evidence of activity with an unresolved destination. A strict join would discard them. WSF separately confirmed the route was out of service that day in a contemporaneous interview. The export cannot establish when suspension began, when service resumed, or whether an individual scheduled trip eventually ran. The dated schedule API returned HTTP 400 for the retrospective lookup. [WSF VesselWatch export](https://wsdot.com/ferries/vesselwatch/VesselWatchHis.aspx) · [October 5 reporting with WSF's account](https://www.kuow.org/governing/2026-10-05/ferry-service-snarled-across-puget-sound-region-amid-worker-sick-out)
+
+Use this case to test two distinct forecast failures. When a suspension bulletin is available at decision time, score whether the app still promises a departure or drive-on space during that suspension. When the only signal is a prolonged telemetry gap, score whether the app communicates that the next departure is unknown. This archive has no time-stamped decision-time bulletin or forecast snapshots for the incident, so these are acceptance criteria for replay, and the October 5 records supply outcome context only.

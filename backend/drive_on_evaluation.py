@@ -130,7 +130,7 @@ def score(db, lead=15, since=None, source="published", until=None):
         counts["sailings"] += 1
         rows.sort(key=lambda row: row[0])
         cutoff = key[2] - lead * 60
-        actual = events.get(key)
+        actual = None if key in conflicting_events else events.get(key)
         if actual is not None and actual <= cutoff:
             counts["departed_by_cutoff"] += 1
             continue
@@ -207,8 +207,7 @@ def score(db, lead=15, since=None, source="published", until=None):
         if state == "filling" and when and fill:
             fill_errors.append(abs(fill - when) / 60)
             if (
-                key in conflicting_events
-                or not c
+                not c
                 or n is None
                 or not 0 < n <= c
                 or any(t <= stamp <= when for stamp in invalid_archive.get(key[:3], ()))

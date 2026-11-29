@@ -277,6 +277,21 @@ def test_published_backtest_leaves_missing_outcomes_unscored(tmp_path, monkeypat
             late,
             early,
         )
+    # Two boats with the same name/assignment can leave contradictory event
+    # records. Neither record can decide whether this forecast was eligible.
+    for reverse in ("OFF", "ON"):
+        conn.execute("PRAGMA reverse_unordered_selects=" + reverse)
+        conn.execute(
+            """INSERT INTO sailing_events(vessel_id,vessel_name,departing_terminal_id,
+            arriving_terminal_id,scheduled_departure,actual_departure,delay_minutes,day_of_week,hour_of_day)
+            VALUES(99,'Wenatchee',3,7,?,?,-20,0,15)""",
+            (d.isoformat(), (d - timedelta(minutes=20)).isoformat()),
+        )
+        conflicted = score(conn)
+        assert conflicted["eligible"] == 2 and conflicted["unresolved"] == 2
+        assert conflicted["departure_samples"] == 1
+        conn.execute("DELETE FROM sailing_events WHERE vessel_id=99")
+    conn.execute("PRAGMA reverse_unordered_selects=OFF")
     # An intervening reassignment invalidates the otherwise apparent full outcome.
     record_outlook(conn, [dict(past, vessel="Tacoma", observed=ts - 600, remaining=80)])
     swapped = score(conn)

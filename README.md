@@ -148,3 +148,9 @@ uv run --script scripts/check_drive_on_preview.py /tmp/nextferry-drive-on-previe
 In continuous collection the previous completed service day's scores are written once to `backtests/YYYY-MM-DD.json` alongside the SQLite database. The report runs on the timetable worker, outside the live polling loop.
 
 The static build includes the full timetable at `/drive-on`. Each route on Sailings links to its selected direction. Update the collector before publishing the Worker so the two R2 objects exist for the first visit. To serve the same page locally with FastAPI, set `NEXTFERRY_LIVE_DIR` to the collector output directory (default `live/`). FastAPI shows the timetable links when a collector outlook is available.
+
+### Reading prediction health
+
+In each daily backtest, `sailings` counts observed sailing assignments at that lead. A scheduled trip absent from all history is outside this denominator. `issued_fraction` measures the share with a room or filling prediction, including those whose outcome remains unresolved. `scored_fraction` counts only forecasts with a resolved outcome. Compare both when judging a model change. Already-full observations and abstentions are counted separately.
+
+`false_room_fraction` is the share of resolved room calls followed by a reported zero. `false_full_fraction` is the share of resolved filling calls followed by observed space through departure. A null rate means there were no qualifying calls. Departure bias is predicted minus actual minutes. The over-ten-minute early and late counts use the same resolved assignments as departure MAE. A forecast more than ten minutes later than actual is particularly costly for riders trying to catch the boat.

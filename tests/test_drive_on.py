@@ -212,10 +212,14 @@ def test_published_backtest_leaves_missing_outcomes_unscored(tmp_path, monkeypat
         and stats["unresolved"] == 1
     )
     assert stats["departure_mae_minutes"] == 1
+    assert stats["issued_fraction"] == 1 and stats["scored_fraction"] == 0.5
+    assert stats["false_room_fraction"] == 1 and stats["false_full_fraction"] is None
+    assert stats["departure_bias_minutes"] == -1
     # An intervening reassignment invalidates the otherwise apparent full outcome.
     record_outlook(conn, [dict(past, vessel="Tacoma", observed=ts - 600, remaining=80)])
     swapped = score(conn)
     assert swapped.get("scored", 0) == 0 and swapped["unresolved"] == 2
+    assert swapped["departure_samples"] == 1
     conn.close()
 
 

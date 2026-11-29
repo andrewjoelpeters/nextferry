@@ -14,6 +14,7 @@ import argparse
 import json
 import logging
 import os
+import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -359,6 +360,16 @@ def main(argv: list[str] | None = None) -> None:
                     week["timetable.json"],
                 )
 
+    try:
+        release_sha = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"],
+            cwd=_TEMPLATE_DIR.parent,
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+    except (FileNotFoundError, subprocess.CalledProcessError):
+        release_sha = None
+
     next_history = 0.0
     while True:
         started = time.monotonic()
@@ -379,6 +390,8 @@ def main(argv: list[str] | None = None) -> None:
             )
             if history_written:
                 next_history = started + HISTORY_SECONDS
+            if release_sha:
+                artifacts["meta.json"]["release_sha"] = release_sha
             write_local(artifacts, args.output_dir)
             if publisher:
                 publisher.publish(artifacts)

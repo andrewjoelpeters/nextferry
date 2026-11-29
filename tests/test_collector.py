@@ -268,6 +268,34 @@ def test_history_extraction_resumes_after_failures_without_rescanning(
         assert db.execute("SELECT COUNT(*) FROM sailing_events").fetchone()[0] == 2
 
 
+def test_departed_kingston_trip_still_heads_public_space_feed(replay_collector):
+    from pathlib import Path
+
+    scenario = Path(__file__).parent / "fixtures" / "kingston-2026-11-29.json"
+    replay.activate_replay(str(scenario))
+    first_space = replay.get_scenario_data()["sailing_space"][0]["DepartingSpaces"][0]
+    assert first_space["VesselName"] == "Walla Walla"
+    assert first_space["Departure"] == "/Date(1795987800000-0800)/"
+    assert first_space["SpaceForArrivalTerminals"][0]["DriveUpSpaceCount"] == 0
+    artifacts = collect_once(persist_history=False)
+    outlook = [r for r in artifacts["outlook.json"]["sailings"] if r["origin"] == 12]
+    assert all(r["scheduled"] != 1795987800 for r in outlook)
+    assert (outlook[0]["vessel"], outlook[0]["scheduled"], outlook[0]["remaining"]) == (
+        "Spokane",
+        1795991400,
+        158,
+    )
+
+    terminal = (
+        artifacts["next-sailings.html"]
+        .split('data-departing="Kingston">')[1]
+        .split('class="terminal-card"', 1)[0]
+    )
+    departed, upcoming = terminal.split("<details ")[1:3]
+    assert 'data-vessel="Walla Walla"' in departed and "Departed 1:33 PM" in departed
+    assert 'data-vessel="Spokane"' in upcoming and "158 spaces left" in upcoming
+
+
 def test_alert_targets_only_immediate_inbound_return(replay_collector):
     from tests.scenarios import scenario_en_route_delayed
 

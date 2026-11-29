@@ -61,3 +61,48 @@ def test_official_outage_image_does_not_count_as_a_road_observation(
             "SELECT count(*),count(digest) FROM camera_polls"
         ).fetchone() == (4, 0)
         assert db.execute("SELECT count(*) FROM frames").fetchone() == (0,)
+
+
+def test_contact_sheet_distinguishes_receipt_from_departure_minute():
+    from datetime import UTC, datetime
+
+    from scripts.review_queue_frames import contact_sheet
+
+    with sqlite3.connect(":memory:") as db:
+        db.executescript("""
+            CREATE TABLE frames(digest,jpeg);
+            CREATE TABLE camera_polls(camera,received_at,digest);
+            INSERT INTO frames VALUES('one',x'0102');
+            INSERT INTO camera_polls VALUES
+              ('terminal',599,'one'),('terminal',600,'one'),('terminal',659,'one'),
+              ('terminal',660,NULL),('terminal',960,'one');
+        """)
+        sheet = contact_sheet(db, datetime.fromtimestamp(600, UTC))
+    assert "Dec 31, 1969 04:09:59 PM PST" in sheet
+    assert sheet.count("data:image/jpeg") == 1
+    assert sheet.count("Repeat of an earlier image") == 2
+    assert sheet.count("before departure minute") == 1
+    assert sheet.count("during departure minute") == 2
+    assert sheet.count("after departure minute") == 1
+    assert sheet.count("Camera unavailable") == 1
+    assert sheet.count("No polls within this window") == 3
+
+
+def test_receipts_show_both_sides_of_pacific_fall_back():
+    from datetime import datetime
+
+    from scripts.review_queue_frames import contact_sheet
+
+    departure = datetime.fromisoformat("2026-11-01T01:01:00-08:00")
+    start = int(departure.timestamp())
+    with sqlite3.connect(":memory:") as db:
+        db.executescript(
+            "CREATE TABLE frames(digest,jpeg); CREATE TABLE camera_polls(camera,received_at,digest);"
+        )
+        db.executemany(
+            "INSERT INTO camera_polls VALUES ('terminal',?,NULL)",
+            [(start - 120,), (start + 60,)],
+        )
+        sheet = contact_sheet(db, departure)
+    assert "Nov 01, 2026 01:59:00 AM PDT · before" in sheet
+    assert "Nov 01, 2026 01:02:00 AM PST · after" in sheet

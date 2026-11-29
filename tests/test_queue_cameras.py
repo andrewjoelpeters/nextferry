@@ -43,3 +43,21 @@ def test_disk_reserve_suspends_collection_and_recovers(tmp_path, monkeypatch):
     cams.archive_cameras(path)
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT count(*) FROM camera_polls").fetchone() == (4,)
+
+
+def test_official_outage_image_does_not_count_as_a_road_observation(
+    tmp_path, monkeypatch
+):
+    import hashlib
+
+    monkeypatch.setattr(cams, "fetch_frame", lambda _: b"test outage card")
+    monkeypatch.setattr(
+        cams, "UNAVAILABLE_FRAME", hashlib.sha256(b"test outage card").hexdigest()
+    )
+    path = tmp_path / "archive.db"
+    cams.archive_cameras(path)
+    with sqlite3.connect(path) as db:
+        assert db.execute(
+            "SELECT count(*),count(digest) FROM camera_polls"
+        ).fetchone() == (4, 0)
+        assert db.execute("SELECT count(*) FROM frames").fetchone() == (0,)

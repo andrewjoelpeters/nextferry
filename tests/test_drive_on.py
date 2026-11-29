@@ -598,3 +598,110 @@ def test_time_to_fill_is_bracketed_only_on_contiguous_valid_deck_readings():
     assert fill_bracket([(521, 0, 10)], 100, 521, 10) is None
     for invalid in [(130, None, 10), (130, 11, 10), (130, 3, 20)]:
         assert fill_bracket([invalid, (160, 0, 10)], 100, 160, 10) is None
+
+
+def test_inbound_dwell_records_only_an_asof_return_and_scores_the_saved_pair(
+    tmp_path, monkeypatch
+):
+    from backend.inbound_dwell import features
+    from backend.replay import PT
+    from scripts.backtest_overdue_dock import prospective
+
+    monkeypatch.setattr("backend.database.get_db_path", lambda: tmp_path / "inbound.db")
+    init_db()
+    conn = get_connection()
+    now = int(datetime(2026, 7, 3, 15, tzinfo=PT).timestamp())
+
+    def stamp(t):
+        return datetime.fromtimestamp(t, PT).isoformat()
+
+    row = dict(
+        origin=7,
+        destination=3,
+        scheduled=now - 300,
+        vessel="Tacoma",
+        observed=now,
+        departure=now,
+        version="test",
+        state="unknown",
+        remaining=None,
+        capacity=None,
+        fill=None,
+        availability="missing",
+        dock_candidate=now + 120,
+        dock_vessel_id=11,
+    )
+    assert (
+        features(7, 3, now - 300, now, (7, 3, now - 3000, now - 2000, now - 600))
+        is None
+    )
+    assert (
+        features(7, 3, now - 300, now, (3, 7, now - 3000, now - 2000, now + 5)) is None
+    )
+    for seconds in (-600, 60):
+        conn.execute(
+            """INSERT INTO vessel_snapshots
+          (vessel_id,vessel_name,in_service,at_dock,departing_terminal_id,arriving_terminal_id,
+           scheduled_departure,left_dock,collected_at) VALUES(11,'Tacoma',1,0,3,7,?,?,?)""",
+            (
+                stamp(now - 3300),
+                stamp(now - 2100 if seconds < 0 else now - 200),
+                stamp(now + seconds),
+            ),
+        )
+    record_outlook(conn, [row])
+    record_outlook(conn, [row])
+    [saved] = conn.execute("SELECT candidate FROM inbound_dwell_shadow").fetchall()
+    assert saved[0] == now + 8 * 60
+    conn.execute(
+        """INSERT INTO sailing_events(vessel_id,vessel_name,departing_terminal_id,
+        arriving_terminal_id,scheduled_departure,actual_departure,delay_minutes,day_of_week,hour_of_day)
+        VALUES(11,'Tacoma',7,3,?,?,12,0,15)""",
+        (stamp(now - 300), stamp(now + 420)),
+    )
+    scored = {r["version"]: r for r in prospective(conn)}
+    assert scored["inbound-dwell-v1"]["candidate_mae"] == 1
+    assert scored["remaining-dwell-v1"]["candidate_mae"] == 5
+    assert scored["inbound-dwell-v1"]["matched_fixed_mae"] == 5
+    from backend.inbound_dwell import live_candidate
+    from scripts.benchmark_inbound_dwell import observations
+
+    def replay_band():
+        return [r[4] for r in observations(conn) if r[2] == now]
+
+    conn.execute(
+        """INSERT INTO vessel_snapshots
+        (vessel_id,vessel_name,in_service,at_dock,route_abbrev,departing_terminal_id,arriving_terminal_id,
+         scheduled_departure,collected_at) VALUES(11,'Tacoma',1,1,'sea-bi',7,3,?,?)""",
+        (stamp(now - 300), stamp(now)),
+    )
+    assert replay_band() == [("sea-bi", 0, 2)]
+    # An unzoned receipt is ambiguous in the legacy archive.
+    conn.execute(
+        """INSERT INTO vessel_snapshots
+        (vessel_id,vessel_name,in_service,at_dock,departing_terminal_id,arriving_terminal_id,
+         scheduled_departure,left_dock,collected_at) VALUES(11,'Tacoma',1,0,7,3,?,?,?)""",
+        (
+            stamp(now - 3300),
+            stamp(now - 2100),
+            datetime.fromtimestamp(now - 100, PT).replace(tzinfo=None).isoformat(),
+        ),
+    )
+    assert replay_band() == [("sea-bi", 0, 2)] and live_candidate(conn, row) == saved[0]
+    # Another record sharing the latest receipt second makes its order indeterminate.
+    conn.execute(
+        """INSERT INTO vessel_snapshots
+        (vessel_id,vessel_name,in_service,at_dock,departing_terminal_id,arriving_terminal_id,
+         scheduled_departure,left_dock,collected_at) VALUES(11,'Tacoma',1,0,3,7,?,?,?)""",
+        (
+            stamp(now - 3300),
+            stamp(now - 2100),
+            datetime.fromtimestamp(now - 600, PT)
+            .replace(microsecond=500000)
+            .isoformat(),
+        ),
+    )
+    assert replay_band() == [None] and live_candidate(conn, row) is None
+    conn.execute("DROP TABLE inbound_dwell_shadow")
+    assert len(prospective(conn)) == 1
+    conn.close()

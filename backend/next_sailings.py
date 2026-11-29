@@ -369,6 +369,7 @@ def _predict_assigned_sailings(sailings, vessel):
     # The schedule may be reused with updated vessel observations on the next poll.
     trips = [trip.model_copy() for trip in sailings[current_index:]]
     current = trips[0]
+    current.live_vessel_id = vessel.vessel_id
     current.departed = not vessel.at_dock
     current.vessel_at_dock = vessel.at_dock
     current.vessel_left_dock = (

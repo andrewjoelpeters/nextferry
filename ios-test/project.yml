@@ -1,0 +1,26 @@
+name: Rider
+options:
+  bundleIdPrefix: org.nextferry.testing
+targets:
+  Rider:
+    type: application
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources: [Main.swift]
+    settings:
+      GENERATE_INFOPLIST_FILE: YES
+      PRODUCT_BUNDLE_IDENTIFIER: org.nextferry.testing.rider
+  RiderUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: Rider
+    settings:
+      GENERATE_INFOPLIST_FILE: YES
+      PRODUCT_BUNDLE_IDENTIFIER: org.nextferry.testing.uitests
+      TEST_TARGET_NAME: Rider
+schemes:
+  Rider:
+    build: {targets: {Rider: all, RiderUITests: [test]}}
+    test: {targets: [RiderUITests]}

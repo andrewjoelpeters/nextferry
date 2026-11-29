@@ -1,0 +1,51 @@
+name: iPhone Web Push replay
+on:
+  push:
+    branches: [codex/ios-alert-simulator]
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - name: Boot iPhone and install local HTTPS certificate
+        run: |
+          set -eux
+          sudo xcode-select -s /Applications/Xcode_16.4.app
+          xcrun simctl list runtimes
+          id=$(xcrun simctl create NextFerry-iPhone com.apple.CoreSimulator.SimDeviceType.iPhone-16 com.apple.CoreSimulator.SimRuntime.iOS-18-5)
+          echo "PHONE=$id" >> "$GITHUB_ENV"
+          xcrun simctl boot "$id"
+          xcrun simctl bootstatus "$id" -b
+          mkdir -p /tmp/nf-ios
+          brew install mkcert xcodegen
+          mkcert -cert-file /tmp/nf-ios/tls.pem -key-file /tmp/nf-ios/tls.key localhost 127.0.0.1
+          xcrun simctl keychain "$id" add-root-cert "$(mkcert -CAROOT)/rootCA.pem"
+      - name: Serve exact PR assets and replay the inbound crossing
+        run: |
+          set -eu
+          uv run python scripts/build_static_site.py
+          npm install --prefix /tmp/nf-web wrangler@4
+          /tmp/nf-web/node_modules/.bin/wrangler dev --local --port 8789 --ip 127.0.0.1 > /tmp/nf-worker.log 2>&1 &
+          for i in {1..60}; do curl -fsS http://localhost:8789/ >/dev/null && break; sleep 1; done
+          PYTHONPATH=. uv run --with playwright python ios-test/serve.py >/tmp/nf-test.log 2>&1 &
+          for i in {1..30}; do curl -kfsS https://localhost:8443/ >/dev/null && break; sleep 1; done
+          xcrun simctl openurl "$PHONE" https://localhost:8443/
+          cd ios-test
+          xcodegen generate
+          xcodebuild -quiet -scheme Rider -destination "platform=iOS Simulator,id=$PHONE" -parallel-testing-enabled NO -resultBundlePath /tmp/nf-result test
+      - name: Collect simulator evidence
+        if: always()
+        run: |
+          mkdir -p evidence
+          test -z "${PHONE:-}" || xcrun simctl io "$PHONE" screenshot evidence/final.png || true
+          if test -d /tmp/nf-result.xcresult; then xcrun xcresulttool export attachments --test-id 'Flow/testArrival()' --path /tmp/nf-result.xcresult --output-path evidence || xcrun xcresulttool export attachments --path /tmp/nf-result.xcresult --output-path evidence; fi
+          cat /tmp/nf-test.log || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: ios-simulator-evidence, path: evidence, retention-days: 5}

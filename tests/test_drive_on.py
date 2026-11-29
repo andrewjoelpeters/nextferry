@@ -254,6 +254,17 @@ def test_published_backtest_leaves_missing_outcomes_unscored(tmp_path, monkeypat
         and stats["unresolved"] == 1
     )
     assert stats["departure_mae_minutes"] == 1
+    conn.execute(
+        "UPDATE drive_on_history SET state='tight',fill=departure+60 WHERE state='space'"
+    )
+    sensitive = score(conn)
+    assert sensitive["conditional_issued"] == 2 and sensitive["conditional_scored"] == 1
+    assert sensitive["conditional_reached_projection_full"] == 1
+    assert sensitive["conditional_zero_by_original_estimate"] == 1
+    conn.execute(
+        "UPDATE drive_on_history SET state='space',fill=NULL WHERE state='tight'"
+    )
+
     assert stats["issued_fraction"] == 1 and stats["scored_fraction"] == 0.5
     assert stats["false_room_fraction"] == 1 and stats["false_full_fraction"] is None
     assert stats["departure_bias_minutes"] == -1
@@ -522,3 +533,43 @@ def test_overdue_archive_uses_pacific_for_bare_polls(tmp_path, monkeypatch):
     _, _, _, clock, actual = next(samples(conn))
     assert actual - clock == 120
     conn.close()
+
+
+def test_fill_explanation_uses_only_observations_in_current_loading_window():
+    from backend.drive_on import forecast_with_evidence
+
+    points = [(0, 1), (300, 40), (600, 25), (900, 10)]
+    state, fill, evidence = forecast_with_evidence(points, 900, 1800)
+    assert (state, fill) == ("filling", 1100)
+    assert evidence == {
+        "reason": "depletes_before_departure",
+        "first_observed": 300,
+        "last_observed": 900,
+        "readings": 3,
+        "departure": 1800,
+        "spaces_per_minute": 3,
+    }
+    assert forecast_with_evidence(points, 1100, 1800)[2] == {
+        "reason": "no_fresh_reading"
+    }
+
+
+def test_near_zero_after_departure_is_a_conditional_forecast():
+    from backend.drive_on import forecast_with_evidence
+
+    # Three observations imply one space per minute and a zero at t=1500.
+    points = [(0, 25), (300, 20), (600, 15)]
+    assert forecast_with_evidence(points, 600, 1200) == (
+        "tight",
+        1500,
+        dict(
+            first_observed=0,
+            last_observed=600,
+            readings=3,
+            departure=1200,
+            spaces_per_minute=1,
+            reason="sensitive_to_departure",
+        ),
+    )
+    assert forecast(points, 600, 1199)[0] == "space"
+    assert forecast(points, 600, 1500)[0] == "filling"

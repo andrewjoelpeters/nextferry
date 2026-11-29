@@ -8,7 +8,7 @@ from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader
 
-from backend.drive_on import forecast, load_replay
+from backend.drive_on import forecast_with_evidence, load_replay
 from backend.replay import PT
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,6 +27,7 @@ def cases():
     examples = [
         ("Late boat · archived observations", dep + 300, None, history, "unknown"),
         ("Filling quickly", dep - 900, 12, [], None),
+        ("Little room for delay", dep - 900, 42, [], None),
         ("Room likely", dep - 900, 75, [], None),
         ("Reported full", dep - 900, 0, [], None),
         ("Display suppressed", dep - 900, None, [], "unknown"),
@@ -37,12 +38,16 @@ def cases():
     for label, now, count, points, state in examples:
         departure = dep  # The archive does not contain a published departure estimate.
         if count is not None:
-            changes = [36, 24, 12, 0] if label == "Filling quickly" else [3, 2, 1, 0]
+            changes = (
+                [36, 24, 12, 0]
+                if label in ("Filling quickly", "Little room for delay")
+                else [3, 2, 1, 0]
+            )
             points = [(now - 300 * (3 - i), count + v) for i, v in enumerate(changes)]
             if label == "Vessel swap":
                 points = points[-1:]
         points = [p for p in points if p[0] <= now]
-        estimate, fill = forecast(points, now, departure)
+        estimate, fill, evidence = forecast_with_evidence(points, now, departure)
         row = dict(
             origin=3,
             destination=7,
@@ -51,6 +56,7 @@ def cases():
             departure=departure,
             points=points,
             remaining=count,
+            evidence=evidence if state is None else None,
             state=state or estimate,
             fill=fill,
         )

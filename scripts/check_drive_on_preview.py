@@ -23,6 +23,7 @@ def main():
         for scenario, selector, label in [
             ("Late boat · archived observations", ".space-trend", "Last report"),
             ("Filling quickly", ".deck-forecast", "Est. full"),
+            ("Little room for delay", ".deck-forecast", "Little room for delay"),
             ("Room likely", ".deck-forecast", "Room likely"),
             ("Reported full", ".deck-signal", "0"),
             ("Vessel swap", ".deck-signal", "48"),
@@ -30,6 +31,14 @@ def main():
         ]:
             page.select_option("#replay", scenario)
             expect(page.locator("#rows " + selector).first).to_contain_text(label)
+        page.select_option("#replay", "Little room for delay")
+        expect(page.locator("#rows details[open] .projection").first).to_contain_text(
+            "If delayed: full"
+        )
+        page.select_option("#replay", "Late boat · archived observations")
+        historical = page.locator("#rows details[open] .space-figure").first
+        expect(historical).to_contain_text("1 reported")
+        expect(historical).not_to_contain_text("1 left")
         for scenario in ("Cancelled", "Display suppressed"):
             page.select_option("#replay", scenario)
             expect(page.locator("#rows details")).to_have_count(0)
@@ -51,6 +60,12 @@ def main():
         expect(page.locator("summary .deck-signal")).to_have_count(0)
         expect(page.locator(".deck-key")).to_be_hidden()
         page.select_option("#replay", "Filling quickly")
+        figure = page.locator("#rows details[open] .space-figure").first
+        expect(figure.get_by_role("img")).to_be_visible()
+        expect(figure.locator(".projection")).to_contain_text("Est. full")
+        expect(figure).to_contain_text("2.4 spaces/min")
+        expect(figure).to_contain_text("Departure 3:00 PM")
+        expect(figure).to_contain_text("before the tollbooth")
         if args.screenshot:
             page.screenshot(path=args.screenshot)
         page.locator(".dates button").nth(2).click()
@@ -79,7 +94,7 @@ def main():
         assert page.locator(".srow").count() > 0
         browser.close()
     print(
-        "Seven replay states, date navigation, direction changes and sailing selection passed."
+        "Eight replay states, date navigation, direction changes and sailing selection passed."
     )
 
 

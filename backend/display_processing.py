@@ -204,6 +204,8 @@ def _space_outlook(row, delayed):
             label = "Current car space unknown"
     elif state == "filling" and row["fill"]:
         label = "Est. full " + clock(row["fill"])
+    elif state == "tight":
+        label = "Little room for delay"
     elif state == "space":
         label = "Space likely at departure"
     elif state == "full":
@@ -217,6 +219,7 @@ def _space_outlook(row, delayed):
             "points": points,
             "breaks": row.get("breaks", []),
             "state": state,
+            "evidence": row.get("evidence"),
             "fill": row.get("fill"),
             "departure": row.get("departure", row["scheduled"]),
         }

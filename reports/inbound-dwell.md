@@ -33,3 +33,18 @@ Repeated polls emphasize long waits. Counting just the first eligible, resolved 
 The added restriction reduced large late errors relative to the original inbound candidate on the two-minute metric, while sacrificing most of its average-error improvement. It failed to preserve the baseline’s late-call count across the later service dates. This retrospective sensitivity check reuses evaluation blocks already seen during development. Keep the alternative offline. A promotion decision needs fresh paired service days and a rider-facing distinction between estimated departure and how late someone can safely arrive.
 
 Add `--tradeoff` to the benchmark commands above to reproduce the trained offsets, the three-way comparison and the first-poll-per-sailing results.
+
+## Could we show a departure window instead?
+
+The previous crossing narrowed the estimated window in every evaluation block. A shorter window sometimes excluded more departures. On winter Seattle–Bainbridge, its average width fell from 17.0 to 8.9 minutes while retaining 81.3% coverage. On summer Edmonds–Kingston, incorporating the inbound crossing improved coverage from 64.5% to 73.4%, still below the 80% target.
+
+![Average departure window width and coverage across four evaluation blocks. The inbound window is narrower in all four. Only winter Seattle–Bainbridge reaches 80% coverage with inbound information.](overdue-departure-windows.svg)
+
+| Period and route | Distinct sailings | Mean width, route only → inbound (min) | Coverage, route only → inbound | Departed before / after inbound window |
+|---|---:|---:|---:|---:|
+| Winter Seattle–Bainbridge | 1,683 | 16.97 → 8.88 | 82.5% → 81.3% | 195 / 119 |
+| Winter Edmonds–Kingston | 1,312 | 11.03 → 6.67 | 77.4% → 77.1% | 196 / 104 |
+| Summer Seattle–Bainbridge | 383 | 16.97 → 10.67 | 78.1% → 76.2% | 32 / 59 |
+| Summer Edmonds–Kingston | 403 | 11.03 → 9.76 | 64.5% → 73.4% | 18 / 89 |
+
+Both estimates use the first matched overdue forecast per sailing and learn the 10th and 90th percentiles of actual departure minus the reconstructed clock on earlier service dates. The inbound estimate uses the prior crossing’s age and delay, falling back to age or route for groups under 40 sailings. Results use unrounded bounds. The `--tradeoff` output includes average interval score in minutes, which adds ten minutes of penalty per minute that a departure falls outside an 80% window. The inbound estimate improved this score in each block. The 89 late departures in the summer Edmonds–Kingston sample show why a narrow range still needs prospective calibration before it earns a rider-facing probability label.

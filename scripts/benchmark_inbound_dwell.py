@@ -8,7 +8,7 @@ from contextlib import closing
 from datetime import datetime
 from itertools import groupby
 from pathlib import Path
-from statistics import mean
+from statistics import mean, quantiles
 
 from backend.inbound_dwell import features, zoned_epoch_sql
 from backend.next_sailings import _TURNAROUND_FLOOR
@@ -134,6 +134,60 @@ def evaluate(rows, offsets, guarded=None):
     return results
 
 
+def first_paired(rows):
+    first = {}
+    for row in rows:  # observations() yields rows in receipt order.
+        if row[4] and row[5] is not None:
+            first.setdefault((row[0], row[1]), row)
+    return first.values()
+
+
+def departure_windows(training, test):
+    """Evaluate nominal 80% windows on one matched forecast per sailing."""
+    groups = defaultdict(list)
+    for route, trip, received, clock, (_, age, delay), actual in first_paired(training):
+        if max(trip[-1], received, actual) < TRAIN_END:
+            for key in [(route,), (route, age), (route, age, delay)]:
+                groups[key].append((actual - clock) / 60)
+    windows = {}
+    for key, residuals in groups.items():
+        if len(residuals) >= 40:
+            deciles = quantiles(residuals, n=10, method="inclusive")
+            windows[key] = (deciles[0], deciles[-1])
+
+    results = defaultdict(list)
+    for route, trip, _, clock, (_, age, delay), actual in first_paired(test):
+        if trip[-1] < TEST_START:
+            continue
+        if (route,) not in windows:
+            raise ValueError("Insufficient route history for a departure window")
+        inbound = next(
+            k for k in [(route, age, delay), (route, age), (route,)] if k in windows
+        )
+        remaining = (actual - clock) / 60
+        for model, key in [("route", (route,)), ("inbound", inbound)]:
+            lo, hi = windows[key]
+            width = hi - lo
+            score = width + 10 * max(lo - remaining, remaining - hi, 0)
+            results[route, model].append((width, remaining < lo, remaining > hi, score))
+    summary = []
+    for (route, model), rows in sorted(results.items()):
+        widths, early, late, scores = zip(*rows, strict=True)
+        summary.append(
+            dict(
+                route=route,
+                model=model,
+                sailings=len(rows),
+                before=sum(early),
+                after=sum(late),
+                coverage=round(1 - (sum(early) + sum(late)) / len(rows), 4),
+                mean_width=round(mean(widths), 2),
+                interval_score=round(mean(scores), 2),
+            )
+        )
+    return summary
+
+
 def load(path):
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         return list(observations(db))
@@ -155,12 +209,9 @@ if __name__ == "__main__":
     test = load(args.test_index) if args.test_index else training
     report = dict(offsets=offsets, results=evaluate(test, offsets, guarded))
     if guarded is not None:
-        first = {}
-        for row in test:  # observations() yields rows in receipt order.
-            if row[4] and row[5] is not None:
-                first.setdefault((row[0], row[1]), row)
         report["guarded_offsets"] = guarded
         report["first_paired_poll_per_sailing"] = evaluate(
-            first.values(), offsets, guarded
+            first_paired(test), offsets, guarded
         )
+        report["departure_windows"] = departure_windows(training, test)
     print(json.dumps(report))

@@ -174,6 +174,19 @@ def render(days, shadow=None):
             *METRICS,
         }
         missing = required.difference(row)
+        if row.get("source") == "published":
+            for key in (
+                "timetable_slots",
+                "timetable_issued",
+                "timetable_no_recent_publication",
+                "timetable_no_recent_row",
+                "timetable_direction_minutes",
+                "timetable_possible_direction_minutes",
+            ):
+                if row.get(key) is None:
+                    missing.add(key)
+            if row.get("timetable_direction_minutes") == 0:
+                alerts.append(f"No dated timetable evidence at {lead}-minute lead.")
         for key in (
             "fill_time_bracketed",
             "fill_time_issued",
@@ -234,6 +247,10 @@ def render(days, shadow=None):
             cells = [
                 str(day),
                 str(lead),
+                f"{cell('timetable_issued')} / {cell('timetable_slots')}",
+                f"{cell('timetable_direction_minutes')} / {cell('timetable_possible_direction_minutes')}",
+                cell("timetable_no_recent_publication"),
+                cell("timetable_no_recent_row"),
                 cell("eligible"),
                 cell("scored"),
                 f"{cell('conditional_scored')} / {cell('conditional_issued')}",
@@ -254,8 +271,8 @@ def render(days, shadow=None):
     <section>{"".join(chart(days, key) for key in METRICS)}</section>
     {("<details><summary>Comparisons with insufficient data</summary><ul>" + "".join(f"<li>{v}</li>" for v in unassessed) + "</ul></details>") if unassessed else ""}
     {shadow_section(shadow)}
-    <h2>Outcomes by lead time</h2><p>Late misses are predictions over ten minutes after actual departure. Dashes indicate missing measurements.</p>
-    <main><table><thead><tr>{"".join(f"<th>{v}</th>" for v in ["Service day", "Lead (min)", "Eligible", "Fill scored", "Conditional warnings resolved / issued", "False room / room", "Late misses / departures", "Departure MAE (min)", "Fill times bracketed / issued", "Median minimum fill error (min)", "Median observation interval (min)", "Fill estimates early / late"])}</tr></thead>
+    <h2>Outcomes by lead time</h2><p>Timetable coverage counts a direction-minute when a dated schedule available at the cutoff listed service in that direction for the day. Gaps can hide sailings. Outlook calls use the collector generation clock. Late misses are predictions over ten minutes after actual departure. Dashes indicate missing measurements.</p>
+    <main><table><thead><tr>{"".join(f"<th>{v}</th>" for v in ["Service day", "Lead (min)", "Calls / timetable slots", "Timetable direction-minutes covered / possible", "Slots without recent outlook", "Slots absent from latest outlook", "Eligible", "Fill scored", "Conditional warnings resolved / issued", "False room / room", "Late misses / departures", "Departure MAE (min)", "Fill times bracketed / issued", "Median minimum fill error (min)", "Median observation interval (min)", "Fill estimates early / late"])}</tr></thead>
     <tbody>{"".join(rows)}</tbody></table></main></html>""",
         alerts,
     )

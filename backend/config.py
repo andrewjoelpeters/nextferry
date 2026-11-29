@@ -20,3 +20,5 @@ ROUTES = [
         "route_name": "ed-king",
     },
 ]
+
+TRACKED_DIRECTIONS = {(3, 7), (7, 3), (8, 12), (12, 8)}

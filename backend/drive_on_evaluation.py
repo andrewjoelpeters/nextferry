@@ -6,10 +6,10 @@ from datetime import datetime, timedelta
 from itertools import groupby
 from statistics import mean, median
 
+from .config import TRACKED_DIRECTIONS as PAIRS
 from .drive_on import forecast, observation_segments, outcome
 from .replay import PT
-
-PAIRS = {(3, 7), (7, 3), (8, 12), (12, 8)}
+from .timetable_coverage import coverage
 
 
 def epoch(text):
@@ -266,6 +266,9 @@ def daily_report(conn, now, directory):
         score(conn, lead, int(start.timestamp()), "published", int(end.timestamp()))
         for lead in (5, 15, 30)
     ]
+    roster = coverage(conn, int(start.timestamp()), int(end.timestamp()))
+    for row in results:
+        row.update(roster[row["lead_minutes"]])
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(results, indent=2))
     tmp.replace(path)

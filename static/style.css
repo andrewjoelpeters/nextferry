@@ -1042,7 +1042,16 @@ header h1 { font-size: var(--text-base); color: var(--ocean-deep); letter-spacin
 .leg-timeline dt:last-of-type, .leg-timeline dd:last-of-type { font-weight: 650; color: var(--ocean-midnight); }
 .drive-details:not(:has(> *)) { display: none; }
 .drive-details { margin-top: .5rem; }
-.vessel-live-info > .detail-item strong { color: var(--ocean-midnight); }
+.sailing-detail-heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: .125rem .75rem;
+    max-width: 34rem;
+    margin-bottom: .25rem;
+}
+.sailing-detail-heading strong { color: var(--ocean-midnight); }
+.sailing-detail-heading small { margin-inline-start: auto; font-size: .75rem; font-variant-numeric: tabular-nums; }
 .sailing-actions { align-items: center; gap: .4rem .75rem; margin-top: .65rem; }
 .sailing-actions .alert-btn {
     min-height: 44px;

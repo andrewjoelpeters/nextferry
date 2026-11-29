@@ -81,8 +81,12 @@
                         </summary>
                         {% if show_detail_panel %}
                         <div class="vessel-live-info">
-                            {% if sailing.vessel_name %}
-                            <span class="detail-item"><strong>{{ sailing.vessel_name }}</strong></span>
+                            {% set show_schedule = sailing.has_delay and not sailing.departed %}
+                            {% if sailing.vessel_name or show_schedule %}
+                            <div class="sailing-detail-heading">
+                                {% if sailing.vessel_name %}<strong>{{ sailing.vessel_name }}</strong>{% endif %}
+                                {% if show_schedule %}<small>Scheduled departure {{ sailing.scheduled_time }}</small>{% endif %}
+                            </div>
                             {% endif %}
                             {% if sailing.inbound_eta_display or sailing.vessel_events %}
                             <dl class="leg-timeline">
@@ -106,9 +110,6 @@
                             {% for line in sailing.inbound_detail_lines %}
                             <span class="detail-item{% if line.css_class %} {{ line.css_class }}{% endif %}">{{ line.text }}</span>
                             {% endfor %}
-                            {% endif %}
-                            {% if sailing.has_delay and not sailing.departed %}
-                            <span class="detail-item">Scheduled departure · {{ sailing.scheduled_time }}</span>
                             {% endif %}
                             <div class="drive-details">
                             {% if sailing.capacity and sailing.capacity.total %}

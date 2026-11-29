@@ -8,9 +8,10 @@ All schedules are timed so tests are deterministic regardless of when
 the test actually executes.
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
-PT = timezone(timedelta(hours=-7))
+PT = ZoneInfo("America/Los_Angeles")
 
 _SEA = {"id": 7, "name": "Seattle", "abbrev": "SEA"}
 _BI = {"id": 3, "name": "Bainbridge Island", "abbrev": "BI"}
@@ -19,7 +20,7 @@ _KING = {"id": 12, "name": "Kingston", "abbrev": "KING"}
 
 
 def _ms_date(dt: datetime) -> str:
-    return f"/Date({int(dt.timestamp() * 1000)}-0700)/"
+    return f"/Date({int(dt.timestamp() * 1000)}{dt:%z})/"
 
 
 def _make_sailing(
@@ -161,10 +162,10 @@ def _vessel(
     pos: int,
     departing: dict,
     arriving: dict,
-    lat: float,
-    lon: float,
-    speed: float,
-    heading: int,
+    lat: float | None,
+    lon: float | None,
+    speed: float | None,
+    heading: int | None,
     at_dock: bool,
     left_dock: datetime | None,
     eta: datetime | None,
@@ -550,3 +551,98 @@ def scenario_multi_route():
             6: _ed_king_schedule(now),
         },
     )
+
+
+def scenario_wenatchee_late_night():
+    """Reconstruct the Nov 28 22:49 snapshot with its published evening trip assignments.
+
+    Only the vessel's six relevant departures are included. The schedule feed's
+    arrival clocks, exact GPS position, speed and heading were not preserved.
+    """
+    now = datetime(2026, 11, 28, 22, 49, tzinfo=PT)
+    midnight = (now + timedelta(days=1)).replace(hour=0, minute=0)
+    scheduled = now.replace(hour=21, minute=45)
+    schedule = _sea_bi_schedule(scheduled)
+    schedule["ScheduleName"] = "November 28 evening reconstruction"
+    seattle, bainbridge = schedule["TerminalCombos"]
+    for direction, departures in [
+        (
+            seattle,
+            [scheduled, now.replace(hour=23, minute=15), midnight.replace(minute=45)],
+        ),
+        (
+            bainbridge,
+            [now.replace(minute=30), midnight, midnight.replace(hour=1, minute=25)],
+        ),
+    ]:
+        direction["Times"] = []
+        for dep in departures:
+            trip = _make_sailing(dep, "Wenatchee", 1, 37, [5])
+            trip["ArrivingTime"] = None
+            direction["Times"].append(trip)
+    vessel = _vessel(
+        37,
+        "Wenatchee",
+        1,
+        _SEA,
+        _BI,
+        None,
+        None,
+        None,
+        None,
+        False,
+        now.replace(minute=19, second=45),
+        now.replace(minute=52),
+        scheduled,
+        "sea-bi",
+    )
+    raw = _scenario([vessel], {5: schedule}, now=now)
+    raw["sailing_space"] = [
+        {
+            "TerminalID": _BI["id"],
+            "TerminalName": _BI["name"],
+            "DepartingSpaces": [
+                {
+                    "Departure": _ms_date(dep),
+                    "IsCancelled": False,
+                    "VesselID": 37,
+                    "VesselName": "Wenatchee",
+                    "MaxSpaceCount": 197,
+                    "SpaceForArrivalTerminals": [
+                        {
+                            "TerminalID": _SEA["id"],
+                            "TerminalName": _SEA["name"],
+                            "ReservableSpaceCount": 0,
+                            "DriveUpSpaceCount": count,
+                            "MaxSpaceCount": 197,
+                        }
+                    ],
+                }
+                for dep, count in [
+                    (midnight, 188),
+                    (midnight.replace(hour=1, minute=25), 197),
+                ]
+            ],
+        }
+    ]
+    raw["space_history"] = [
+        {
+            "origin": _BI["id"],
+            "destination": _SEA["id"],
+            "scheduled": int(dep.timestamp()),
+            "vessel": "Wenatchee",
+            "observed": int(seen.timestamp()),
+            "remaining": count,
+            "capacity": 197,
+        }
+        # Published 22:22 snapshot and subsequent reports for each departure.
+        # The 22:34 and 22:40 archive readings are at minute precision.
+        for dep, seen, count in [
+            (now.replace(minute=30), now.replace(minute=22, second=1), 177),
+            (now.replace(minute=30), now.replace(minute=32, second=30), 160),
+            (midnight, now.replace(minute=22, second=1), 197),
+            (midnight, now.replace(minute=34), 197),
+            (midnight, now.replace(minute=40), 194),
+        ]
+    ]
+    return raw

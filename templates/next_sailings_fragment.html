@@ -8,7 +8,10 @@
         {% for schedule in route.schedules %}
         <div class="terminal-card{% if not loop.first %} direction-hidden{% endif %}" data-origin="{{ schedule.departing_terminal_id }}" data-departing="{{ schedule.departing_terminal_name }}">
             <div class="route-heading">
-                <h2 aria-label="From {{ schedule.departing_terminal_name }} to {{ schedule.arriving_terminal_name }}">{{ schedule.departing_terminal_name|replace('Bainbridge Island', 'Bainbridge') }} <span aria-hidden="true">→</span> {{ schedule.arriving_terminal_name|replace('Bainbridge Island', 'Bainbridge') }}</h2>
+                <h2 aria-label="From {{ schedule.departing_terminal_name }} to {{ schedule.arriving_terminal_name }}">
+                    <span>{{ schedule.departing_terminal_name|replace('Bainbridge Island', 'Bainbridge') }}</span>
+                    <span class="route-destination"><svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M1 8h13m-5-5 5 5-5 5"/></svg>{{ schedule.arriving_terminal_name|replace('Bainbridge Island', 'Bainbridge') }}</span>
+                </h2>
                 <div class="route-actions">
                 {% for reverse in route.schedules if reverse.departing_terminal_name == schedule.arriving_terminal_name %}
                 <button type="button" class="reverse-direction" data-terminal="{{ reverse.departing_terminal_name }}" data-origin="{{ reverse.departing_terminal_id }}" aria-label="Reverse direction, from {{ reverse.departing_terminal_name }} to {{ schedule.departing_terminal_name }}"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h13l-3-3M17 14H4l3 3"/></svg>Reverse</button>
@@ -95,6 +98,7 @@
     function expire() {
         if (!warning.isConnected) return;
         warning.hidden = false;
+        root.querySelectorAll('.sailing-item').forEach(el => el.setAttribute('data-space-stale', ''));
         root.querySelectorAll('[data-live-space]').forEach(el => el.style.display = 'none');
     }
     if (expires <= now) expire();

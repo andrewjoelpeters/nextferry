@@ -1,4 +1,4 @@
-const CACHE_CONTROL = "public, max-age=30, stale-while-revalidate=30";
+const CACHE_CONTROL = "public, no-cache";
 const HTML_TYPE = "text/html; charset=utf-8";
 const JSON_TYPE = "application/json";
 const GITHUB_NEW_ISSUE_URL =

@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from backend.next_sailings import (
     get_directional_schedules,
     get_next_sailings_by_boat,
@@ -195,6 +197,20 @@ class TestGetNextSailingsByBoat:
         }
         result = get_next_sailings_by_boat(sailings, [vessel])
         assert len(result[1]) == 2
+
+    def test_ambiguous_active_assignment_preserves_schedule_in_both_feed_orders(self):
+        departure = (_now() + timedelta(minutes=20)).replace(second=0, microsecond=0)
+        active = _make_vessel(scheduled_departure=departure)
+        relief = _make_vessel(scheduled_departure=departure, name="Spokane")
+        sailing = _make_directional_sailing(20)
+        sailing.scheduled_departure = active.scheduled_departure
+        for boats in ([active, relief], [relief, active]):
+            [row] = get_next_sailings_by_boat({1: [sailing]}, boats)[1]
+            assert row.scheduled_departure == departure
+            assert row.vessel_at_dock is None and row.prediction_trace is None
+        relief.in_service = False
+        [row] = get_next_sailings_by_boat({1: [sailing]}, [active, relief])[1]
+        assert row.vessel_at_dock is True
 
     def test_at_dock_includes_current(self):
         # Use a round timestamp so WSDOT parse round-trip is exact
@@ -510,71 +526,28 @@ class TestEtaBoundedTraces:
             VesselPositionNum=1,
         )
 
-    def test_flat_propagation_is_default_with_wsdot_note(self):
-        """The first opposite-direction sailing stays flat_propagation but gets a wsdot_note."""
+    @pytest.fixture(autouse=True)
+    def fixed_clock(self, monkeypatch):
+        now = datetime(2026, 7, 2, 14, tzinfo=PT)
+        monkeypatch.setattr("tests.test_next_sailings._now", lambda: now)
+        monkeypatch.setattr("backend.next_sailings.current_time", lambda: now)
+
+    def _future_trips(self, vessel, *following):
+        current = _make_directional_sailing(0, vessel=vessel.vessel_name).model_copy(
+            update={"scheduled_departure": vessel.scheduled_departure}
+        )
+        rows = get_next_sailings_by_boat({1: [current, *following]}, [vessel])[1]
+        return [s for s in rows if s.scheduled_departure != current.scheduled_departure]
+
+    def test_missing_current_assignment_does_not_inherit_live_data(self):
         vessel = self._make_en_route_vessel(delay_minutes=12, eta_offset_minutes=25)
         vessel.delay = timedelta(minutes=12)
-
-        # Sailing at opposite terminal (Bainbridge departing)
-        bi_sched = _now().replace(second=0, microsecond=0) + timedelta(minutes=40)
-        bi_sailing = DirectionalSailing(
-            departing_terminal_id=7,
-            arriving_terminal_id=3,
-            departing_terminal_name="Bainbridge Island",
-            arriving_terminal_name="Seattle",
-            scheduled_departure=bi_sched,
-            vessel_name="Tacoma",
-            vessel_position_num=1,
+        future = _make_directional_sailing(40, vessel="Tacoma").model_copy(
+            update={"departing_terminal_id": 7, "arriving_terminal_id": 3}
         )
-        result = get_next_sailings_by_boat({1: [bi_sailing]}, [vessel])
-        sailings = result[1]
-        bi = next(s for s in sailings if not s.departed)
-        # Prediction is still flat_propagation (not overridden by ETA)
-        assert bi.prediction_trace is not None
-        assert bi.prediction_trace.source == "flat_propagation"
-        assert bi.delay_in_minutes == 12
-        # WSDOT note is set when ETA predicts earlier departure
-        assert bi.wsdot_note is not None
-        assert "WSDOT" in bi.wsdot_note
-        assert "min delay" in bi.wsdot_note
-        # Inbound prediction trace still shows ETA-based reasoning
-        assert bi.inbound_prediction_trace is not None
-        assert bi.inbound_prediction_trace.source == "eta_bounded"
-
-    def test_all_sailings_stay_flat_propagation(self):
-        """All sailings remain flat_propagation; no re_propagated traces."""
-        vessel = self._make_en_route_vessel(delay_minutes=12, eta_offset_minutes=25)
-        vessel.delay = timedelta(minutes=12)
-
-        now = _now().replace(second=0, microsecond=0)
-        bi_first = DirectionalSailing(
-            departing_terminal_id=7,
-            arriving_terminal_id=3,
-            departing_terminal_name="Bainbridge Island",
-            arriving_terminal_name="Seattle",
-            scheduled_departure=now + timedelta(minutes=40),
-            vessel_name="Tacoma",
-            vessel_position_num=1,
-        )
-        bi_second = DirectionalSailing(
-            departing_terminal_id=7,
-            arriving_terminal_id=3,
-            departing_terminal_name="Bainbridge Island",
-            arriving_terminal_name="Seattle",
-            scheduled_departure=now + timedelta(minutes=100),
-            vessel_name="Tacoma",
-            vessel_position_num=1,
-        )
-        result = get_next_sailings_by_boat({1: [bi_first, bi_second]}, [vessel])
-        sailings = [s for s in result[1] if not s.departed]
-
-        for s in sailings:
-            assert s.prediction_trace is not None
-            assert s.prediction_trace.source == "flat_propagation"
-            assert s.delay_in_minutes == 12
-        # No re_propagated traces
-        for s in sailings:
-            assert s.prediction_trace.source != "re_propagated"
+        [sailing] = get_next_sailings_by_boat({1: [future]}, [vessel])[1]
+        assert sailing.prediction_trace is None
+        assert sailing.inbound_vessel_name is None
 
     def test_late_arrival_constrains_only_its_immediate_return(self):
         """A missed schedule slot remains the next return, even before the ETA."""
@@ -610,17 +583,12 @@ class TestEtaBoundedTraces:
             vessel_position_num=1,
         )
 
-        result = get_next_sailings_by_boat(
-            {1: [opposite_before_eta, same_terminal, opposite_after_eta]}, [vessel]
+        sailings = self._future_trips(
+            vessel, opposite_before_eta, same_terminal, opposite_after_eta
         )
-        sailings = [s for s in result[1] if not s.departed]
-
-        assert sailings[0].delay_in_minutes == 35
+        assert [s.delay_in_minutes for s in sailings] == [35, 35, 50]
         assert sailings[0].prediction_trace.turnaround_source == "p10_floor"
-        for later in sailings[1:]:
-            assert later.prediction_trace.source == "flat_propagation"
-            assert later.delay_in_minutes == 10
-            assert later.inbound_prediction_trace is None
+        assert all(s.inbound_prediction_trace is None for s in sailings[1:])
 
     def test_previous_crossings_eta_does_not_constrain_return(self):
         vessel = self._make_en_route_vessel(delay_minutes=5, eta_offset_minutes=20)
@@ -634,11 +602,11 @@ class TestEtaBoundedTraces:
                 "arriving_terminal_name": vessel.departing_terminal_name,
             }
         )
-        [returning] = get_next_sailings_by_boat({1: [next_leg]}, [vessel])[1]
+        [returning] = self._future_trips(vessel, next_leg)
         assert returning.inbound_vessel_left_dock == vessel.left_dock
         assert returning.inbound_vessel_eta is None
         assert returning.inbound_prediction_trace is None
-        assert returning.delay_in_minutes == 5
+        assert returning.delay_in_minutes == 15
 
     def test_future_sailing_cannot_inherit_unrelated_leg_eta(self):
         vessel = self._make_en_route_vessel(delay_minutes=5, eta_offset_minutes=20)
@@ -673,14 +641,13 @@ class TestEtaBoundedTraces:
             vessel_name="Tacoma",
             vessel_position_num=1,
         )
-        result = get_next_sailings_by_boat({1: [bi_sailing]}, [vessel])
-        bi = next(s for s in result[1] if not s.departed)
+        [bi] = self._future_trips(vessel, bi_sailing)
 
         assert bi.inbound_prediction_trace is not None
         assert bi.inbound_prediction_trace.source == "eta_bounded"
         assert bi.inbound_prediction_trace.arrival_source == "wsdot_eta"
-        # inbound_prediction_trace is separate from prediction_trace now
-        assert bi.inbound_prediction_trace is not bi.prediction_trace
+        assert bi.inbound_prediction_trace == bi.prediction_trace
+        assert bi.delay_in_minutes == 7
 
     def test_inbound_prediction_trace_at_dock(self):
         """At-dock inbound vessel: inbound_prediction_trace uses estimated crossing."""
@@ -697,8 +664,7 @@ class TestEtaBoundedTraces:
             vessel_name="Tacoma",
             vessel_position_num=1,
         )
-        result = get_next_sailings_by_boat({1: [bi_sailing]}, [vessel])
-        bi = next(s for s in result[1] if not s.departed)
+        [bi] = self._future_trips(vessel, bi_sailing)
 
         assert bi.inbound_prediction_trace is not None
         assert bi.inbound_prediction_trace.source == "eta_bounded"
@@ -708,9 +674,119 @@ class TestEtaBoundedTraces:
         assert bi.inbound_prediction_trace.delay_minutes == 0
         earliest = bi.inbound_prediction_trace.predicted_arrival
         tight_slot = bi_sailing.model_copy(update={"scheduled_departure": earliest})
-        [tight] = get_next_sailings_by_boat({1: [tight_slot]}, [vessel])[1]
+        [tight] = self._future_trips(vessel, tight_slot)
         assert tight.delay_in_minutes == 10
         assert (
             tight.inbound_prediction_trace.predicted_departure
             == earliest + timedelta(minutes=10)
         )
+
+
+def test_late_boat_recovers_across_linked_turns_and_midnight(monkeypatch):
+    from backend import next_sailings
+
+    now = datetime(2026, 7, 2, 22, 4, tzinfo=PT)
+    monkeypatch.setattr(next_sailings, "current_time", lambda: now)
+    vessel = _make_vessel(
+        at_dock=False, scheduled_departure=now - timedelta(minutes=40)
+    )
+    vessel.left_dock = vessel.scheduled_departure + timedelta(minutes=34)
+    vessel.eta = now + timedelta(minutes=24)
+    vessel.delay = timedelta(minutes=34)
+    current = _make_directional_sailing(0).model_copy(
+        update={"scheduled_departure": vessel.scheduled_departure}
+    )
+    trips = [current]
+    for offset, reverse in [(8, True), (83, False), (165, True)]:
+        dep = now + timedelta(minutes=offset)
+        trips.append(
+            current.model_copy(
+                update={
+                    "departing_terminal_id": 7 if reverse else 3,
+                    "arriving_terminal_id": 3 if reverse else 7,
+                    "scheduled_departure": dep,
+                    "scheduled_arrival": dep + timedelta(minutes=35),
+                }
+            )
+        )
+    rows = get_next_sailings_by_boat({1: trips}, [vessel])[1]
+    assert [s.delay_in_minutes for s in rows] == [34, 34, 16, 0]
+    assert rows[1].inbound_vessel_name == vessel.vessel_name
+    assert all(s.inbound_vessel_name is None for s in rows[2:])
+
+
+def test_relief_assignment_breaks_prediction_chain(monkeypatch):
+    from backend import next_sailings
+
+    now = datetime(2026, 7, 2, 14, tzinfo=PT)
+    monkeypatch.setattr(next_sailings, "current_time", lambda: now)
+    vessel = _make_vessel(at_dock=True, scheduled_departure=now - timedelta(minutes=34))
+    vessel.delay = timedelta(minutes=34)
+    current = _make_directional_sailing(0).model_copy(
+        update={"scheduled_departure": vessel.scheduled_departure}
+    )
+    relief = current.model_copy(
+        update={
+            "departing_terminal_id": 7,
+            "arriving_terminal_id": 3,
+            "scheduled_departure": now + timedelta(minutes=20),
+            "vessel_name": "Spokane",
+        }
+    )
+    returns = relief.model_copy(
+        update={
+            "vessel_name": vessel.vessel_name,
+            "scheduled_departure": now + timedelta(minutes=95),
+        }
+    )
+    rows = get_next_sailings_by_boat({1: [current, relief, returns]}, [vessel])[1]
+    assert rows[0].delay_in_minutes == 34
+    assert all(
+        s.delay_in_minutes is None and s.inbound_vessel_name is None for s in rows[1:]
+    )
+
+
+def test_docked_boat_uses_reported_docking_instead_of_previous_legs_delay(monkeypatch):
+    from backend import next_sailings
+
+    now = datetime(2026, 7, 2, 15, tzinfo=PT)
+    monkeypatch.setattr(next_sailings, "current_time", lambda: now)
+    monkeypatch.setattr(next_sailings, "CACHED_DELAYS", {})
+    vessel = _make_vessel(
+        at_dock=False, scheduled_departure=now - timedelta(minutes=85)
+    )
+    vessel.left_dock = vessel.scheduled_departure + timedelta(minutes=34)
+    monkeypatch.setattr(next_sailings, "get_vessel_positions", lambda: [vessel])
+    assert next_sailings.get_vessels_with_delays()[0].delay == timedelta(minutes=34)
+    vessel.scheduled_departure = now + timedelta(minutes=2)
+    vessel.at_dock = True
+    vessel.eta = now - timedelta(minutes=2)
+    # WSDOT can retain the prior crossing's LeftDock at the terminal.
+    assert next_sailings.get_vessels_with_delays()[0].delay == timedelta(minutes=6)
+    vessel.eta = now - timedelta(minutes=30)
+    assert next_sailings.get_vessels_with_delays()[0].delay is None
+
+
+def test_overlapping_published_assignments_cannot_create_live_return(monkeypatch):
+    from backend import next_sailings
+
+    now = datetime(2026, 7, 2, 14, tzinfo=PT)
+    monkeypatch.setattr(next_sailings, "current_time", lambda: now)
+    vessel = _make_vessel(at_dock=True, scheduled_departure=now)
+    vessel.eta = now - timedelta(minutes=20)
+    current = _make_directional_sailing(0).model_copy(
+        update={
+            "scheduled_departure": now,
+            "scheduled_arrival": now + timedelta(minutes=40),
+        }
+    )
+    overlap = current.model_copy(
+        update={
+            "departing_terminal_id": 7,
+            "arriving_terminal_id": 3,
+            "scheduled_departure": now + timedelta(minutes=35),
+        }
+    )
+    _, returning = get_next_sailings_by_boat({1: [current, overlap]}, [vessel])[1]
+    assert returning.prediction_trace is None
+    assert returning.inbound_vessel_name is None

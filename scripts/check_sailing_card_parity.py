@@ -5,6 +5,7 @@
 """Check both sailing views against the same snapshot from scripts.replay_app."""
 
 import argparse
+import re
 from datetime import datetime, timedelta
 
 from playwright.sync_api import expect, sync_playwright
@@ -146,6 +147,74 @@ def check_map_timeline(page, base):
         page.unroute("**/ferry-data")
 
 
+def check_space_readings(page, base):
+    def age_snapshot(route):
+        response = route.fetch()
+        html = re.sub(
+            r'data-snapshot-time="(\d+)"',
+            lambda m: f'data-snapshot-time="{int(m[1]) - 3600}"',
+            response.text(),
+        )
+        route.fulfill(response=response, body=html)
+
+    for stale in (False, True):
+        if stale:
+            page.route("**/next-sailings", age_snapshot)
+        try:
+            for path, selector in [
+                ("/?replay=filling", ".terminal-card:visible"),
+                ("/drive-on?origin=7&replay=filling", "#rows"),
+            ]:
+                page.goto(base + path)
+                card = (
+                    page.locator(selector + " .sailing-item")
+                    .filter(has=page.locator(".deck-signal"))
+                    .first
+                )
+                card.locator("summary").click()
+                reading = card.get_by_role("img", name="12 spaces left", exact=True)
+                last_report = card.get_by_text(
+                    "Last report · 12 spaces at 2:00 PM", exact=True
+                )
+                if stale:
+                    expect(reading).to_have_count(0)
+                    expect(last_report).to_be_visible()
+                    expect(card.locator(".deck-forecast")).to_be_hidden()
+                else:
+                    expect(reading).to_be_visible()
+                    expect(last_report).to_be_hidden()
+                    expect(
+                        card.get_by_text("Reported at 2:00 PM", exact=True)
+                    ).to_be_visible()
+                assert card.inner_text().count("12 spaces") == 1
+        finally:
+            if stale:
+                page.unroute("**/next-sailings")
+
+
+def check_wenatchee_history(page, base):
+    page.goto(f"{base}/?replay=wenatchee")
+    terminal = page.locator('.terminal-card[data-origin="3"]')
+    expect(terminal.locator(".reverse-direction svg")).to_be_visible()
+    for root in [terminal, page.locator("#rows")]:
+        if root is not terminal:
+            terminal.locator(".full-timetable").click()
+        cards = root.locator('details[data-vessel="Wenatchee"]')
+        for index, label in enumerate(
+            [
+                "Spaces remaining, from 177 to 160",
+                "Spaces remaining, from 197 to 188",
+            ]
+        ):
+            card = cards.nth(index)
+            card.evaluate("el => el.open = true")
+            chart = card.get_by_role("img", name=label, exact=True)
+            expect(chart).to_be_visible()
+            if index == 0:
+                expect(chart.locator("circle")).to_have_count(2)
+        expect(cards.nth(2).locator("space-history .plot")).to_have_count(0)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", default="http://127.0.0.1:8765")
@@ -159,8 +228,10 @@ def main():
             page.set_default_timeout(7000)
             for scenario in ("crossing", "filling", "overdue", "departed", "missing"):
                 check(page, args.base.rstrip("/"), scenario)
+            check_wenatchee_history(page, args.base.rstrip("/"))
             check_boat_at_opposite_terminal(page, args.base.rstrip("/"))
             check_map_timeline(page, args.base.rstrip("/"))
+            check_space_readings(page, args.base.rstrip("/"))
             page.close()
         browser.close()
     print(

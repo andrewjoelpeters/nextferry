@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from statistics import median
 
 from .replay import PT
+from .sailing_space import reported_count, space_reports
 
 VERSION = "recent-slope-v2"
 
@@ -53,31 +54,7 @@ def observation_segments(readings, capacity):
 
 
 def build_outlook(conn, routes, terminals, now):
-    current = {}
-    for terminal in terminals:
-        for boat in terminal.departing_spaces:
-            if not boat.departure:
-                continue
-            for arrival in boat.space_for_arrival_terminals:
-                key = (
-                    terminal.terminal_id,
-                    arrival.terminal_id,
-                    int(boat.departure.timestamp()),
-                    boat.vessel_name,
-                )
-                allowed = (
-                    arrival.display_drive_up_space
-                    and 0 <= arrival.drive_up_space_count <= arrival.max_space_count
-                    and arrival.max_space_count > 0
-                )
-                availability = "reported" if allowed else "withheld"
-                current[key] = (
-                    arrival.drive_up_space_count if allowed else None,
-                    arrival.max_space_count,
-                    boat.is_cancelled,
-                    availability,
-                )
-
+    current = space_reports(terminals)
     result = []
     for route in routes:
         for direction in route.schedules:
@@ -92,26 +69,44 @@ def build_outlook(conn, routes, terminals, now):
                     sailing.vessel_name,
                 )
                 predicted = dep + 60 * (sailing.delay_in_minutes or 0)
-                count, capacity, cancelled, availability = current.get(
-                    key, (None, None, False, "missing")
-                )
+                count, capacity, cancelled = None, None, False
+                slot = key[:3]
+                report = current.get(slot)
+                availability = "ambiguous" if slot in current else "missing"
+                if report:
+                    _, boat, arrival = report
+                    if boat.vessel_name == sailing.vessel_name:
+                        count = reported_count(boat, arrival)
+                        capacity, cancelled = arrival.max_space_count, boat.is_cancelled
+                        availability = "reported" if count is not None else "withheld"
+                    else:
+                        availability = "reassigned"
                 if dep > now + 3 * 3600:
                     continue
-                previous = conn.execute(
-                    """
-                    SELECT observed, remaining, capacity FROM drive_on_history
-                    WHERE origin=? AND destination=? AND scheduled=? AND vessel=?
-                      AND observed BETWEEN ? AND ?
-                    ORDER BY observed
-                """,
-                    (*key, now - 3 * 3600, now - 1),
-                ).fetchall()
-                if capacity is None and previous:
-                    capacity = previous[-1][2]
-                readings = [
-                    *previous,
-                    (now, count if not cancelled else None, capacity),
-                ]
+                # A reassignment or conflicting report starts a new history, even when
+                # the original vessel later returns to the same scheduled departure.
+                readings = []
+                if availability not in ("reassigned", "ambiguous"):
+                    for t, n, deck, status, state, name in conn.execute(
+                        """
+                        SELECT observed, remaining, capacity, availability, state, vessel
+                        FROM drive_on_history WHERE origin=? AND destination=? AND scheduled=?
+                          AND observed BETWEEN ? AND ?
+                        ORDER BY observed, vessel=? DESC
+                        """,
+                        (*slot, now - 3 * 3600, now - 1, sailing.vessel_name),
+                    ):
+                        if (
+                            name != sailing.vessel_name
+                            or status in ("reassigned", "ambiguous")
+                            or state == "cancelled"
+                        ):
+                            readings.clear()
+                        else:
+                            readings.append((t, n, deck))
+                if not capacity and readings:
+                    capacity = readings[-1][2]
+                readings.append((now, count, capacity))
                 points, breaks, segment = observation_segments(readings, capacity)
                 state, fill = (
                     forecast(points[segment:], now, predicted)

@@ -95,8 +95,10 @@ def replay_client(request, tmp_path, isolated_db_path):
         return isolated_db_path / "ferry.db"
 
     with patch("backend.database.get_db_path", _get_db_path):
+        from backend.database import init_db
         from backend.main import app
 
+        init_db()
         client = TestClient(app, raise_server_exceptions=False)
         yield client
 

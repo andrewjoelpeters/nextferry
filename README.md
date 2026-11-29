@@ -106,7 +106,17 @@ Start the full rider app with simulated sailings, vehicle-space observations, de
 uv run python -m scripts.replay_app
 ```
 
-Open [the local app](http://127.0.0.1:8765/). Switch between an overdue boat, a filling boat and a delayed crossing using the replay selector at the bottom. The case carries across Sailings and Map. Open **Full timetable** beneath a route to browse all seven service dates. The basemap uses online tiles.
+Open [the local app](http://127.0.0.1:8765/). Use the replay selector at the bottom, or open the [November 28 Wenatchee reconstruction](http://127.0.0.1:8765/?replay=wenatchee) at 10:49 PM. That case includes only its recorded service date. The case carries across Sailings and Map. Open **Timetable** beside the route to browse available service dates. The basemap uses online tiles.
+
+With desktop Chrome installed and the replay server running, exercise the board, timetable and map through polling, outages and tab restoration.
+
+```sh
+uv run scripts/check_sailing_card_parity.py --base http://127.0.0.1:8765
+uv run scripts/check_mobile_refresh.py --base http://127.0.0.1:8765
+uv run scripts/check_map_timetable_resume.py --base http://127.0.0.1:8765
+```
+
+For wording and placement of counts, estimates and historical readings, see the [rider copy guide](docs/rider-copy.md).
 
 To inspect an individual drive-on replay offline:
 

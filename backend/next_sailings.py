@@ -1,6 +1,7 @@
 import logging
 from collections import defaultdict
 from datetime import datetime, timedelta
+from itertools import pairwise
 from math import ceil, floor
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -17,9 +18,8 @@ from .serializers import (
     RawDirectionalSchedule,
     RouteSchedule,
     Vessel,
-    _fmt,
 )
-from .utils import datetime_to_minutes, minutes_since
+from .utils import datetime_to_minutes
 from .wsdot_client import get_schedule_today, get_vessel_positions
 
 logger = logging.getLogger(__name__)
@@ -53,7 +53,8 @@ def update_cached_delay(vessel: Vessel, delay: timedelta):
             CACHED_DELAYS[route] = {}
         CACHED_DELAYS[route][vessel.vessel_position_num] = (
             vessel.vessel_id,
-            _delay_service_day(vessel.scheduled_departure),
+            vessel.scheduled_departure,
+            vessel.departing_terminal_id,
             delay,
         )
 
@@ -66,9 +67,18 @@ def get_cached_delay(vessel: Vessel) -> timedelta | None:
     route = vessel.route_name[0]
     entry = CACHED_DELAYS.get(route, {}).get(vessel.vessel_position_num)
     if entry:
-        vessel_id, service_day, delay = entry
-        if vessel_id == vessel.vessel_id and service_day == _delay_service_day(
-            vessel.scheduled_departure or current_time()
+        vessel_id, scheduled, origin, delay = entry
+        if (
+            vessel_id == vessel.vessel_id
+            and origin == vessel.departing_terminal_id
+            and (
+                scheduled == vessel.scheduled_departure
+                or (
+                    vessel.scheduled_departure is None
+                    and _delay_service_day(scheduled)
+                    == _delay_service_day(current_time())
+                )
+            )
         ):
             return delay
     return None
@@ -76,10 +86,14 @@ def get_cached_delay(vessel: Vessel) -> timedelta | None:
 
 def get_vessels_with_delays():
     vessel_positions = get_vessel_positions()
+    now = current_time()
     for v in vessel_positions:
         vessel_delay = (
             v.left_dock - v.scheduled_departure
-            if v.scheduled_departure and v.left_dock
+            if not v.at_dock
+            and v.scheduled_departure
+            and v.left_dock
+            and v.left_dock <= now
             else None
         )
         if vessel_delay is not None:
@@ -91,20 +105,24 @@ def get_vessels_with_delays():
             vessel_delay = get_cached_delay(v)
             logging.debug(f"Got cached delay of {vessel_delay} for {v.vessel_name}")
 
-        # If vessel is at dock and past scheduled departure, compute real-time delay
-        if v.at_dock and v.scheduled_departure and not v.left_dock:
-            now = current_time()
+        # A docked vessel cannot leave in the past or before the minimum turnaround.
+        if v.at_dock and v.scheduled_departure:
             if v.scheduled_departure.tzinfo is None:
                 sched = v.scheduled_departure.replace(
                     tzinfo=ZoneInfo("America/Los_Angeles")
                 )
             else:
                 sched = v.scheduled_departure
-            minutes_past = (now - sched).total_seconds() / 60
-            if minutes_past > 0:
-                overdue_delay = timedelta(minutes=minutes_past)
-                if vessel_delay is None or overdue_delay > vessel_delay:
-                    vessel_delay = overdue_delay
+            earliest = now
+            route = _route_abbrev_for_terminal(v.departing_terminal_id)
+            if v.eta and v.eta <= now and route in _TURNAROUND_FLOOR:
+                ready = v.eta + timedelta(minutes=_TURNAROUND_FLOOR[route])
+                if ready > now:
+                    earliest = sched + timedelta(
+                        minutes=ceil((ready - sched).total_seconds() / 60)
+                    )
+            if earliest > sched:
+                vessel_delay = max(vessel_delay or timedelta(0), earliest - sched)
 
         v.delay = vessel_delay
     return vessel_positions
@@ -138,6 +156,8 @@ def get_route_schedule_by_boat(
     schedule_by_boat = defaultdict(list)
     for directional_schedule in schedules:
         for sailing in directional_schedule.times:
+            if sailing.scheduled_departure is None:
+                continue
             schedule_by_boat[sailing.vessel_position_num].append(
                 DirectionalSailing(
                     departing_terminal_name=directional_schedule.departing_terminal_name,
@@ -178,7 +198,8 @@ def predict_eta_bounded_delay(
     """Predict next-sailing delay using ETA + turnaround bounds.
 
     Floor: earliest departure = ETA + fastest turnaround (p10).
-    Ceiling (delay > 4 min): cap at ETA + slow turnaround (p75).
+    Ceiling: a long layover can absorb a delay entirely. For larger delays,
+    cap the carried delay at ETA + slow turnaround (p75).
     Returns None for unknown routes (caller falls back to flat).
     """
     p10 = _TURNAROUND_FLOOR.get(route_abbrev)
@@ -202,10 +223,8 @@ def predict_eta_bounded_delay(
     if delay_minutes < floor_delay:
         delay_minutes = floor_delay
         turnaround_used, turnaround_source = p10, "p10_floor"
-    elif (
-        arrival_source == "wsdot_eta"
-        and current_delay_minutes > _CEILING_THRESHOLD
-        and delay_minutes > ceiling_delay
+    elif delay_minutes > ceiling_delay and (
+        current_delay_minutes > _CEILING_THRESHOLD or ceiling_delay == 0
     ):
         delay_minutes = max(floor_delay, ceiling_delay)
         turnaround_used, turnaround_source = p75, "p75_ceiling"
@@ -264,192 +283,157 @@ def propigate_delays(
 # ---------------------------------------------------------------------------
 
 
-def _filter_next_sailings(
-    sailings: list[DirectionalSailing],
-    vessel: Vessel | None,
-) -> list[DirectionalSailing]:
-    """Select upcoming sailings based on vessel state.
+def _predict_return(previous, following, route, now):
+    """Predict the next turn from the preceding trip's departure and crossing."""
+    delay = previous.delay_in_minutes or 0
+    departure = previous.scheduled_departure + timedelta(minutes=delay)
+    if previous.vessel_at_dock:
+        departure = max(departure, now)
+    elif previous.vessel_left_dock:
+        departure = previous.vessel_left_dock
+    crossing = (
+        previous.scheduled_arrival - previous.scheduled_departure
+        if previous.scheduled_arrival
+        and previous.scheduled_arrival > previous.scheduled_departure
+        else timedelta(minutes=CROSSING_TIME_MINUTES[route])
+    )
+    eta, source = departure + crossing, "estimated_crossing"
 
-    - No vessel data or no scheduled departure: all future sailings.
-    - At dock: current sailing (by scheduled departure) and later.
-    - En route: just-departed sailing (if within 30 min) plus future sailings.
+    # Only the actual trip's immediate return can refer to the live vessel.
+    live = previous.vessel_at_dock is not None
+    if live:
+        following.inbound_vessel_name = previous.vessel_name
+        following.inbound_vessel_from_terminal = previous.departing_terminal_name
+        following.inbound_vessel_at_dock = previous.vessel_at_dock
+        if previous.vessel_at_dock:
+            following.inbound_vessel_docked_at = (
+                previous.vessel_eta
+                if previous.vessel_eta and previous.vessel_eta <= now
+                else previous.vessel_docked_since
+            )
+            following.inbound_vessel_scheduled_departure = previous.scheduled_departure
+            following.inbound_vessel_delay_minutes = previous.delay_in_minutes
+        else:
+            following.inbound_vessel_left_dock = previous.vessel_left_dock
+            if (
+                previous.vessel_eta
+                and previous.vessel_eta >= now
+                and previous.vessel_eta > departure
+            ):
+                eta, source = previous.vessel_eta, "wsdot_eta"
+                following.inbound_vessel_eta = eta
+            else:
+                eta = max(eta, now)
+
+    trace = predict_eta_bounded_delay(
+        delay,
+        eta,
+        following.scheduled_departure,
+        route,
+        following.departing_terminal_name,
+        arrival_source=source,
+    )
+    if trace:
+        following.delay_in_minutes = trace.delay_minutes
+        following.prediction_trace = trace
+        if live and (previous.vessel_at_dock or source == "wsdot_eta"):
+            following.inbound_prediction_trace = trace
+
+
+def _predict_assigned_sailings(sailings, vessel):
+    """Attach telemetry only to its assigned trip and immediate return.
+
+    Subsequent, contiguous trips can inherit a timing constraint. Each trip's
+    crossing and scheduled layover determine how much delay survives its turn.
     """
     now = current_time()
-
-    if not vessel or not vessel.scheduled_departure:
-        return [s for s in sailings if s.scheduled_departure > now]
-
-    if vessel.at_dock:
+    current_index = next(
+        (
+            i
+            for i, trip in enumerate(sailings)
+            if vessel
+            and vessel.in_service
+            and vessel.scheduled_departure
+            and trip.scheduled_departure == vessel.scheduled_departure
+            and trip.vessel_name == vessel.vessel_name
+            and trip.departing_terminal_id == vessel.departing_terminal_id
+            and trip.arriving_terminal_id == vessel.arriving_terminal_id
+        ),
+        None,
+    )
+    if current_index is None:
         return [
-            s for s in sailings if s.scheduled_departure >= vessel.scheduled_departure
+            s for s in sailings if s.scheduled_departure and s.scheduled_departure > now
         ]
 
-    # En route: include the just-departed sailing so users can see it's in transit
-    future = [s for s in sailings if s.scheduled_departure > vessel.scheduled_departure]
-    for s in sailings:
-        if s.scheduled_departure == vessel.scheduled_departure:
-            if minutes_since(s.scheduled_departure) <= 30:
-                departed = s.model_copy()
-                departed.departed = True
-                future.insert(0, departed)
-            break
-
-    return future
-
-
-def _annotate_with_vessel_state(
-    sailing: DirectionalSailing,
-    vessel: Vessel,
-) -> None:
-    """Attach live vessel state to the first sailing.
-
-    The live position belongs to the assigned vessel's actual sailing. An
-    underway boat cannot supply its outbound ETA to a later sailing from the
-    same origin, even if the vessel name and schedule position still match.
-    """
-    if (
-        sailing.vessel_name != vessel.vessel_name
-        or sailing.departing_terminal_id != vessel.departing_terminal_id
-        or (not vessel.at_dock and not sailing.departed)
-    ):
-        return
-
-    sailing.vessel_at_dock = vessel.at_dock
-    sailing.vessel_left_dock = vessel.left_dock
-    sailing.vessel_eta = vessel.eta
-    if vessel.at_dock and vessel.eta is None and vessel.scheduled_departure:
-        docked_since = get_docked_since(
+    # The schedule may be reused with updated vessel observations on the next poll.
+    trips = [trip.model_copy() for trip in sailings[current_index:]]
+    current = trips[0]
+    current.departed = not vessel.at_dock
+    current.vessel_at_dock = vessel.at_dock
+    current.vessel_left_dock = (
+        vessel.left_dock
+        if current.departed and vessel.left_dock and vessel.left_dock <= now
+        else None
+    )
+    current.vessel_eta = vessel.eta
+    if vessel.at_dock and (not vessel.eta or vessel.eta > now):
+        current.vessel_docked_since = get_docked_since(
             vessel.vessel_id, vessel.scheduled_departure.isoformat()
         )
-        if docked_since:
-            sailing.vessel_docked_since = docked_since
-    if vessel.delay:
-        sailing.vessel_delay_minutes = datetime_to_minutes(vessel.delay)
+    if vessel.delay is not None:
+        current.vessel_delay_minutes = datetime_to_minutes(vessel.delay)
+        propigate_delays(
+            vessel.delay,
+            [current],
+            reason="at_dock_delay" if vessel.at_dock else "en_route_delay",
+        )
 
+    route = _route_abbrev_for_terminal(current.departing_terminal_id)
+    if route and route in CROSSING_TIME_MINUTES:
+        for previous, following in pairwise(trips):
+            if previous is not current and not previous.delay_in_minutes:
+                break
+            if (
+                following.vessel_name != vessel.vessel_name
+                or previous.arriving_terminal_id != following.departing_terminal_id
+                or previous.departing_terminal_id != following.arriving_terminal_id
+                or not following.scheduled_departure
+                or following.scheduled_departure <= previous.scheduled_departure
+                or (
+                    previous.scheduled_arrival
+                    and previous.scheduled_arrival > following.scheduled_departure
+                )
+                or _delay_service_day(previous.scheduled_departure)
+                != _delay_service_day(following.scheduled_departure)
+            ):
+                break
+            _predict_return(previous, following, route, now)
 
-# ---------------------------------------------------------------------------
-# Core orchestration
-# ---------------------------------------------------------------------------
+    if current.departed:
+        last_departure = current.vessel_left_dock or current.scheduled_departure
+        if not timedelta(0) <= now - last_departure <= timedelta(minutes=30):
+            return trips[1:]
+    return trips
 
 
 def get_next_sailings_by_boat(
     schedule_by_boat: dict[int, list[DirectionalSailing]], route_vessels: list[Vessel]
 ) -> dict[int, list[DirectionalSailing]]:
-    vessels_by_position = {v.vessel_position_num: v for v in route_vessels}
+    # A relief handoff can briefly put two active boats in the same position.
+    # Feed ordering cannot tell us which one owns the schedule.
+    vessels_by_position: dict[int, Vessel | None] = {}
+    for candidate in route_vessels:
+        if candidate.in_service:
+            position = candidate.vessel_position_num
+            vessels_by_position[position] = (
+                None if position in vessels_by_position else candidate
+            )
     result = {}
 
     for position_num, sailings in schedule_by_boat.items():
         vessel = vessels_by_position.get(position_num)
-        next_sailings = _filter_next_sailings(sailings, vessel)
-
-        # Step 1: flat-propagate current delay to all sailings
-        next_sailings = propigate_delays(
-            vessel.delay if vessel else None,
-            next_sailings,
-            vessel_id=vessel.vessel_id if vessel else None,
-            vessel_name=vessel.vessel_name if vessel else None,
-            reason="at_dock_delay" if vessel and vessel.at_dock else "en_route_delay",
-        )
-
-        # Annotate first sailing with live vessel state
-        if next_sailings and vessel:
-            _annotate_with_vessel_state(next_sailings[0], vessel)
-
-        upcoming = next((s for s in next_sailings if not s.departed), None)
-
-        # Annotate the first opposite-direction sailing with info about the
-        # immediately preceding sailing (the vessel heading toward that terminal).
-        # Works for both at-dock (waiting to depart) and en-route (crossing).
-        if vessel:
-            # Find the vessel's own first sailing to get its predicted delay
-            vessel_first_delay = None
-            if next_sailings and next_sailings[0].delay_in_minutes is not None:
-                first = next_sailings[0]
-                if first.departing_terminal_id == vessel.departing_terminal_id:
-                    vessel_first_delay = first.delay_in_minutes
-
-            for s in next_sailings:
-                if (
-                    not s.departed
-                    and s.vessel_name == vessel.vessel_name
-                    and s.departing_terminal_id == vessel.arriving_terminal_id
-                    and s.arriving_terminal_id == vessel.departing_terminal_id
-                    and (vessel.at_dock or s is upcoming)
-                ):
-                    s.inbound_vessel_name = vessel.vessel_name
-                    s.inbound_vessel_at_dock = vessel.at_dock
-                    s.inbound_vessel_from_terminal = vessel.departing_terminal_name
-                    if vessel.at_dock:
-                        docked_at = vessel.eta or next_sailings[0].vessel_docked_since
-                        if docked_at and docked_at <= current_time():
-                            s.inbound_vessel_docked_at = docked_at
-                        s.inbound_vessel_scheduled_departure = (
-                            vessel.scheduled_departure
-                        )
-                        s.inbound_vessel_delay_minutes = vessel_first_delay
-                        # Build an EtaBoundedTrace for the inbound vessel's estimated
-                        # arrival (vessel still at dock — no WSDOT ETA yet).
-                        route_abbrev = _route_abbrev_for_terminal(
-                            vessel.departing_terminal_id
-                        )
-                        crossing = (
-                            CROSSING_TIME_MINUTES.get(route_abbrev)
-                            if route_abbrev
-                            else None
-                        )
-                        if (
-                            crossing
-                            and route_abbrev
-                            and vessel.scheduled_departure
-                            and s.scheduled_departure
-                        ):
-                            inbound_dep = vessel.scheduled_departure + timedelta(
-                                minutes=vessel_first_delay or 0
-                            )
-                            carried_delay = s.delay_in_minutes or 0
-                            trace = predict_eta_bounded_delay(
-                                carried_delay,
-                                inbound_dep + timedelta(minutes=crossing),
-                                s.scheduled_departure,
-                                route_abbrev,
-                                s.departing_terminal_name,
-                                arrival_source="estimated_crossing",
-                            )
-                            s.inbound_prediction_trace = trace
-                            if trace and trace.delay_minutes != carried_delay:
-                                s.delay_in_minutes = trace.delay_minutes
-                                s.prediction_trace = trace
-                    else:
-                        s.inbound_vessel_left_dock = vessel.left_dock
-                        if vessel.eta and (
-                            not vessel.left_dock or vessel.eta >= vessel.left_dock
-                        ):
-                            s.inbound_vessel_eta = vessel.eta
-                            route_abbrev = _route_abbrev_for_terminal(
-                                s.departing_terminal_id
-                            )
-                            flat_delay = s.delay_in_minutes or 0
-                            if route_abbrev and s.scheduled_departure:
-                                trace = predict_eta_bounded_delay(
-                                    flat_delay,
-                                    vessel.eta,
-                                    s.scheduled_departure,
-                                    route_abbrev,
-                                    s.departing_terminal_name,
-                                )
-                                if trace:
-                                    s.inbound_prediction_trace = trace
-                                    # Enforce the minimum dwell; keep earlier recovery as advisory.
-                                    if trace.delay_minutes > flat_delay:
-                                        s.delay_in_minutes = trace.delay_minutes
-                                        s.prediction_trace = trace
-                                    elif trace.delay_minutes < flat_delay:
-                                        s.wsdot_note = (
-                                            f"WSDOT ETA suggests departure at {_fmt(trace.predicted_departure)} "
-                                            f"(+{trace.delay_minutes} min), but observed delay suggests "
-                                            f"{flat_delay} min delay."
-                                        )
-                    break
+        next_sailings = _predict_assigned_sailings(sailings, vessel)
 
         # Populate debug predictions from sailing traces for this vessel
         if vessel:

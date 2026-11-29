@@ -83,7 +83,7 @@
   }
   rememberSelection();
   function countLabel(n) {
-    return n + (n === 1 ? " car space" : " car spaces");
+    return n + (n === 1 ? " space" : " spaces");
   }
   function displayTime(t) {
     const calendar = new Intl.DateTimeFormat("en-CA", {
@@ -99,7 +99,7 @@
       return '<span class="sailing-cancelled">Cancelled</span>';
     if (stale || s.remaining == null) return "";
     const n = s.remaining;
-    const label = countLabel(n);
+    const label = countLabel(n) + " left";
     const style = n === 0 ? " deck-full" : "";
     const forecast = s.state === "filling"
       ? "Est. full " + clock(s.fill)
@@ -107,12 +107,10 @@
     return (
       '<span class="deck-reading"><span class="deck-signal' +
       style +
-      '" role="img" title="' +
-      safe(label) +
-      '" aria-label="' +
+      '" role="img" aria-label="' +
       safe(label) +
       '">' +
-      safe(n) +
+      safe(label) +
       "</span>" +
       (forecast
         ? '<span class="deck-forecast">' + safe(forecast) + "</span>"
@@ -263,6 +261,7 @@
         sailingKeys.set(copy, key);
         copy.open = openSailings.has(key);
         rows.append(copy);
+        if (boardStale) copy.setAttribute("data-space-stale", "");
         if (boardStale) copy.querySelectorAll("[data-live-space]").forEach(el => el.style.display = "none");
         continue;
       }
@@ -313,8 +312,8 @@
             const stamp = document.createElement("span");
             stamp.className = "detail-item space-trend";
             const current = s.remaining != null && !stale;
-            stamp.textContent = (current ? "WSDOT · " : "Last reported: ") +
-              countLabel(last[1]) + " at " + clock(last[0]);
+            stamp.textContent = current ? "Reported at " + clock(last[0])
+              : "Last report · " + countLabel(last[1]) + " at " + clock(last[0]);
             detail.append(stamp);
           }
           detail.insertAdjacentHTML("beforeend", spaceHistoryChart(stale ? {...s, state: "unknown"} : s));
@@ -366,11 +365,11 @@
     try {
       await Promise.allSettled([
         (async () => {
-          const r = await fetch("/live/outlook.json");
+          const r = await fetch("/live/outlook.json", {signal: AbortSignal.timeout(15000)});
           if (r.ok) live = await r.json();
         })(),
         (async () => {
-          const r = await fetch("/next-sailings");
+          const r = await fetch("/next-sailings", {signal: AbortSignal.timeout(15000)});
           if (!r.ok) return;
           const doc = new DOMParser().parseFromString(await r.text(), "text/html");
           const warning = doc.querySelector("#space-freshness");
@@ -396,18 +395,25 @@
   if (!window.REPLAYS) {
     refresh();
     setInterval(refresh, 30000);
+    window.addEventListener("nextferry-resume", refresh);
+    let refreshingWeek = false;
     async function refreshWeek() {
+      if (refreshingWeek) return;
+      refreshingWeek = true;
       try {
-        const r = await fetch("/live/timetable.json");
+        const r = await fetch("/live/timetable.json", {signal: AbortSignal.timeout(15000)});
         if (r.ok) {
           week = (await r.json()).days;
           render();
         }
       } catch {
         /* Continue showing the last published timetable. */
+      } finally {
+        refreshingWeek = false;
       }
     }
     refreshWeek();
     setInterval(refreshWeek, 3600000);
+    window.addEventListener("nextferry-resume", refreshWeek);
   }
 </script>

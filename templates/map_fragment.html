@@ -36,6 +36,7 @@ const retry = status.querySelector('button');
 const markers = new Map();
 let selected = null;
 let request = null;
+let removed = false;
 
 if (!window.L) {
     setStatus('Map unavailable', true);
@@ -131,26 +132,31 @@ function updateFerryMarkers(ferries) {
 async function loadFerryPositions() {
     if (request) return;
     request = new AbortController();
+    const timeout = setTimeout(() => request?.abort(), 15000);
     try {
         const response = await fetch('/ferry-data', {signal: request.signal});
         if (!response.ok) throw Error();
         const ferries = await response.json();
         if (!Array.isArray(ferries)) throw Error();
         updateFerryMarkers(ferries);
-    } catch (error) {
-        if (error.name !== 'AbortError') {
+    } catch {
+        if (!removed) {
             setStatus(markers.size ? 'Vessel updates delayed · last positions shown' : 'Vessel positions unavailable', true);
         }
     } finally {
+        clearTimeout(timeout);
         request = null;
     }
 }
 retry.onclick = loadFerryPositions;
 loadFerryPositions();
+window.addEventListener("nextferry-resume", loadFerryPositions);
 const interval = setInterval(loadFerryPositions, 30000);
 container.addEventListener('htmx:beforeCleanupElement', event => {
     if (event.target !== container) return;
+    removed = true;
     clearInterval(interval);
+    window.removeEventListener("nextferry-resume", loadFerryPositions);
     request?.abort();
     map.remove();
 });

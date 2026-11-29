@@ -166,12 +166,17 @@ header h1 { font-size: var(--text-base); color: var(--ocean-deep); letter-spacin
     border-bottom: 1px solid #dce3e9;
 }
 .route-heading h2 {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 .3em;
     font-size: 1.075rem;
     line-height: 1.3;
     font-weight: 650;
     letter-spacing: -.02em;
 }
-.route-heading h2 span { color: #687d90; font-weight: 400; }
+.route-destination { display: inline-flex; align-items: center; gap: .3em; }
+.route-destination svg { flex: none; width: .9em; height: .9em; color: #687d90; }
 .route-actions { display: grid; grid-auto-flow: column; align-items: center; gap: .5rem; white-space: nowrap; }
 .reverse-direction, .route-actions .full-timetable {
     display: inline-flex;
@@ -519,30 +524,6 @@ header h1 { font-size: var(--text-base); color: var(--ocean-deep); letter-spacin
     transform: translateX(-50%) translateY(0);
 }
 
-/* Fill risk badges */
-.fill-risk {
-    font-size: 0.65rem;
-    font-weight: 600;
-    padding: 1px 6px;
-    border-radius: 8px;
-    white-space: nowrap;
-}
-
-.fill-risk-low {
-    color: var(--success-green);
-    background: rgba(16, 185, 129, 0.1);
-}
-
-.fill-risk-moderate {
-    color: var(--warning-orange);
-    background: rgba(245, 158, 11, 0.1);
-}
-
-.fill-risk-high {
-    color: var(--danger-red);
-    background: rgba(239, 68, 68, 0.1);
-}
-
 /* Departed sailing info */
 .departed-info {
     font-size: var(--text-xs);
@@ -570,42 +551,8 @@ header h1 { font-size: var(--text-base); color: var(--ocean-deep); letter-spacin
     opacity: 0.6;
 }
 
-/* Drive-up capacity */
-.capacity-info {
-    display: flex;
-    align-items: center;
-    gap: var(--sm);
-    margin-top: 2px;
-}
-
-.capacity-bar {
-    flex: 1;
-    height: 6px;
-    background: rgba(0, 0, 0, 0.08);
-    border-radius: 3px;
-    max-width: 140px;
-    overflow: hidden;
-}
-
-.capacity-fill {
-    height: 100%;
-    border-radius: 2px;
-    transition: width 0.3s var(--ease-out);
-}
-
-.capacity-ok   { background: var(--success-green); }
-.capacity-low  { background: var(--warning-orange); }
-.capacity-full { background: var(--danger-red); }
-
-.capacity-text {
-    font-size: 0.65rem;
-    color: var(--deck-gray);
-    white-space: nowrap;
-}
-
-/* Departed sailing: subtle but informative */
 .sailing-departed {
-    opacity: 0.55;
+    opacity: 1;
     border-bottom: 1px dashed rgba(0, 0, 0, 0.08);
 }
 .sailing-departed .time-until-prominent {
@@ -879,6 +826,9 @@ header h1 { font-size: var(--text-base); color: var(--ocean-deep); letter-spacin
 .sailing-readings:not(:has(.sailing-row-status > *, .deck-reading, .deck-signal, .sailing-cancelled)) { display: none; }
 .sailing-row-status { flex-wrap: wrap; }
 .deck-reading { align-items: center; }
+.space-history-note { color: #526577; font-size: var(--text-sm); }
+.sailing-item .stale-space-report { display: none; }
+.sailing-item[data-space-stale] .stale-space-report { display: block; }
 .deck-signal {
     display: inline-flex;
     align-items: center;
@@ -995,7 +945,6 @@ header h1 { font-size: var(--text-base); color: var(--ocean-deep); letter-spacin
 @media (max-width: 420px) {
     .route-heading { padding-inline: .75rem; }
     .route-actions { gap: .25rem; }
-    .route-actions svg { display: none; }
 }
 .deck-key { display: none; margin: .65rem var(--lg); color: #536578; font-size: .75rem; }
 #sailings-content:has(.terminal-card:not(.direction-hidden) .deck-reading):not(:has(.space-warning:not([hidden]))) > .deck-key,

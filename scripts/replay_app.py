@@ -115,7 +115,16 @@ def snapshot(case, folder):
     result["timetable.json"] = {
         "days": {
             (today + timedelta(days=i)).isoformat(): [
-                {**s, "scheduled": s["scheduled"] + 86400 * i} for s in live["today"]
+                {
+                    **s,
+                    "scheduled": s["scheduled"] + 86400 * i,
+                    **(
+                        {"scheduled_arrival": s["scheduled_arrival"] + 86400 * i}
+                        if "scheduled_arrival" in s
+                        else {}
+                    ),
+                }
+                for s in live["today"]
             ]
             for i in range(-1, 7)
         }

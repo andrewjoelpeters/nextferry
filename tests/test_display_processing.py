@@ -253,55 +253,87 @@ class TestProcessRoutesForDisplay:
         assert displayed["fill_risk"] is None
 
 
-class TestVesselEvents:
-    def test_at_dock_pairs_events_and_times(self):
-        from backend.display_processing import _vessel_events
+@patch("backend.display_processing.get_departed_sailing_space", return_value=None)
+@pytest.mark.parametrize(
+    "eta_minutes, credible", [(25, True), (-20, False), (None, False)]
+)
+def test_departed_events_only_show_credible_destination_eta(
+    mock_space, eta_minutes, credible
+):
+    sailing = _make_sailing(-10)
+    sailing.departed = True
+    sailing.vessel_at_dock = False
+    sailing.vessel_left_dock = sailing.scheduled_departure
+    if eta_minutes is not None:
+        sailing.vessel_eta = sailing.vessel_left_dock + timedelta(minutes=eta_minutes)
+    row = process_routes_for_display([_make_route([sailing])])[0]["schedules"][0][
+        "sailings"
+    ][0]
+    assert row["events"][0] == {
+        "label": "Departed Seattle",
+        "time": row["departed_display_time"],
+        "kind": "observed",
+    }
+    assert [event["label"] for event in row["events"][1:]] == (
+        ["Arrives Bainbridge"] if credible else []
+    )
+    if credible:
+        assert row["events"][1]["source"] == "wsdot_eta"
 
-        vessel_info = {
-            "vessel_status_key": "at_dock",
-            "docked_at": "9:55 AM",
-            "docked_duration": "15m",
-            "predicted_departure": "10:20 AM",
-            "departure_time_label": "Est.",
-        }
-        lines = _vessel_events(vessel_info, "Seattle", "Bainbridge Island", False)
-        assert lines == [
-            ("Docked Seattle", "9:55 AM (15m ago)"),
-            ("Departs Seattle", "Est. 10:20 AM"),
+
+def test_docked_future_eta_uses_previous_observation():
+    sailing = _make_sailing(30)
+    sailing.vessel_at_dock = True
+    sailing.vessel_eta = sailing.scheduled_departure
+    sailing.vessel_docked_since = sailing.scheduled_departure - timedelta(minutes=40)
+    row = process_routes_for_display([_make_route([sailing])])[0]["schedules"][0][
+        "sailings"
+    ][0]
+    assert row["events"][0]["label"] == "Docked Seattle"
+    assert row["events"][0]["time"].startswith(
+        sailing.vessel_docked_since.strftime("%-I:%M %p")
+    )
+    sailing.vessel_docked_since = None
+    row = process_routes_for_display([_make_route([sailing])])[0]["schedules"][0][
+        "sailings"
+    ][0]
+    assert [event["label"] for event in row["events"]] == ["Departs Seattle"]
+
+
+def test_schedule_only_requires_published_arrival_and_excludes_cancellations():
+    from backend.collector import _templates
+
+    sailing = _make_sailing(30)
+    route = _make_route([sailing])
+    template = _templates.get_template("next_sailings_fragment.html")
+
+    def render(outlook=()):
+        return template.render(
+            routes=process_routes_for_display([route], outlook=outlook)
+        )
+
+    assert 'class="leg-timeline"' not in render()
+    sailing.scheduled_arrival = sailing.scheduled_departure + timedelta(minutes=35)
+    assert 'class="leg-timeline"' in render()
+    assert "<dt>Arrives Bainbridge</dt><dd>Scheduled " in render()
+    sailing.delay_in_minutes = 5
+    assert 'class="leg-timeline"' not in render()
+    html = render(
+        [
+            dict(
+                origin=3,
+                destination=7,
+                scheduled=int(sailing.scheduled_departure.timestamp()),
+                vessel=sailing.vessel_name,
+                state="cancelled",
+                remaining=None,
+            )
         ]
-
-    def test_overdue_preserves_estimated_departure(self):
-        from backend.display_processing import _vessel_events
-
-        vessel_info = {
-            "vessel_status_key": "at_dock",
-            "docked_at": "9:55 AM",
-            "docked_duration": "30m",
-            "predicted_departure": "10:05 AM",
-            "departure_time_label": "Est.",
-            "overdue": True,
-            "minutes_overdue": 20,
-        }
-        lines = _vessel_events(vessel_info, "Seattle", "Bainbridge Island", False)
-        assert lines[-1] == ("Departs Seattle", "Est. 10:05 AM")
-
-    def test_en_route_names_arriving_terminal(self):
-        from backend.display_processing import _vessel_events
-
-        vessel_info = {
-            "vessel_status_key": "en_route",
-            "left_dock": "9:30 AM",
-            "departure_delay": "5 min late",
-        }
-        lines = _vessel_events(vessel_info, "Seattle", "Bainbridge Island", False)
-        assert len(lines) == 1
-        assert lines[0] == ("Departed Bainbridge Island", "9:30 AM (5 min late)")
-
-    def test_empty_vessel_info_returns_no_lines(self):
-        from backend.display_processing import _vessel_events
-
-        lines = _vessel_events({}, "Seattle", "Bainbridge Island", False)
-        assert lines == []
+    )
+    assert 'class="leg-event' not in html and "Cancelled" in html
+    assert "Set arrival alert" not in html and "Est. " not in html
+    assert "Report prediction issue" not in html
+    assert "Scheduled " in html
 
 
 @pytest.mark.parametrize(
@@ -312,11 +344,12 @@ class TestVesselEvents:
     ],
 )
 def test_inbound_docked_events_use_card_departure_instead_of_trace_minimum(
-    delay, prefix, outbound, own
+    delay, prefix, outbound, own, monkeypatch
 ):
     from backend.serializers import EtaBoundedTrace
 
     scheduled = datetime(2026, 7, 2, 14, tzinfo=PT)
+    monkeypatch.setattr("backend.display_processing.current_time", lambda: scheduled)
     sailing = _make_sailing(60, delay=delay)
     sailing.scheduled_departure = scheduled + timedelta(minutes=75)
     sailing.inbound_vessel_name = "Wenatchee"
@@ -340,7 +373,7 @@ def test_inbound_docked_events_use_card_departure_instead_of_trace_minimum(
         "sailings"
     ][0]
     assert row["estimated_departure"] == own
-    assert row["inbound_events"] == [
+    assert row["events"] == [
         {"label": "Docked Bainbridge Island", "time": "1:45 PM", "kind": "observed"},
         {
             "label": "Departs Bainbridge Island",
@@ -369,7 +402,7 @@ def test_inbound_docked_without_arrival_timestamp():
     row = process_routes_for_display([_make_route([sailing])])[0]["schedules"][0][
         "sailings"
     ][0]
-    assert row["inbound_events"] == [
+    assert row["events"] == [
         {"label": "Docked Bainbridge Island", "time": "", "kind": "observed"},
         {
             "label": "Departs Seattle",
@@ -380,8 +413,13 @@ def test_inbound_docked_without_arrival_timestamp():
 
 
 @pytest.mark.parametrize("has_eta", [True, False])
-def test_underway_timeline_preserves_observed_departure_without_an_eta(has_eta):
+def test_underway_timeline_preserves_observed_departure_without_an_eta(
+    has_eta, monkeypatch
+):
     left = datetime(2026, 7, 2, 13, 15, tzinfo=PT)
+    monkeypatch.setattr(
+        "backend.display_processing.current_time", lambda: left + timedelta(minutes=5)
+    )
     sailing = _make_sailing(60, delay=5)
     sailing.inbound_vessel_name = "Wenatchee"
     sailing.inbound_vessel_at_dock = False
@@ -410,7 +448,7 @@ def test_underway_timeline_preserves_observed_departure_without_an_eta(has_eta):
             "kind": "departure-event",
         }
     )
-    assert row["inbound_events"] == expected
+    assert row["events"] == expected
 
 
 def test_drive_on_outlook_in_sailing_row():
@@ -462,4 +500,4 @@ def test_drive_on_outlook_in_sailing_row():
 
     signal["vessel"] = "Different vessel"
     assert "Last reported:" not in render()
-    assert "Current car space unknown" in render()
+    assert "Current car space unknown" not in render()

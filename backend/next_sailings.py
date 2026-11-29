@@ -145,6 +145,7 @@ def get_route_schedule_by_boat(
                     departing_terminal_id=directional_schedule.departing_terminal_id,
                     arriving_terminal_id=directional_schedule.arriving_terminal_id,
                     scheduled_departure=sailing.scheduled_departure,
+                    scheduled_arrival=sailing.scheduled_arrival,
                     vessel_name=sailing.vessel_name,
                     vessel_position_num=sailing.vessel_position_num,
                 )

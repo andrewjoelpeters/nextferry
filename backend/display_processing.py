@@ -1,5 +1,6 @@
 import logging
 from datetime import datetime, timedelta
+from typing import Literal, NotRequired, TypedDict
 from zoneinfo import ZoneInfo
 
 from .config import ROUTES
@@ -20,97 +21,106 @@ def _get_route_abbrev(departing_terminal_id: int) -> str:
     return "unknown"
 
 
-def _vessel_events(
-    vessel_info: dict,
-    departing_terminal_name: str,
-    arriving_terminal_name: str,
-    departed: bool,
-) -> list[tuple[str, str]]:
-    """Pair each reported vessel event with its observed or expected time."""
-    events = []
-    if vessel_info.get("vessel_status_key") == "at_dock":
-        docked = vessel_info.get("docked_at")
-        if docked:
-            if duration := vessel_info.get("docked_duration"):
-                docked += f" ({duration} ago)"
-            events.append((f"Docked {departing_terminal_name}", docked))
-        if departure := vessel_info.get("predicted_departure"):
-            events.append(
-                (
-                    f"Departs {departing_terminal_name}",
-                    f"{vessel_info['departure_time_label']} {departure}",
-                )
-            )
-    elif left := vessel_info.get("left_dock"):
-        origin = departing_terminal_name if departed else arriving_terminal_name
-        if delay := vessel_info.get("departure_delay"):
-            left += f" ({delay})"
-        events.append((f"Departed {origin}", left))
-    return events
+class SailingEvent(TypedDict):
+    label: str
+    time: str
+    kind: Literal["observed", "departure-event", ""]
+    source: NotRequired[str]
 
 
-def _inbound_events(sailing, terminal, own_departure):
-    """Follow the incoming vessel to the departure shown on this sailing's card."""
-    if not sailing.inbound_vessel_name or sailing.departed:
-        return []
+def _event(action, terminal, time, kind="") -> SailingEvent:
+    return {
+        "label": f"{action} {terminal}" if terminal else action,
+        "time": time,
+        "kind": kind,
+    }
 
-    events = []
-    origin = sailing.inbound_vessel_from_terminal
-    if sailing.inbound_vessel_at_dock:
-        docked = sailing.inbound_vessel_docked_at
-        events.append(
-            {
-                "label": f"Docked {origin}" if origin else "Docked",
-                "time": string_format_time(docked) if docked else "",
-                "kind": "observed",
-            }
-        )
-        if scheduled := sailing.inbound_vessel_scheduled_departure:
+
+def _observed(stamp):
+    if stamp and stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=PT)
+    return stamp if stamp and stamp <= current_time() else None
+
+
+def _sailing_events(sailing, schedule, info, departure) -> list[SailingEvent]:
+    origin, dest = schedule.departing_terminal_name, schedule.arriving_terminal_name
+    inbound = sailing.inbound_vessel_name and not sailing.departed
+    at_dock = sailing.inbound_vessel_at_dock if inbound else sailing.vessel_at_dock
+    left = _observed(
+        sailing.inbound_vessel_left_dock if inbound else sailing.vessel_left_dock
+    )
+    prior_origin = sailing.inbound_vessel_from_terminal if inbound else origin
+    events: list[SailingEvent] = []
+
+    if at_dock:
+        if inbound:
+            docked = _observed(sailing.inbound_vessel_docked_at)
+            dock_time = string_format_time(docked) if docked else ""
+        else:
+            dock_time = info.get("docked_at", "")
+            if dock_time and (duration := info.get("docked_duration")):
+                dock_time += f" ({duration} ago)"
+        if dock_time or inbound:
+            events.append(_event("Docked", prior_origin, dock_time, "observed"))
+        if inbound and sailing.inbound_vessel_scheduled_departure:
             delay = sailing.inbound_vessel_delay_minutes or 0
-            departure = scheduled + timedelta(minutes=delay)
+            stamp = sailing.inbound_vessel_scheduled_departure + timedelta(
+                minutes=delay
+            )
             prefix = "Est." if delay else "Scheduled"
             events.append(
-                {
-                    "label": f"Departs {origin}" if origin else "Departs",
-                    "time": f"{prefix} {string_format_time(departure)}",
-                    "kind": "",
-                }
+                _event("Departs", prior_origin, f"{prefix} {string_format_time(stamp)}")
             )
-    elif sailing.inbound_vessel_at_dock is False or sailing.inbound_vessel_left_dock:
-        left = sailing.inbound_vessel_left_dock
-        events.append(
-            {
-                "label": f"Departed {origin}" if origin else "Departed",
-                "time": string_format_time(left) if left else "",
-                "kind": "observed",
-            }
-        )
+    elif left or (inbound and at_dock is False):
+        text = string_format_time(left) if left else ""
+        if left and not inbound and (delay := info.get("departure_delay")):
+            text += f" ({delay})"
+        events.append(_event("Departed", prior_origin, text, "observed"))
 
-    trace = sailing.inbound_prediction_trace
-    if isinstance(trace, EtaBoundedTrace):
-        arrival = trace.predicted_arrival
-        source = trace.arrival_source
-    else:
-        arrival = sailing.inbound_vessel_eta
-        source = "wsdot_eta"
-    if arrival:
-        events.append(
-            {
-                "label": f"Arrives {terminal}",
-                "time": f"Est. {string_format_time(arrival)}",
-                "kind": "",
-                "source": source,
-            }
-        )
-    if sailing.scheduled_departure:
+    if inbound or sailing.departed:
+        trace = sailing.inbound_prediction_trace if inbound else None
+        if isinstance(trace, EtaBoundedTrace):
+            eta, source = trace.predicted_arrival, trace.arrival_source
+        else:
+            eta = sailing.inbound_vessel_eta if inbound else sailing.vessel_eta
+            source = "wsdot_eta"
+        if eta and eta.tzinfo is None:
+            eta = eta.replace(tzinfo=PT)
+        # At dock the vessel feed's ETA describes the preceding crossing.
+        # An upcoming arrival for a docked vessel must come from its next-leg trace.
+        if (
+            eta
+            and (not at_dock or isinstance(trace, EtaBoundedTrace))
+            and (not left or eta > left)
+            and eta >= current_time()
+        ):
+            arrival = _event(
+                "Arrives",
+                origin if inbound else dest,
+                f"Est. {string_format_time(eta)}",
+            )
+            arrival["source"] = source
+            events.append(arrival)
+
+    if not sailing.departed and sailing.scheduled_departure:
         prefix = "Est." if sailing.delay_in_minutes else "Scheduled"
         events.append(
-            {
-                "label": f"Departs {terminal}",
-                "time": f"{prefix} {own_departure}",
-                "kind": "departure-event",
-            }
+            _event("Departs", origin, f"{prefix} {departure}", "departure-event")
         )
+        if (
+            not inbound
+            and at_dock is None
+            and not sailing.delay_in_minutes
+            and sailing.scheduled_arrival
+            and sailing.scheduled_arrival > sailing.scheduled_departure
+        ):
+            events.append(
+                _event(
+                    "Arrives",
+                    dest,
+                    f"Scheduled {string_format_time(sailing.scheduled_arrival)}",
+                )
+            )
     return events
 
 
@@ -127,7 +137,9 @@ def _format_vessel_status(sailing) -> dict:
         result = {"vessel_status": "At dock", "vessel_status_key": "at_dock"}
         # Use WSDOT eta (precise arrival time) if available,
         # fall back to DB snapshot docked_since (within 30s accuracy)
-        dock_time = sailing.vessel_eta or sailing.vessel_docked_since
+        dock_time = _observed(sailing.vessel_eta) or _observed(
+            sailing.vessel_docked_since
+        )
         if dock_time:
             result["docked_at"] = fmt_time(dock_time)
             now = current_time()
@@ -167,15 +179,7 @@ def _format_vessel_status(sailing) -> dict:
         return result
     else:
         # Vessel is en route — crossing toward this terminal
-        status_text = "Underway"
-        if sailing.vessel_eta:
-            status_text = f"Arrives · Est. {fmt_time(sailing.vessel_eta)}"
-        result = {
-            "vessel_status": status_text,
-            "vessel_status_key": "en_route",
-        }
-        if sailing.vessel_left_dock:
-            result["left_dock"] = fmt_time(sailing.vessel_left_dock)
+        result = {"vessel_status": "Underway", "vessel_status_key": "en_route"}
         if sailing.vessel_delay_minutes is not None:
             dm = sailing.vessel_delay_minutes
             if dm > 0:
@@ -184,8 +188,6 @@ def _format_vessel_status(sailing) -> dict:
                 result["departure_delay"] = f"{abs(dm)} min early"
             else:
                 result["departure_delay"] = "on time"
-        if sailing.vessel_eta:
-            result["eta"] = fmt_time(sailing.vessel_eta)
         return result
 
 
@@ -280,20 +282,21 @@ def process_routes_for_display(
             for sailing in visible_sailings:
                 estimated_departure = _departure_estimate(sailing)
 
-                # Use estimated departure for time_until
+                actual_departure = _observed(sailing.vessel_left_dock)
                 time_until, base_status = format_time_until(
-                    estimated_departure, departed=sailing.departed
+                    actual_departure if sailing.departed else estimated_departure,
+                    departed=sailing.departed,
                 )
-
-                # When vessel is at dock but scheduled/estimated time has passed,
-                # don't show "Departed" — the vessel hasn't left yet
-                if (
-                    sailing.vessel_at_dock
-                    and not sailing.departed
-                    and base_status == "status-departed"
-                ):
-                    time_until = "Loading"
-                    base_status = "status-delayed"
+                if sailing.departed and not actual_departure:
+                    time_until, base_status = "Departed", "status-departed"
+                elif not sailing.departed and base_status == "status-departed":
+                    if sailing.vessel_at_dock:
+                        time_until, base_status = "Loading", "status-delayed"
+                    else:
+                        time_until, base_status = (
+                            "Departure unconfirmed",
+                            "status-unknown",
+                        )
 
                 # Delay info
                 delay_text, delay_status = format_delay_text(sailing.delay_in_minutes)
@@ -421,9 +424,7 @@ def process_routes_for_display(
                     else "N/A"
                 )
                 departed_time_str = (
-                    sailing.vessel_left_dock.strftime("%I:%M %p").lstrip("0")
-                    if sailing.vessel_left_dock
-                    else estimated_time_str
+                    string_format_time(actual_departure) if actual_departure else None
                 )
                 has_delay = (
                     sailing.delay_in_minutes is not None
@@ -442,15 +443,23 @@ def process_routes_for_display(
                     display_time = scheduled_time_str
                     display_time_html = scheduled_time_str
 
-                vessel_info = _format_vessel_status(sailing)
-                vessel_events = _vessel_events(
-                    vessel_info,
-                    schedule.departing_terminal_name,
-                    schedule.arriving_terminal_name,
-                    sailing.departed,
+                cancelled = signal is not None and signal["state"] == "cancelled"
+                vessel_info = {} if cancelled else _format_vessel_status(sailing)
+                events = (
+                    []
+                    if cancelled
+                    else _sailing_events(
+                        sailing, schedule, vessel_info, estimated_time_str
+                    )
                 )
-                inbound_events = _inbound_events(
-                    sailing, schedule.departing_terminal_name, estimated_time_str
+                inbound_arrival = next(
+                    (
+                        event
+                        for event in events
+                        if event.get("source")
+                        and sailing.inbound_vessel_at_dock is False
+                    ),
+                    None,
                 )
 
                 sailing_data = {
@@ -467,15 +476,9 @@ def process_routes_for_display(
                     "departed": sailing.departed,
                     "has_delay": has_delay,
                     "vessel_info": vessel_info,
-                    "vessel_events": vessel_events,
-                    "inbound_events": inbound_events,
-                    "inbound_eta_display": sailing.inbound_vessel_eta.strftime(
-                        "%I:%M %p"
-                    ).lstrip("0")
-                    if sailing.inbound_vessel_name
-                    and not sailing.inbound_vessel_at_dock
-                    and sailing.inbound_vessel_eta
-                    else None,
+                    "events": events,
+                    "inbound_arrival": inbound_arrival,
+                    "cancelled": cancelled,
                     "capacity": capacity,
                     "space_outlook": space_outlook,
                     "departing_terminal_name": schedule.departing_terminal_name,

@@ -19,18 +19,19 @@ def main():
         browser = playwright.chromium.launch(channel="chrome")
         page = browser.new_page(viewport={"width": 390, "height": 844}, offline=True)
         page.goto(args.preview.resolve().as_uri())
-        cases = {
-            "Late boat · archived observations": "Current space unknown",
-            "Filling quickly": "Expected full around",
-            "Room likely": "Space likely at departure",
-            "Reported full": "Reported full",
-            "Display suppressed": "Current space unknown",
-            "Vessel swap": "Forecast pending",
-            "Cancelled": "Cancelled",
-        }
-        for scenario, heading in cases.items():
+        for scenario, selector, label in [
+            ("Late boat · archived observations", ".space-trend", "Last reported"),
+            ("Filling quickly", ".deck-forecast", "Est. full"),
+            ("Room likely", ".deck-forecast", "Room likely"),
+            ("Reported full", ".deck-signal", "0"),
+            ("Vessel swap", ".deck-signal", "48"),
+            ("Cancelled", ".sailing-cancelled", "Cancelled"),
+        ]:
             page.select_option("#replay", scenario)
-            expect(page.locator(".signal")).to_contain_text(heading)
+            expect(page.locator("#rows " + selector).first).to_contain_text(label)
+        for scenario in ("Cancelled", "Display suppressed"):
+            page.select_option("#replay", scenario)
+            expect(page.locator("#rows details")).to_have_count(0)
         for scenario, visible, accessible in [
             ("Reported full", "0", "0 car spaces"),
             ("Filling quickly", "12", "12 car spaces"),
@@ -68,7 +69,7 @@ def main():
         expect(page.locator('.dates [aria-pressed="true"]')).to_have_accessible_name(
             "Today"
         )
-        expect(page.locator(".signal")).to_have_count(0)
+        expect(page.locator("#rows .deck-signal")).to_have_count(0)
         assert page.locator(".srow").count() > 0
         browser.close()
     print(

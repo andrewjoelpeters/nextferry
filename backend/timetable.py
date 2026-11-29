@@ -15,6 +15,12 @@ def timetable_rows(schedules):
             "origin": direction.departing_terminal_id,
             "destination": direction.arriving_terminal_id,
             "scheduled": int(sailing.scheduled_departure.timestamp()),
+            **(
+                {"scheduled_arrival": int(sailing.scheduled_arrival.timestamp())}
+                if sailing.scheduled_arrival
+                and sailing.scheduled_arrival > sailing.scheduled_departure
+                else {}
+            ),
             "vessel": sailing.vessel_name,
         }
         for directions in schedules

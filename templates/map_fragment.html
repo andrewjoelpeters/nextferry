@@ -87,6 +87,11 @@ function updateFerryMarkers(ferries) {
             });
             marker = L.marker([ferry.Latitude, ferry.Longitude], {icon}).addTo(map);
             markers.set(id, marker);
+            marker.getElement().addEventListener('keydown', event => {
+                if (event.key !== 'Enter' && event.key !== ' ') return;
+                event.preventDefault();
+                marker.fire('click');
+            });
             marker.on('click', () => {
                 closePanel();
                 selected = id;
@@ -150,123 +155,88 @@ container.addEventListener('htmx:beforeCleanupElement', event => {
     map.remove();
 });
 
+{% include 'leg_timeline.js' %}
+
+const timeFormat = new Intl.DateTimeFormat('en-US', {
+    hour: 'numeric', minute: '2-digit', timeZone: 'America/Los_Angeles'
+});
+
 function showFerryDetails(ferry) {
-    // Determine status
-    let status = 'Unknown';
-    let statusClass = '';
+    const details = panel.querySelector('#ferry-details');
+    const overview = document.createElement('div');
+    overview.className = 'vessel-overview';
+    details.replaceChildren(overview);
+    panel.querySelector('#ferry-name').textContent = ferry.VesselName;
+    panel.classList.remove('hidden');
 
+    const phase = document.createElement('span');
+    phase.className = 'vessel-status';
+    overview.append(phase);
     if (!ferry.InService) {
-        status = 'Out of service';
-        statusClass = 'vessel-off-service';
-    } else if (ferry.AtDock) {
-        status = 'At dock';
-        statusClass = 'vessel-at_dock';
+        phase.textContent = 'Out of service';
+        return;
+    }
+
+    const shortName = name => name === 'Bainbridge Island' ? 'Bainbridge' : name;
+    const origin = shortName(ferry.DepartingTerminalName);
+    const destination = shortName(ferry.ArrivingTerminalName);
+    if (origin && destination) {
+        const direction = document.createElement('strong');
+        direction.textContent = origin + ' → ' + destination;
+        overview.prepend(direction);
+    }
+    phase.textContent = ferry.AtDock ? 'At dock' : 'Underway';
+    if (!ferry.AtDock && Number.isFinite(ferry.Speed)) phase.append(' · ' + ferry.Speed.toFixed(1) + ' knots');
+
+    const now = window.NEXTFERRY_REPLAY_NOW == null ? Date.now() : window.NEXTFERRY_REPLAY_NOW * 1000;
+    const reported = Date.parse(ferry.TimeStamp);
+    const asOf = Number.isFinite(reported) ? Math.min(reported, now) : now;
+    const scheduled = Date.parse(ferry.ScheduledDeparture);
+    const predicted = Date.parse(ferry.PredictedDeparture);
+    const eta = Date.parse(ferry.Eta);
+    const delay = ferry.DelayMinutes;
+    const events = [];
+    let scheduleInTimeline = false;
+    if (ferry.AtDock) {
+        // WSDOT retains the arrival from the previous leg while the boat is docked.
+        const docked = eta <= asOf ? eta : Date.parse(ferry.DockedSince);
+        if (docked <= asOf) {
+            const minutes = Math.floor((now - docked) / 60000);
+            const duration = minutes < 60 ? minutes + 'm' : Math.floor(minutes / 60) + 'h ' + minutes % 60 + 'm';
+            events.push({label: origin ? 'Docked ' + origin : 'Docked',
+                time: timeFormat.format(docked) + ' (' + duration + ' ago)', kind: 'observed'});
+        }
+        const hasEstimate = Number.isFinite(delay) && delay !== 0 && Number.isFinite(predicted);
+        const departure = hasEstimate ? predicted : scheduled;
+        if (Number.isFinite(departure) && !(departure < docked)) {
+            scheduleInTimeline = !hasEstimate;
+            events.push({label: origin ? 'Departs ' + origin : 'Departs',
+                time: (hasEstimate ? 'Est. ' : 'Scheduled ') + timeFormat.format(departure), kind: 'departure-event'});
+        }
     } else {
-        status = 'Underway';
-        statusClass = 'vessel-en_route';
-    }
-
-    const formatTime = (dateStr) => {
-        if (!dateStr) return 'N/A';
-        try {
-            const date = new Date(dateStr);
-            return date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'America/Los_Angeles' });
-        } catch {
-            return 'N/A';
+        const left = Date.parse(ferry.LeftDock);
+        if (left <= asOf) {
+            events.push({label: origin ? 'Departed ' + origin : 'Departed',
+                time: timeFormat.format(left), kind: 'observed'});
         }
-    };
-
-    const formatDelay = (minutes) => {
-        if (minutes === null || minutes === undefined) return '';
-        if (minutes === 0) return ' (on time)';
-        const level = minutes < 0 ? 'early' : minutes < 10 ? 'minor' : minutes < 20 ? 'moderate' : 'major';
-        const label = minutes < 0 ? 'early' : 'late';
-        return ` <span class="delay-severity" data-level="${level}">${Math.abs(minutes)} min ${label}</span>`;
-    };
-
-    // Build context-specific details
-    const direction = document.createElement('strong');
-    direction.className = 'vessel-direction';
-    direction.textContent = [ferry.DepartingTerminalName, ferry.ArrivingTerminalName].filter(Boolean).join(' → ');
-    let detailsHtml = `<div class="vessel-overview">${direction.outerHTML}<span class="vessel-status ${statusClass}">${status}</span></div>`;
-
-    if (ferry.InService && ferry.AtDock) {
-        // At dock: show docked time, scheduled departure, predicted departure
-        // Use WSDOT Eta if available, fall back to DB snapshot DockedSince
-        const dockTime = ferry.Eta || ferry.DockedSince;
-        if (dockTime) {
-            const dockDate = new Date(dockTime);
-            const now = window.NEXTFERRY_REPLAY_NOW !== undefined ? window.NEXTFERRY_REPLAY_NOW * 1000 : Date.now();
-            const minutesAgo = Math.floor((now - dockDate.getTime()) / 60000);
-            let durationStr = '';
-            if (minutesAgo >= 0 && minutesAgo < 60) {
-                durationStr = ` (${minutesAgo}m ago)`;
-            } else if (minutesAgo >= 60) {
-                durationStr = ` (${Math.floor(minutesAgo/60)}h ${minutesAgo%60}m ago)`;
-            }
-            detailsHtml += `
-                <div class="detail-row">
-                    <span class="detail-label">Docked</span>
-                    <span>${formatTime(dockTime)}${durationStr}</span>
-                </div>
-            `;
-        }
-        if (ferry.ScheduledDeparture) {
-            detailsHtml += `
-                <div class="detail-row">
-                    <span class="detail-label">Scheduled departure</span>
-                    <span>${formatTime(ferry.ScheduledDeparture)}</span>
-                </div>
-            `;
-        }
-        if (ferry.PredictedDeparture && ferry.DelayMinutes) {
-            detailsHtml += `
-                <div class="detail-row">
-                    <span class="detail-label">Departs</span>
-                    <span>Est. ${formatTime(ferry.PredictedDeparture)}${formatDelay(ferry.DelayMinutes)}</span>
-                </div>
-            `;
-        }
-    } else if (ferry.InService && !ferry.AtDock) {
-        // In transit: show left dock time, scheduled departure, delay
-        if (ferry.ScheduledDeparture) {
-            detailsHtml += `
-                <div class="detail-row">
-                    <span class="detail-label">Scheduled departure</span>
-                    <span>${formatTime(ferry.ScheduledDeparture)}</span>
-                </div>
-            `;
-        }
-        if (ferry.LeftDock) {
-            detailsHtml += `
-                <div class="detail-row">
-                    <span class="detail-label">Departed</span>
-                    <span>${formatTime(ferry.LeftDock)}${formatDelay(ferry.DelayMinutes)}</span>
-                </div>
-            `;
-        }
-        detailsHtml += `
-            <div class="detail-row">
-                <span class="detail-label">Speed</span>
-                <span>${ferry.Speed ? ferry.Speed.toFixed(1) : '0'} knots</span>
-            </div>
-        `;
-        if (ferry.Eta) {
-            detailsHtml += `
-                <div class="detail-row">
-                    <span class="detail-label">Arrives</span>
-                    <span>Est. ${formatTime(ferry.Eta)}</span>
-                </div>
-            `;
+        if (eta >= now && (!(left <= asOf) || eta > left)) {
+            events.push({label: destination ? 'Arrives ' + destination : 'Arrives',
+                time: 'Est. ' + timeFormat.format(eta), title: 'WSDOT arrival estimate'});
         }
     }
-
-    // Update ferry details panel
-    document.getElementById('ferry-name').textContent = ferry.VesselName;
-    document.getElementById('ferry-details').innerHTML = detailsHtml;
-
-    // Show the panel
-    document.getElementById('ferry-info-panel').classList.remove('hidden');
+    if (Number.isFinite(scheduled) && !scheduleInTimeline) {
+        const metadata = document.createElement('small');
+        metadata.textContent = 'Scheduled departure ' + timeFormat.format(scheduled);
+        if (Number.isFinite(delay) && delay !== 0) {
+            const offset = document.createElement('span');
+            offset.className = 'delay-severity';
+            offset.dataset.level = delay < 0 ? 'early' : delay < 10 ? 'minor' : delay < 20 ? 'moderate' : 'major';
+            offset.textContent = Math.abs(delay) + (delay < 0 ? ' min early' : ' min late');
+            metadata.append(' · ', offset);
+        }
+        overview.append(metadata);
+    }
+    if (events.length) details.append(sailingTimeline(events));
 }
 
 })();

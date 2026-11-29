@@ -240,3 +240,39 @@ def test_reacquiring_signal_breaks_chart_and_forecast():
     )
     assert breaks == [660]
     assert forecast(points[segment:], 660, 1200) == ("unknown", None)
+
+
+def test_timetable_preserves_only_credible_published_arrivals():
+    from backend.serializers import RawDeparture
+    from backend.timetable import timetable_rows
+
+    departure = "2026-11-28T23:50:00-08:00"
+    next_day = "2026-11-29T00:25:00-08:00"
+    for arrival in (
+        next_day,
+        "2026-11-29T08:25:00Z",
+        None,
+        departure,
+        "bad",
+        "/Date(-62135596800000)/",
+        "2026-11-29T00:25:00",
+    ):
+        sailing = RawDeparture.model_validate(
+            dict(
+                DepartingTime=departure,
+                ArrivingTime=arrival,
+                VesselName="Spokane",
+                VesselPositionNum=1,
+            )
+        )
+        [row] = timetable_rows(
+            [[S(departing_terminal_id=3, arriving_terminal_id=7, times=[sailing])]]
+        )
+        assert row["scheduled"] == int(datetime.fromisoformat(departure).timestamp())
+        if arrival in (next_day, "2026-11-29T08:25:00Z"):
+            assert sailing.scheduled_arrival.hour == 0
+            assert row["scheduled_arrival"] == int(
+                datetime.fromisoformat(next_day).timestamp()
+            )
+        else:
+            assert "scheduled_arrival" not in row

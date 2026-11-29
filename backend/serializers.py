@@ -3,6 +3,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, computed_field, field_validator
 
+from .replay import PT
 from .sailing_id import make_sailing_id
 from .utils import parse_ms_date
 
@@ -64,7 +65,7 @@ class Vessel(BaseModel):
 
 class RawDeparture(BaseModel):
     scheduled_departure: datetime | None = Field(alias="DepartingTime")
-    # arriving_time: Optional[datetime] = Field(alias="ArrivingTime")
+    scheduled_arrival: datetime | None = Field(None, alias="ArrivingTime")
     vessel_name: str = Field(alias="VesselName")
     vessel_position_num: int = Field(alias="VesselPositionNum")
     # Routes: List[int]
@@ -77,6 +78,19 @@ class RawDeparture(BaseModel):
     @classmethod
     def parse_datetime(cls, value):
         return parse_ms_date(value)
+
+    @field_validator("scheduled_arrival", mode="wrap")
+    @classmethod
+    def parse_optional_arrival(cls, value, handler):
+        try:
+            arrival = handler(parse_ms_date(value) if isinstance(value, str) else value)
+            return (
+                arrival.astimezone(PT)
+                if arrival and arrival.utcoffset() is not None
+                else None
+            )
+        except (ValueError, OverflowError, OSError):
+            return None
 
 
 class RawDirectionalSchedule(BaseModel):
@@ -255,6 +269,7 @@ PredictionTrace = Annotated[
 
 class RouteSailing(BaseModel):
     scheduled_departure: datetime | None
+    scheduled_arrival: datetime | None = None
     delay_in_minutes: int | None = None
     vessel_name: str
     vessel_position_num: int

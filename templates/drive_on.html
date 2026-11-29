@@ -12,6 +12,7 @@
   {% include "deck_key.html" %}
 </div>
 <script>
+  {% include "leg_timeline.js" %}
   const names = {
     3: "Bainbridge Island",
     7: "Seattle",
@@ -266,16 +267,21 @@
         continue;
       }
       const s = signal(t);
-      const item = document.createElement(s ? "details" : "div");
-      item.className = s ? "sailing-item has-details" : "sailing-item";
-      const row = document.createElement(s ? "summary" : "div");
-      row.className = "sailing-summary srow";
       const time =
         s && !stale && s.state !== "cancelled" ? s.departure : t.scheduled;
       const delay = Math.round((time - t.scheduled) / 60);
       const level = delay < 0 ? "early" : delay >= 20 ? "major" : delay >= 10 ? "moderate" : "minor";
       const context = delay ? "Scheduled " + clock(t.scheduled) : "";
       const actual = day === yesterday && t.actual_departure != null;
+      const cancelled = s?.state === "cancelled";
+      const hasPlan = t.scheduled_arrival > t.scheduled && !delay && !actual && !cancelled;
+      const hasReadings = !cancelled && s?.points?.length;
+      const deck = s ? deckReading(s, stale) : "";
+      const expandable = hasPlan || hasReadings;
+      const item = document.createElement(expandable ? "details" : "div");
+      item.className = expandable ? "sailing-item has-details" : "sailing-item";
+      const row = document.createElement(expandable ? "summary" : "div");
+      row.className = "sailing-summary srow";
       row.innerHTML =
         '<div class="sailing-row-main"><span class="timetable-vessel">' +
         safe(t.vessel) + '</span><span class="departure-clock"' +
@@ -284,44 +290,35 @@
         '</strong>' + (delay ? '<small><span class="delay-offset">' +
           Math.abs(delay) + (delay > 0 ? " min late" : " min early") + '</span></small>' : "") +
         '</span></div>' +
-        (context || actual || s ? '<div class="tt-secondary"><span>' +
+        (context || actual || deck ? '<div class="tt-secondary"><span>' +
           (actual ? "Scheduled " + displayTime(t.scheduled) : context) +
-          '</span>' + (s ? deckReading(s, stale) : "") + '</div>' : "");
+          '</span>' + deck + '</div>' : "");
       item.append(row);
-      if (s) {
+      if (expandable) {
         sailingKeys.set(item, key);
         item.open = openSailings.has(key);
-        const last = s.points?.at(-1);
+
         const detail = document.createElement("div");
-        detail.className = "tt-detail";
-        const current = s.remaining != null && !stale;
-        const label =
-          s.state === "cancelled"
-            ? "Cancelled"
-            : stale
-              ? "Update delayed"
-              : {
-                  filling:
-                    "Expected full around " + (s.fill ? clock(s.fill) : ""),
-                  space: "Space likely at departure",
-                  full: "Reported full",
-                  unknown: current
-                    ? "Forecast pending"
-                    : "Current space unknown",
-                }[s.state];
-        detail.innerHTML =
-          '<p class="signal">' +
-          safe(label) +
-          "</p>" +
-          (last
-            ? '<p class="stamp">' +
-              (current ? "WSDOT reported " : "Last reported: ") +
-              countLabel(last[1]) +
-              " at " +
-              clock(last[0]) +
-              "</p>"
-            : "") +
-          spaceHistoryChart(stale ? { ...s, state: "unknown" } : s);
+        detail.className = "vessel-live-info tt-detail";
+        if (hasPlan) {
+          const shortName = id => names[id].replace("Bainbridge Island", "Bainbridge");
+          detail.append(sailingTimeline([
+            {label: "Departs " + shortName(origin), time: "Scheduled " + displayTime(t.scheduled), kind: "departure-event"},
+            {label: "Arrives " + shortName(dest), time: "Scheduled " + displayTime(t.scheduled_arrival)},
+          ]));
+        }
+        if (hasReadings) {
+          const last = s.points?.at(-1);
+          if (last) {
+            const stamp = document.createElement("span");
+            stamp.className = "detail-item space-trend";
+            const current = s.remaining != null && !stale;
+            stamp.textContent = (current ? "WSDOT · " : "Last reported: ") +
+              countLabel(last[1]) + " at " + clock(last[0]);
+            detail.append(stamp);
+          }
+          detail.insertAdjacentHTML("beforeend", spaceHistoryChart(stale ? {...s, state: "unknown"} : s));
+        }
         item.append(detail);
       }
       rows.append(item);

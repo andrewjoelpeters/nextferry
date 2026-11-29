@@ -16,6 +16,10 @@ def test_monitor_compares_costly_errors_only_at_matching_lead(tmp_path):
         if last - day <= timedelta(days=7):
             days[day] = {
                 lead: dict(
+                    eligible=12,
+                    scored_fraction=10 / 12,
+                    false_room_fraction=0,
+                    departure_mae_minutes=1,
                     scored=10,
                     departure_samples=10,
                     predicted_space=10,
@@ -26,3 +30,21 @@ def test_monitor_compares_costly_errors_only_at_matching_lead(tmp_path):
             }
     _, alerts = render(days)
     assert len(alerts) == 1 and "15-minute false room rate 10.0%" in alerts[0]
+
+
+def test_incomplete_legacy_report_is_flagged(tmp_path):
+    days = load_days(tmp_path, date(2026, 11, 28))
+    days[max(days)][15] = {"departure_samples": 29, "scored": 23, "predicted_space": 20}
+    html, alerts = render(days)
+    assert any("lacks required measurements" in x for x in alerts)
+    assert "insufficient data" in html
+
+
+def test_combined_exports_do_not_hide_duplicate_lead(tmp_path):
+    import pytest
+
+    (tmp_path / "2026-11-28.json").write_text(
+        '[{"lead_minutes":15,"source":"candidate"},{"lead_minutes":15,"source":"published"}]'
+    )
+    with pytest.raises(ValueError, match="Duplicate lead"):
+        load_days(tmp_path, date(2026, 11, 28))

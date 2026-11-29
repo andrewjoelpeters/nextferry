@@ -22,6 +22,8 @@ def load_days(directory, through):
         path = directory / f"{day}.json"
         rows = json.loads(path.read_text()) if path.is_file() else []
         days[day] = {row["lead_minutes"]: row for row in rows}
+        if len(days[day]) != len(rows):
+            raise ValueError(f"Duplicate lead in {path}")
     return days
 
 
@@ -66,11 +68,33 @@ def render(days):
     source = escape(next(iter(sources), "no reports"))
     last = max(days)
     alerts = []
+    unassessed = []
     for lead in (5, 15, 30):
         row = days[last].get(lead)
         if not row:
             alerts.append(f"Missing daily report at {lead}-minute lead.")
             continue
+        required = {
+            "eligible",
+            "scored",
+            "predicted_space",
+            "false_reassurance",
+            "departure_samples",
+            "departure_late_over_10",
+            *METRICS,
+        }
+        missing = required.difference(row)
+        for metric, denominator in [
+            ("false_room_fraction", "predicted_space"),
+            ("departure_mae_minutes", "departure_samples"),
+            ("scored_fraction", "eligible"),
+        ]:
+            if row.get(denominator) and row.get(metric) is None:
+                missing.add(metric)
+        if missing:
+            alerts.append(
+                f"{lead}-minute report lacks required measurements: {', '.join(sorted(missing))}."
+            )
         if not row.get("departure_samples"):
             alerts.append(f"No departure outcomes at {lead}-minute lead.")
         if not row.get("scored"):
@@ -95,6 +119,10 @@ def render(days):
                     alerts.append(
                         f"{lead}-minute {label} rate {current:.1%} exceeds the prior {len(prior_rates)} measured days (previous maximum {max(prior_rates):.1%})."
                     )
+            else:
+                unassessed.append(
+                    f"{lead}-minute {label}: {row.get(denominator, 0)} current calls, {len(prior_rates)} comparable prior days."
+                )
     rows = []
     for day, leads in reversed(days.items()):
         for lead in (5, 15, 30):
@@ -119,6 +147,7 @@ def render(days):
     <h1>Prediction health</h1><p>Completed service days {min(days)} through {last} · Pacific · {source} forecasts</p>
     <ul>{"".join(f"<li>{a}</li>" for a in alerts)}</ul><h2>15 minutes before schedule</h2>
     <section>{"".join(chart(days, key) for key in METRICS)}</section>
+    {("<details><summary>Comparisons with insufficient data</summary><ul>" + "".join(f"<li>{v}</li>" for v in unassessed) + "</ul></details>") if unassessed else ""}
     <h2>Outcomes by lead time</h2><p>Late misses are predictions over ten minutes after actual departure. Dashes indicate missing measurements.</p>
     <main><table><thead><tr>{"".join(f"<th>{v}</th>" for v in ["Service day", "Lead (min)", "Eligible", "Fill scored", "False room / room", "Late misses / departures", "Departure MAE (min)"])}</tr></thead>
     <tbody>{"".join(rows)}</tbody></table></main></html>""",

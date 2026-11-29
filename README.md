@@ -148,3 +148,17 @@ uv run --script scripts/check_drive_on_preview.py /tmp/nextferry-drive-on-previe
 In continuous collection the previous completed service day's scores are written once to `backtests/YYYY-MM-DD.json` alongside the SQLite database. The report runs on the timetable worker, outside the live polling loop.
 
 The static build includes the full timetable at `/drive-on`. Each route on Sailings links to its selected direction. Update the collector before publishing the Worker so the two R2 objects exist for the first visit. To serve the same page locally with FastAPI, set `NEXTFERRY_LIVE_DIR` to the collector output directory (default `live/`). FastAPI shows the timetable links when a collector outlook is available.
+
+### Kingston queue observations
+
+During continuous live collection with history enabled, a separate worker samples four public WSDOT SR 104 views at most every five minutes (less often during idle polling). Images and failed polls are stored locally in `kingston-cameras.db` beside the main database for 14 days. At four new 70 KB images every five minutes this uses about 1.1 GB for two weeks. SQLite reuses free pages after expiration. The archive can be joined to the numerical sailing history on receipt time. To replay a forecast, use only polls received by its issue time. A poll timestamp describes receipt; the camera may have displayed the same frame for several polls.
+
+To inspect pilot coverage by camera, run this SQL on the archive:
+
+```sql
+SELECT camera, count(*) AS polls, count(digest) AS successful,
+       count(DISTINCT digest) AS distinct_frames, max(received_at) AS last_poll_epoch
+FROM camera_polls GROUP BY camera;
+```
+
+A missing digest records a failed poll. Equal digests identify identical image bytes. Human review of successive images is needed to establish visible queue landmarks and distinguish outages or camera movement before using them for forecasts. Source inventory: [WSDOT camera layer](https://data.wsdot.wa.gov/arcgis/rest/services/TravelInformation/TravelInfoCamerasWeather/FeatureServer/0).

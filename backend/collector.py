@@ -39,6 +39,7 @@ from .drive_on import build_outlook, record_outlook, save_replay
 from .drive_on_evaluation import daily_report
 from .live_data import build_ferry_data
 from .next_sailings import get_next_sailings, get_vessels_with_delays
+from .queue_cameras import archive_cameras
 from .replay import PT, activate_replay, current_time, get_replay_time
 from .sailing_space import build_sailing_space_lookup
 from .timetable import build_week, timetable_rows
@@ -366,10 +367,30 @@ def main(argv: list[str] | None = None) -> None:
     except (FileNotFoundError, subprocess.CalledProcessError):
         release_sha = None
 
+    camera_executor = ThreadPoolExecutor(max_workers=1)
+    camera_job = None
+    next_camera = 0.0
     next_history = 0.0
     while True:
         started = time.monotonic()
         interval = ACTIVE_SECONDS
+        if camera_job and camera_job.done():
+            try:
+                camera_job.result()
+            except Exception:
+                logger.exception("Kingston camera archive failed")
+            camera_job = None
+        if (
+            not args.once
+            and not args.no_history
+            and not scenario_path
+            and camera_job is None
+            and started >= next_camera
+        ):
+            camera_job = camera_executor.submit(
+                archive_cameras, get_db_path().with_name("kingston-cameras.db")
+            )
+            next_camera = started + 300
         if timetable_job and timetable_job.done():
             try:
                 timetable_job.result()

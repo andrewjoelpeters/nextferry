@@ -141,3 +141,41 @@ def test_communication_only_correction_preserves_source_and_inline_time(
     assert change["after"]["title"] == "5:05 departure"
     assert change["before"]["source"]["CommunicationText"] == "No service"
     assert change["after"]["source"]["CommunicationText"] == "Service resumed"
+
+
+def test_edmonds_kingston_wait_evidence_is_scoped_to_the_notice():
+    from scripts.replay_bulletins import route_messages
+
+    def parse(title, route=6, affected=(6,)):
+        payload = json.dumps(
+            [
+                dict(
+                    BulletinID=1,
+                    AllRoutesFlag=True,
+                    AffectedRouteIDs=affected,
+                    AlertFullTitle=title,
+                )
+            ]
+        )
+        return route_messages(payload, route)[1]["driver_wait"]
+
+    title = "Edm/King -Update: Kingston Terminal Status - 3 Hour Wait, No WSP Boarding Pass Required"
+    assert parse(title) == dict(
+        terminal="kingston",
+        status="wait",
+        estimated_hours=3,
+        wsp_boarding_pass_required=False,
+    )
+    assert parse(title.replace("No WSP", "WSP"))["wsp_boarding_pass_required"] is True
+    assert parse(
+        "Edm/King - No Extended Wait for Drivers Departing the Edmonds terminal"
+    ) == dict(terminal="edmonds", status="cleared", estimated_hours=None)
+    assert parse(title, route=5) is None
+    assert parse(title, affected=()) is None
+    assert (
+        parse(
+            "Edm/King - Edmonds & Kingston Terminal Status - Two Hour Wait for Drivers"
+        )
+        is None
+    )
+    assert parse("Edm/King - Kingston Terminal Status - 1 Hour Wait tomorrow") is None

@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import re
 import sqlite3
 from contextlib import closing
 from datetime import datetime
@@ -36,10 +37,43 @@ def plain(value):
     return " ".join("".join(parser.parts).split())
 
 
+def driver_wait_notice(title):
+    """Decode the observed WSF single-terminal headlines, leaving other text unknown."""
+    headline = re.sub(r"^edm/king\s*-\s*(?:update\s*[-:]\s*)?", "", title.casefold())
+    cleared = re.fullmatch(
+        r"no extended wait for drivers departing (?:the )?(edmonds|kingston)(?: terminal)?",
+        headline,
+    )
+    if cleared:
+        return dict(terminal=cleared[1], status="cleared", estimated_hours=None)
+
+    notice = re.fullmatch(
+        r"(edmonds|kingston) terminal status\s*-\s*"
+        r"(no extended wait|(?:one|two|three|[123]) hour wait)(?: for drivers)?"
+        r"(?:, (no wsp boarding pass required|wsp boarding pass required))?",
+        headline,
+    )
+    if not notice:
+        return None
+    amount = notice[2].split()[0]
+    hours = {"1": 1, "one": 1, "2": 2, "two": 2, "3": 3, "three": 3}.get(amount)
+    result = dict(
+        terminal=notice[1], status="wait" if hours else "cleared", estimated_hours=hours
+    )
+    if notice[3]:
+        result["wsp_boarding_pass_required"] = notice[3] == "wsp boarding pass required"
+    return result
+
+
 def route_messages(payload, route):
     return {
         row["BulletinID"]: dict(
             source=row,
+            driver_wait=(
+                driver_wait_notice(plain(row.get("AlertFullTitle")))
+                if route == 6 and 6 in (row.get("AffectedRouteIDs") or [])
+                else None
+            ),
             title=plain(row.get("AlertFullTitle")),
             message=plain(row.get("RouteAlertText")),
             body=plain(row.get("BulletinText")),

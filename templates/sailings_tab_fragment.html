@@ -18,7 +18,7 @@
     let openRows = new Set();
     let focusedRow;
     let focusedControl;
-    let focusedDirection;
+    let focusedRouteAction;
 
     function sailingKey(row) {
         if (!row?.dataset.departure || !row.dataset.terminal) return null;
@@ -26,8 +26,8 @@
             row.dataset.terminal, row.dataset.departure, row.dataset.vessel]);
     }
 
-    function directionKey(button) {
-        return JSON.stringify([button.closest('.route-section').dataset.route, button.dataset.origin]);
+    function routeActionKey(button) {
+        return JSON.stringify([button.closest('.route-section').dataset.route, button.dataset.origin || button.getAttribute('href')]);
     }
 
     function showLoadError() {
@@ -43,7 +43,7 @@
     board.addEventListener('htmx:beforeSwap', () => {
         openRows = new Set([...board.querySelectorAll('.sailing-item[open]')].map(sailingKey));
         const active = document.activeElement;
-        focusedDirection = active.matches('.reverse-direction') ? directionKey(active) : null;
+        focusedRouteAction = active.matches('.route-actions button, .route-actions a') ? routeActionKey(active) : null;
         focusedRow = sailingKey(active.closest('.sailing-item'));
         focusedControl = controls.find(selector => active.matches(selector));
     });
@@ -53,8 +53,8 @@
             return;
         }
         error.hidden = true;
-        if (focusedDirection) {
-            const button = [...board.querySelectorAll('.reverse-direction')].find(btn => directionKey(btn) === focusedDirection);
+        if (focusedRouteAction) {
+            const button = [...board.querySelectorAll('.route-actions button, .route-actions a')].find(btn => routeActionKey(btn) === focusedRouteAction);
             button?.focus({preventScroll: true});
         }
         for (const row of board.querySelectorAll('.sailing-item')) {

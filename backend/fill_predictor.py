@@ -326,7 +326,7 @@ class FillRiskPredictor:
                 fills_minutes_before = max(
                     0, round(self.regressor.predict(features)[0])
                 )
-                label = f"Often full ~{fills_minutes_before}m early"
+                label = f"Often full about {fills_minutes_before} min before departure"
             else:
                 label = "Often fills up"
         elif fill_prob >= 0.3:

@@ -9,12 +9,12 @@
       <select id="route" aria-label="Sailing direction"></select>
     </div>
     <nav class="dates" aria-label="Sailing date"></nav>
-    <div class="timetable-key">{% include "deck_key.html" %}</div>
     <p id="feed-status" role="status" hidden></p>
     <div id="rows" aria-label="Full timetable">
       <p class="unavailable">Loading timetable…</p>
     </div>
   </section>
+  {% include "deck_key.html" %}
 </div>
 <script>
   const names = {
@@ -101,16 +101,13 @@
   function deckReading(s, stale) {
     if (s.state === "cancelled")
       return '<span class="sailing-cancelled">Cancelled</span>';
-    const n = stale ? null : s.remaining;
-    const label = n == null ? "Current car space unknown" : countLabel(n);
-    const style = n == null ? " deck-unknown" : n === 0 ? " deck-full" : "";
-    const forecast = stale
-      ? ""
-      : s.state === "filling"
-        ? "Est. full " + clock(s.fill)
-        : s.state === "space"
-          ? "Room likely"
-          : "";
+    if (stale || s.remaining == null) return "";
+    const n = s.remaining;
+    const label = countLabel(n);
+    const style = n === 0 ? " deck-full" : "";
+    const forecast = s.state === "filling"
+      ? "Est. full " + clock(s.fill)
+      : s.state === "space" ? "Room likely" : "";
     return (
       '<span class="deck-reading"><span class="deck-signal' +
       style +
@@ -119,7 +116,7 @@
       '" aria-label="' +
       safe(label) +
       '">' +
-      (n == null ? "—" : n === 0 ? "Full" : safe(n)) +
+      safe(n) +
       "</span>" +
       (forecast
         ? '<span class="deck-forecast">' + safe(forecast) + "</span>"
@@ -268,13 +265,14 @@
       const time =
         s && !stale && s.state !== "cancelled" ? s.departure : t.scheduled;
       const delay = Math.round((time - t.scheduled) / 60);
+      const level = delay < 0 ? "early" : delay >= 20 ? "major" : delay >= 10 ? "moderate" : "minor";
       const context = delay ? "Scheduled " + clock(t.scheduled) : "";
       row.innerHTML =
         '<div class="tt-main"><strong>' +
-        displayTime(time) +
+        (delay ? "Est. " : "") + displayTime(time) +
         "</strong>" +
         (delay
-          ? '<span class="tt-delay">Est. · ' +
+          ? '<span class="tt-delay" data-level="' + level + '">' +
             Math.abs(delay) +
             (delay > 0 ? " min late" : " min early") +
             "</span>"

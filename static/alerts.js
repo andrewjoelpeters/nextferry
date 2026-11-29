@@ -164,7 +164,7 @@
           rounded === 0
             ? alert.vesselName + ' is arriving at ' + alert.terminal + ' now!'
             : alert.vesselName +
-              ' is ~' +
+              ' is about ' +
               rounded +
               ' min from ' +
               alert.terminal

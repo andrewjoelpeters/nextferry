@@ -9,9 +9,14 @@
         <div class="terminal-card{% if not loop.first %} direction-hidden{% endif %}" data-origin="{{ schedule.departing_terminal_id }}" data-departing="{{ schedule.departing_terminal_name }}">
             <div class="route-heading">
                 <h2 aria-label="From {{ schedule.departing_terminal_name }} to {{ schedule.arriving_terminal_name }}">{{ schedule.departing_terminal_name|replace('Bainbridge Island', 'Bainbridge') }} <span aria-hidden="true">→</span> {{ schedule.arriving_terminal_name|replace('Bainbridge Island', 'Bainbridge') }}</h2>
+                <div class="route-actions">
                 {% for reverse in route.schedules if reverse.departing_terminal_name == schedule.arriving_terminal_name %}
                 <button type="button" class="reverse-direction" data-terminal="{{ reverse.departing_terminal_name }}" data-origin="{{ reverse.departing_terminal_id }}" aria-label="Reverse direction, from {{ reverse.departing_terminal_name }} to {{ schedule.departing_terminal_name }}"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h13l-3-3M17 14H4l3 3"/></svg>Reverse</button>
                 {% endfor %}
+                {% if drive_on_enabled %}
+                <a class="full-timetable" href="/drive-on?origin={{ schedule.departing_terminal_id }}" aria-label="Full timetable from {{ schedule.departing_terminal_name }}">Timetable</a>
+                {% endif %}
+                </div>
             </div>
             <div class="sailings-list">
 
@@ -41,10 +46,10 @@
                             {% else %}
                             <div class="sailing-row-main">
                                 <span class="time-until-prominent">{{ sailing.time_until }}</span>
-                                <span class="departure-clock">
+                                <span class="departure-clock"{% if sailing.has_delay %} data-level="{{ 'early' if sailing.delay_minutes < 0 else 'major' if sailing.delay_minutes >= 20 else 'moderate' if sailing.delay_minutes >= 10 else 'minor' }}"{% endif %}>
                                     {% if sailing.has_delay %}
                                     <strong>Est. {{ sailing.estimated_departure }}</strong>
-                                    <small><span>Sched. {{ sailing.scheduled_time }}</span><span class="delay-offset">{{ sailing.delay_minutes | abs }} min {{ 'late' if sailing.delay_minutes > 0 else 'early' }}</span></small>
+                                    <small><span class="delay-offset">{{ sailing.delay_minutes | abs }} min {{ 'late' if sailing.delay_minutes > 0 else 'early' }}</span></small>
                                     {% else %}
                                     <strong>{{ sailing.scheduled_time }}</strong>
                                     {% endif %}
@@ -54,9 +59,9 @@
                             <div class="sailing-readings">
                                 <div class="sailing-row-status">
                                     {% if sailing.inbound_eta_display %}
-                                    <span class="vessel-status vessel-en_route">Inbound ~{{ sailing.inbound_eta_display }}</span>
+                                    <span class="vessel-status vessel-en_route">Arrives at {{ schedule.departing_terminal_name|replace('Bainbridge Island', 'Bainbridge') }} · Est. {{ sailing.inbound_eta_display }}</span>
                                     {% elif sailing.vessel_info and sailing.vessel_info.vessel_status %}
-                                    <span class="vessel-status vessel-{{ sailing.vessel_info.vessel_status_key }}{% if sailing.vessel_info.overdue %} vessel-overdue{% endif %}">{% if sailing.vessel_info.overdue %}Overdue{% elif sailing.vessel_info.vessel_status_key == 'en_route' and sailing.vessel_info.eta %}Inbound ~{{ sailing.vessel_info.eta }}{% else %}{{ sailing.vessel_info.vessel_status }}{% endif %}</span>
+                                    <span class="vessel-status vessel-{{ sailing.vessel_info.vessel_status_key }}{% if sailing.vessel_info.overdue %} vessel-overdue{% endif %}">{% if sailing.vessel_info.overdue %}Overdue{% elif sailing.vessel_info.vessel_status_key == 'en_route' and sailing.vessel_info.eta %}Arrives at {{ schedule.departing_terminal_name|replace('Bainbridge Island', 'Bainbridge') }} · Est. {{ sailing.vessel_info.eta }}{% else %}{{ sailing.vessel_info.vessel_status }}{% endif %}</span>
                                     {% endif %}
                                 </div>
                                 {% if outlook and outlook.label == 'Cancelled' %}
@@ -65,13 +70,11 @@
                                 {% set n = sailing.capacity.spaces %}
                                 {% set description = n ~ (' car space' if n == 1 else ' car spaces') %}
                                 <span class="deck-reading" data-live-space>
-                                    <span class="deck-signal{% if n == 0 %} deck-full{% endif %}" role="img" aria-label="{{ description }}" title="{{ description }}">{{ n if n else 'Full' }}</span>
+                                    <span class="deck-signal{% if n == 0 %} deck-full{% endif %}" role="img" aria-label="{{ description }}" title="{{ description }}">{{ n }}</span>
                                     {% if outlook and outlook.label and outlook.label != 'Reported full' %}
                                     <span class="deck-forecast">{{ 'Room likely' if outlook.label == 'Space likely at departure' else outlook.label }}</span>
                                     {% endif %}
                                 </span>
-                                {% elif not sailing.capacity %}
-                                <span class="deck-signal deck-unknown" role="img" aria-label="Current car space unknown" title="Current car space unknown">—</span>
                                 {% endif %}
                             </div>
                             {% endif %}
@@ -87,15 +90,18 @@
                             {% if sailing.inbound_eta_display %}
                             <dl class="leg-timeline">
                                 {% if sailing.inbound_left_display %}
-                                <dt>Left {{ sailing.inbound_origin }}</dt><dd>{{ sailing.inbound_left_display }}</dd>
+                                <dt>Departed {{ sailing.inbound_origin|replace('Bainbridge Island', 'Bainbridge') }}</dt><dd>{{ sailing.inbound_left_display }}</dd>
                                 {% endif %}
-                                <dt>{{ schedule.departing_terminal_name }} arrival</dt><dd>~{{ sailing.inbound_eta_display }}</dd>
-                                <dt>Est. departure</dt><dd>{{ sailing.estimated_departure }}</dd>
+                                <dt>Arrives at {{ schedule.departing_terminal_name|replace('Bainbridge Island', 'Bainbridge') }}</dt><dd>Est. {{ sailing.inbound_eta_display }}</dd>
+                                <dt>Departs {{ schedule.departing_terminal_name|replace('Bainbridge Island', 'Bainbridge') }}</dt><dd>Est. {{ sailing.estimated_departure }}</dd>
                             </dl>
                             {% else %}
                             {% for line in sailing.inbound_detail_lines %}
                             <span class="detail-item{% if line.css_class %} {{ line.css_class }}{% endif %}">{{ line.text }}</span>
                             {% endfor %}
+                            {% endif %}
+                            {% if sailing.has_delay and not sailing.departed %}
+                            <span class="detail-item">Scheduled departure · {{ sailing.scheduled_time }}</span>
                             {% endif %}
                             <div class="drive-details">
                             {% if sailing.capacity and sailing.capacity.total %}
@@ -160,9 +166,7 @@
                 {% endif %}
 
             </div>
-            {% if drive_on_enabled %}
-            <a class="full-timetable" href="/drive-on?origin={{ schedule.departing_terminal_id }}" aria-label="Full timetable from {{ schedule.departing_terminal_name }}">Full timetable <span aria-hidden="true">→</span></a>
-            {% endif %}
+
         </div>
         {% endfor %}
 

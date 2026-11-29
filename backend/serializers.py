@@ -179,12 +179,12 @@ class EtaBoundedTrace(BaseModel):
     @property
     def explanation(self) -> str:
         """Human-readable description of this prediction step."""
-        est_label = " (est.)" if self.arrival_source == "estimated_crossing" else ""
+        arrival_source = " (WSDOT)" if self.arrival_source == "wsdot_eta" else ""
         delay_label = f" (+{self.delay_minutes} min)" if self.delay_minutes > 0 else ""
         return (
-            f"Expected to arrive {self.arriving_terminal_name} "
-            f"~{_fmt(self.predicted_arrival)}{est_label}; "
-            f"expected departure {_fmt(self.predicted_departure)}{delay_label}"
+            f"Arrives at {self.arriving_terminal_name} · Est. "
+            f"{_fmt(self.predicted_arrival)}{arrival_source}. "
+            f"Departs · Est. {_fmt(self.predicted_departure)}{delay_label}"
         )
 
 
@@ -217,7 +217,9 @@ class FlatPropagationTrace(BaseModel):
             delay_label = (
                 f" (+{self.delay_minutes} min)" if self.delay_minutes > 0 else ""
             )
-            return f"{verb}; expected departure {_fmt(self.predicted_departure)}{delay_label}"
+            return (
+                f"{verb}. Departs · Est. {_fmt(self.predicted_departure)}{delay_label}"
+            )
         return verb
 
 
@@ -240,7 +242,7 @@ class RePropagatedTrace(BaseModel):
             f"{self.delay_minutes} min delay" if self.delay_minutes > 0 else "On time"
         )
         if self.predicted_departure:
-            return f"{delay_label}; expected departure {_fmt(self.predicted_departure)}"
+            return f"{delay_label}. Departs · Est. {_fmt(self.predicted_departure)}"
         return f"{delay_label} (propagated)"
 
 

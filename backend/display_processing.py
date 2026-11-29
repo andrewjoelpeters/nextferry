@@ -57,7 +57,7 @@ def _build_vessel_detail_lines(
             if predicted_departure:
                 lines.append(
                     {
-                        "text": f"Predicted departure from {departing_terminal_name} at {predicted_departure}",
+                        "text": f"Departs {departing_terminal_name} · Est. {predicted_departure}",
                         "css_class": "detail-overdue",
                     }
                 )
@@ -75,7 +75,8 @@ def _build_vessel_detail_lines(
             else:
                 dock_str = "Docked"
             if predicted_departure:
-                dock_str += f", expected to depart {departing_terminal_name} at {predicted_departure}"
+                time_label = vessel_info["departure_time_label"]
+                dock_str += f". Departs {departing_terminal_name} · {time_label} {predicted_departure}"
             lines.append({"text": dock_str, "css_class": ""})
 
     elif key == "en_route":
@@ -88,7 +89,7 @@ def _build_vessel_detail_lines(
             other_terminal = (
                 departing_terminal_name if departed else arriving_terminal_name
             )
-            line = f"Left {other_terminal}: {left_dock}"
+            line = f"Departed {other_terminal} at {left_dock}"
             if departure_delay:
                 line += f" ({departure_delay})"
             lines.append({"text": line, "css_class": ""})
@@ -105,7 +106,7 @@ def _build_inbound_detail_lines(
     """Build pre-formatted detail lines for the inbound vessel's live status.
 
     Uses ``sailing.inbound_prediction_trace`` (built by ``next_sailings.py``) so
-    the (est.) / official-ETA distinction is handled by the trace, not here.
+    the trace identifies the arrival estimate source.
 
     Returns a list of dicts with keys:
       - ``text``: the display string
@@ -130,13 +131,14 @@ def _build_inbound_detail_lines(
                 sailing.inbound_vessel_scheduled_departure
                 + timedelta(minutes=delay_mins)
             )
-        line1 = f"Currently docked at {from_terminal}"
+        line1 = f"Docked at {from_terminal}"
         if dep_str:
-            line1 += f", expected departure {dep_str}"
+            time_label = "Est." if delay_mins else "Scheduled"
+            line1 += f". Departs · {time_label} {dep_str}"
         lines.append({"text": line1, "css_class": ""})
 
         # Line 2: bridge through to the departure the user cares about.
-        # inbound_prediction_trace.explanation already encodes "(est.)" vs official
+        # inbound_prediction_trace.explanation identifies local estimates vs official
         # ETA via arrival_source, so no branching is needed here.
         if sailing.inbound_prediction_trace and not departed:
             lines.append(
@@ -148,13 +150,13 @@ def _build_inbound_detail_lines(
         elif not departed:
             lines.append(
                 {
-                    "text": f"Expected departure from {departing_terminal_name} at {estimated_departure}",
+                    "text": f"Departs {departing_terminal_name} · {'Est.' if sailing.delay_in_minutes else 'Scheduled'} {estimated_departure}",
                     "css_class": "",
                 }
             )
     else:
         # En-route: single line with vessel name, departure, and ETA
-        line = f"{vessel_name} left {from_terminal}"
+        line = f"{vessel_name} departed {from_terminal}"
         left_dock_str = fmt(sailing.inbound_vessel_left_dock)
         if left_dock_str:
             line += f" at {left_dock_str}"
@@ -169,7 +171,7 @@ def _build_inbound_detail_lines(
             eta_str = fmt(sailing.inbound_vessel_eta)
             arriving = departing_terminal_name
         if eta_str:
-            line += f", arriving {arriving} ~{eta_str}"
+            line += f". Arrives at {arriving} · Est. {eta_str}"
 
         lines.append({"text": line, "css_class": ""})
 
@@ -186,7 +188,7 @@ def _format_vessel_status(sailing) -> dict:
 
     if sailing.vessel_at_dock:
         # Vessel is at dock — boarding/unloading
-        result = {"vessel_status": "At Dock", "vessel_status_key": "at_dock"}
+        result = {"vessel_status": "At dock", "vessel_status_key": "at_dock"}
         # Use WSDOT eta (precise arrival time) if available,
         # fall back to DB snapshot docked_since (within 30s accuracy)
         dock_time = sailing.vessel_eta or sailing.vessel_docked_since
@@ -209,6 +211,7 @@ def _format_vessel_status(sailing) -> dict:
             else sailing.vessel_delay_minutes
         )
         if sailing.scheduled_departure:
+            result["departure_time_label"] = "Est." if delay else "Scheduled"
             if delay:
                 predicted = sailing.scheduled_departure + timedelta(minutes=delay)
                 result["predicted_departure"] = fmt_time(predicted)
@@ -228,9 +231,9 @@ def _format_vessel_status(sailing) -> dict:
         return result
     else:
         # Vessel is en route — crossing toward this terminal
-        status_text = "En route"
+        status_text = "Underway"
         if sailing.vessel_eta:
-            status_text = f"En route · arrives ~{fmt_time(sailing.vessel_eta)}"
+            status_text = f"Arrives · Est. {fmt_time(sailing.vessel_eta)}"
         result = {
             "vessel_status": status_text,
             "vessel_status_key": "en_route",
@@ -240,9 +243,9 @@ def _format_vessel_status(sailing) -> dict:
         if sailing.vessel_delay_minutes is not None:
             dm = sailing.vessel_delay_minutes
             if dm > 0:
-                result["departure_delay"] = f"+{dm}m late"
+                result["departure_delay"] = f"{dm} min late"
             elif dm < 0:
-                result["departure_delay"] = f"{dm}m early"
+                result["departure_delay"] = f"{abs(dm)} min early"
             else:
                 result["departure_delay"] = "on time"
         if sailing.vessel_eta:

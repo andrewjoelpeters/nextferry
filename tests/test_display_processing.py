@@ -255,7 +255,7 @@ class TestProcessRoutesForDisplay:
 
         lines = result[0]["schedules"][0]["sailings"][0]["inbound_detail_lines"]
         assert len(lines) >= 1
-        # Line 1: "Currently docked at Bainbridge Island, expected departure HH:MM"
+        # Line 1: "Docked at Bainbridge Island. Departs · Est. HH:MM"
         expected_predicted = (
             (inbound_sched + timedelta(minutes=15)).strftime("%I:%M %p").lstrip("0")
         )
@@ -284,7 +284,7 @@ class TestProcessRoutesForDisplay:
 
     def test_inbound_at_dock_estimated_arrival_shown_in_detail_lines(self):
         """When an inbound at-dock vessel has an EtaBoundedTrace with estimated_crossing,
-        inbound_detail_lines includes a second line with the (est.) label."""
+        inbound_detail_lines includes a second line with the estimate label."""
         from backend.serializers import EtaBoundedTrace
 
         now = datetime.now(PT)
@@ -313,13 +313,13 @@ class TestProcessRoutesForDisplay:
         lines = result[0]["schedules"][0]["sailings"][0]["inbound_detail_lines"]
         assert len(lines) == 2
         assert "Bainbridge Island" in lines[0]["text"]
-        # Second line should have "(est.)" from the trace and include the predicted departure time
-        assert "(est.)" in lines[1]["text"]
+        # Second line should include the local estimate from the trace and include the predicted departure time
+        assert "Est." in lines[1]["text"] and "(WSDOT)" not in lines[1]["text"]
         est_dep_str = est_dep.strftime("%I:%M %p").lstrip("0")
         assert est_dep_str in lines[1]["text"]
 
     def test_inbound_at_dock_wsdot_eta_preferred_over_estimate(self):
-        """When EtaBoundedTrace has arrival_source=wsdot_eta, no (est.) label appears."""
+        """When EtaBoundedTrace has arrival_source=wsdot_eta, the arrival identifies WSDOT as the source."""
         from backend.serializers import EtaBoundedTrace
 
         now = datetime.now(PT)
@@ -347,9 +347,9 @@ class TestProcessRoutesForDisplay:
 
         lines = result[0]["schedules"][0]["sailings"][0]["inbound_detail_lines"]
         assert len(lines) == 2
-        # No (est.) since arrival_source is wsdot_eta
-        assert "(est.)" not in lines[1]["text"]
-        assert "expected departure" in lines[1]["text"]
+        # Identify WSDOT as the arrival estimate source
+        assert "(WSDOT)" in lines[1]["text"]
+        assert "Departs · Est." in lines[1]["text"]
 
 
 class TestBuildVesselDetailLines:
@@ -361,6 +361,7 @@ class TestBuildVesselDetailLines:
             "docked_at": "9:55 AM",
             "docked_duration": "15m",
             "predicted_departure": "10:20 AM",
+            "departure_time_label": "Est.",
         }
         lines = _build_vessel_detail_lines(
             vessel_info, "Seattle", "Bainbridge Island", False
@@ -396,14 +397,14 @@ class TestBuildVesselDetailLines:
         vessel_info = {
             "vessel_status_key": "en_route",
             "left_dock": "9:30 AM",
-            "departure_delay": "+5m late",
+            "departure_delay": "5 min late",
         }
         lines = _build_vessel_detail_lines(
             vessel_info, "Seattle", "Bainbridge Island", False
         )
         assert len(lines) == 1
         assert "Bainbridge Island" in lines[0]["text"]
-        assert "+5m late" in lines[0]["text"]
+        assert "5 min late" in lines[0]["text"]
 
     def test_empty_vessel_info_returns_no_lines(self):
         from backend.display_processing import _build_vessel_detail_lines
@@ -455,11 +456,11 @@ class TestBuildInboundDetailLines:
 
         lines = _build_inbound_detail_lines(sailing, "Seattle", "10:45 AM", False)
         assert len(lines) == 2
-        assert "(est.)" in lines[1]["text"]
+        assert "Est." in lines[1]["text"] and "(WSDOT)" not in lines[1]["text"]
         est_dep_str = est_dep.strftime("%I:%M %p").lstrip("0")
         assert est_dep_str in lines[1]["text"]
 
-    def test_at_dock_with_wsdot_eta_trace_no_est_label(self):
+    def test_at_dock_with_wsdot_eta_trace_identifies_source(self):
         from backend.display_processing import _build_inbound_detail_lines
         from backend.serializers import EtaBoundedTrace
 
@@ -484,7 +485,7 @@ class TestBuildInboundDetailLines:
 
         lines = _build_inbound_detail_lines(sailing, "Seattle", "10:45 AM", False)
         assert len(lines) == 2
-        assert "(est.)" not in lines[1]["text"]
+        assert "(WSDOT)" in lines[1]["text"]
 
     def test_en_route_uses_trace_predicted_arrival(self):
         from backend.display_processing import _build_inbound_detail_lines
@@ -554,10 +555,14 @@ def test_drive_on_outlook_in_sailing_row():
     assert "Report prediction issue" in html
     assert "WSDOT · 12 car spaces at 2:45 PM (24 at 2:40 PM)" in html
 
+    signal.update(remaining=0, fill=None, state="full")
+    summary = render().partition("</summary>")[0]
+    assert 'aria-label="0 car spaces"' in summary and ">0</span>" in summary
+
     signal.update(remaining=None, fill=None, state="unknown")
     html = render()
     summary, _, expanded = html.partition("</summary>")
-    assert 'aria-label="Current car space unknown"' in summary
+    assert 'class="deck-signal' not in summary
     assert ">Current car space unknown<" not in summary
     assert "Last reported:" not in summary
     assert "Last reported: 12 car spaces at 2:45 PM" in expanded

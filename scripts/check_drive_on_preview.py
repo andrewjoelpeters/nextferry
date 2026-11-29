@@ -32,14 +32,18 @@ def main():
             page.select_option("#replay", scenario)
             expect(page.locator(".signal")).to_contain_text(heading)
         for scenario, visible, accessible in [
-            ("Display suppressed", "—", "Current car space unknown"),
-            ("Reported full", "Full", "0 car spaces"),
+            ("Reported full", "0", "0 car spaces"),
             ("Filling quickly", "12", "12 car spaces"),
         ]:
             page.select_option("#replay", scenario)
             mark = page.locator("summary .deck-signal")
             expect(mark).to_have_text(visible)
             expect(mark).to_have_accessible_name(accessible)
+            expect(page.locator(".deck-key")).to_be_visible()
+        page.select_option("#replay", "Display suppressed")
+        expect(page.locator("summary .deck-signal")).to_have_count(0)
+        expect(page.locator(".deck-key")).to_be_hidden()
+        page.select_option("#replay", "Filling quickly")
         if args.screenshot:
             page.screenshot(path=args.screenshot)
         page.locator(".dates button").nth(2).click()

@@ -172,7 +172,8 @@ header h1 { font-size: var(--text-base); color: var(--ocean-deep); letter-spacin
     letter-spacing: -.02em;
 }
 .route-heading h2 span { color: #687d90; font-weight: 400; }
-.reverse-direction {
+.route-actions { display: flex; align-items: center; gap: .5rem; flex-shrink: 0; }
+.reverse-direction, .route-actions .full-timetable {
     display: inline-flex;
     align-items: center;
     gap: .3rem;
@@ -186,8 +187,8 @@ header h1 { font-size: var(--text-base); color: var(--ocean-deep); letter-spacin
     font-size: .8125rem;
     cursor: pointer;
 }
-.reverse-direction:hover { text-decoration: underline; }
-#sailings-content > .deck-key { justify-content: flex-start; padding-inline: var(--lg); }
+.route-actions .full-timetable { text-decoration: none; }
+.route-actions :is(button, a):hover { text-decoration: underline; }
 
 .terminal-card.direction-hidden {
     display: none;
@@ -917,7 +918,6 @@ header h1 { font-size: var(--text-base); color: var(--ocean-deep); letter-spacin
     background: currentColor;
     mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linejoin='round' stroke-linecap='round'%3E%3Cpath d='M3 17v-5l2-2 2-5h10l2 5 2 2v5H3Zm2-7h14M5 17v2m14-2v2M6.5 13.5h2m7 0h2'/%3E%3C/svg%3E") center / contain no-repeat;
 }
-.deck-unknown { color: #5e7182; font-weight: 500; }
 .deck-full, .sailing-cancelled { color: #983d24; font-weight: 650; }
 .deck-forecast { color: #4b5d70; font-size: var(--text-xs); }
 .timetable-back { color: var(--ocean-deep); font-size: var(--text-sm); text-underline-offset: 3px; }
@@ -928,20 +928,9 @@ header h1 { font-size: var(--text-base); color: var(--ocean-deep); letter-spacin
     gap: .35rem;
     color: #41576a;
 }
-.vessel-status::before {
-    content: "";
-    display: inline-block;
-    width: .5rem;
-    height: .5rem;
-    background: #87601d;
-    border-radius: 1px;
-}
-.vessel-en_route::before, .pin-underway {
+.pin-underway {
     clip-path: polygon(50% 0, 95% 100%, 50% 81%, 5% 100%);
-    background: #2b6a98;
 }
-.vessel-en_route::before { transform: rotate(55deg); }
-.vessel-off-service::before { background: #656b74; border-radius: 50%; }
 .vessel-pin {
     display: block;
     position: absolute;
@@ -1017,8 +1006,22 @@ header h1 { font-size: var(--text-base); color: var(--ocean-deep); letter-spacin
 .departure-clock { margin-left: auto; text-align: right; font-variant-numeric: tabular-nums; }
 .departure-clock strong { font-size: 1rem; color: var(--ocean-midnight); font-weight: 650; }
 .departure-clock small { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 0 .5rem; color: #536578; font-size: .75rem; }
-.departure-clock .delay-offset { color: #854516; }
-.deck-key { display: flex; justify-content: flex-end; align-items: center; gap: .5rem; color: #536578; font-size: .75rem; }
+[data-level="minor"] { --delay-ink: #795400; }
+[data-level="moderate"] { --delay-ink: #a14308; }
+[data-level="major"] { --delay-ink: #a02535; }
+[data-level="early"] { --delay-ink: #356174; }
+.departure-clock[data-level] strong, .delay-offset, .tt-delay[data-level], .delay-severity[data-level] { color: var(--delay-ink); }
+@media (max-width: 768px) {
+    .app-bar { position: static; }
+}
+@media (max-width: 420px) {
+    .route-heading { padding-inline: .75rem; }
+    .route-actions { gap: .25rem; }
+    .route-actions svg { display: none; }
+}
+.deck-key { display: none; margin: .65rem var(--lg); color: #536578; font-size: .75rem; }
+#sailings-content:has(.terminal-card:not(.direction-hidden) .deck-reading):not(:has(.space-warning:not([hidden]))) > .deck-key,
+.timetable:has(#rows .deck-reading) > .deck-key { display: block; }
 .deck-key .deck-signal { font-size: inherit; font-weight: 550; }
 @media (max-width: 360px) {
     .app-bar-inner { padding-inline: .65rem; }
@@ -1026,8 +1029,6 @@ header h1 { font-size: var(--text-base); color: var(--ocean-deep); letter-spacin
     .sailing-row-main { gap: .4rem; }
 }
 
-.timetable-key { display: none; padding: .45rem var(--lg); }
-.timetable:has(#rows .deck-signal) .timetable-key { display: block; }
 
 .leg-timeline {
     display: grid;

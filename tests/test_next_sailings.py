@@ -649,4 +649,4 @@ class TestEtaBoundedTraces:
         assert bi.inbound_prediction_trace.source == "eta_bounded"
         assert bi.inbound_prediction_trace.arrival_source == "estimated_crossing"
         assert bi.inbound_prediction_trace.arriving_terminal_name == "Bainbridge Island"
-        assert "(est.)" in bi.inbound_prediction_trace.explanation
+        assert "Est." in bi.inbound_prediction_trace.explanation

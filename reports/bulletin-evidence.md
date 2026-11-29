@@ -44,3 +44,16 @@ All ten no-extended-wait notices paired with positive counts. These notices are 
 The replay command now attaches a structured `driver_wait` reading to a route 6 bulletin when its title matches a supported single-terminal wait or clearance notice. It retains the original bulletin, terminal, estimated hours, and explicit boarding-pass requirement when present. A clearance carries no numeric wait. Unrecognized language leaves the reading unknown. A reading describes the named bulletin at its observation time. Consult its publication time and the replay’s poll age before using it for a forecast.
 
 In the following week, August 15–21, we ran the decoder across all 268 surviving posts from WSF’s account after stripping the automatic “Read full alert” link text. It recognized 19 explicit single-terminal wait estimates and 10 clearances. The earlier week produced the same 37 observations listed in the fixture. This checks the agency’s public headline vocabulary. End-to-end performance on the live schedule API and the value of the feature for predicting boarding both require separate measurement.
+
+## Does the deck actually fill after a Kingston wait notice?
+
+Across the two weeks, 22 Kingston notices reported a driver wait. One already showed zero drive-up spaces. The other 21 showed positive space for the next scheduled departure. Eleven of those 21 later reported zero before observed departure. Ten have unknown outcomes. During the same period, eight Kingston notices cleared an extended wait and all eight showed positive space. One later reached zero, two had positive observations through departure under the existing coverage rule, and five remain unknown.
+
+| Kingston notice with positive initial space | Later zero | Observed space through departure | Unknown | Possible fraction labeled reported zero |
+|---|---:|---:|---:|---:|
+| Driver wait | 11 | 0 | 10 | 52–100% |
+| No extended wait | 1 | 2 | 5 | 13–75% |
+
+The bounds assign all unknowns to either outcome and are rounded to whole percentages. They describe reported-zero labels under the sampling rule and overlap. Physical fill time is unobserved. Repeated notices can describe the same sailing. The three-hour notice paired with 67 spaces on August 10 remains one of the unresolved cases. These results support showing the agency’s queue warning alongside the space forecast. They do not establish the incremental accuracy of changing the fill probability, or whether an individual driver boarded.
+
+Reproduce either week with `uv run python -m scripts.audit_wait_notice_outcomes /path/to/seasonal-index.db tests/fixtures/wsf-wait-notices-2025-08-15-week.csv`, substituting the August 8 fixture for the earlier week. The audit uses the paired sailing and vessel, requires one observed departure for the assignment, checks deck continuity, and reuses the drive-on evaluator’s post-issue outcome rule. A zero is direct evidence. A positive outcome requires a subsequent positive reading, a reading within 90 seconds of departure, and gaps no longer than seven minutes. [August 15–21 paired public records](../tests/fixtures/wsf-wait-notices-2025-08-15-week.csv)

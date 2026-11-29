@@ -6,8 +6,19 @@ on:
   pull_request:
     branches: [main]
 
+  workflow_dispatch:
+    inputs:
+      previous_run:
+        description: Successful production push run ID to redeploy
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
 jobs:
   lint:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -25,6 +36,7 @@ jobs:
         run: uv run ruff check .
 
   typecheck:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -44,6 +56,7 @@ jobs:
         run: uv run mypy backend/
 
   test:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -63,9 +76,24 @@ jobs:
         run: uv run pytest tests/ -v --tb=short
 
       - name: Build static site
-        run: uv run python scripts/build_static_site.py
+        run: |
+          uv run python scripts/build_static_site.py
+          jq -n --arg sha "$GITHUB_SHA" '{sha:$sha}' > site/release.json
+
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
+        with:
+          name: nextferry-release
+          path: |
+            site/
+            wrangler.toml
+            worker/index.mjs
+            scripts/check_production.py
+          if-no-files-found: error
+          retention-days: 90
 
   worker:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -77,3 +105,107 @@ jobs:
 
       - name: Test Worker
         run: node --test worker/index.test.mjs
+
+  production:
+    needs: [lint, typecheck, test, worker]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && !contains(needs.*.result, 'failure') &&
+      !contains(needs.*.result, 'skipped')))
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: https://nextferry.nextferry-worker-deploy.workers.dev
+    concurrency:
+      group: nextferry-production
+      cancel-in-progress: false
+    timeout-minutes: 50
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      APP_URL: https://nextferry.nextferry-worker-deploy.workers.dev
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve verified release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRIOR: ${{ inputs.previous_run }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$PRIOR" =~ ^[0-9]+$ ]]
+            run="$PRIOR"
+            info=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run")
+            sha=$(jq -er 'select(.event=="push" and .head_branch=="main" and .conclusion=="success" and .path==".github/workflows/test.yml") | .head_sha' <<< "$info")
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs" --jq '.jobs[] | select(.name=="production" and .conclusion=="success") | .name' | grep -Fx production
+          else
+            run="$GITHUB_RUN_ID"
+            sha="$GITHUB_SHA"
+            [[ "$sha" == "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" ]]
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          name: nextferry-release
+          run-id: ${{ steps.release.outputs.run }}
+          github-token: ${{ github.token }}
+          path: release
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: astral-sh/setup-uv@v4
+      - name: Check deployment prerequisites
+        env:
+          SHA: ${{ steps.release.outputs.sha }}
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          ACCOUNT: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          : "${CF_TOKEN:?Set production secret CLOUDFLARE_API_TOKEN}"
+          : "${ACCOUNT:?Set production variable CLOUDFLARE_ACCOUNT_ID}"
+          curl -fsS --max-time 15 -H "Authorization: Bearer $CF_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT/workers/scripts/nextferry/deployments" \
+            | jq -e '.success == true' >/dev/null
+          test "$(jq -r .sha release/site/release.json)" = "$SHA"
+          command -v google-chrome
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v3
+      - name: Activate collector and verify fresh R2 publication
+        id: collector
+        env:
+          SHA: ${{ steps.release.outputs.sha }}
+        run: |
+          set -euo pipefail
+          started=$(date +%s)
+          gcloud compute ssh nextferry-collector --project=nextferry-516022 --zone=us-west1-b \
+            --quiet --tunnel-through-iap --ssh-key-expire-after=15m \
+            --command="sudo -n -H -u andrewjoelpeters /usr/local/bin/nextferry-release $SHA"
+          for ((i=0; i<90; i++)); do
+            if stamp=$(curl -fsS --max-time 6 "$APP_URL/live/meta.json?release=$SHA&t=$i" |
+              jq -er --arg sha "$SHA" 'select(.release_sha==$sha) | .generated_at') &&
+              [[ $(date -d "$stamp" +%s) -ge $started ]]; then
+              echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep 8
+          done
+          echo "Collector did not publish the requested release" >&2
+          exit 1
+      - name: Publish Worker and tested assets
+        working-directory: release
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: npx --yes wrangler@4.158.0 deploy
+      - name: Verify public release
+        env:
+          SHA: ${{ steps.release.outputs.sha }}
+          AFTER: ${{ steps.collector.outputs.stamp }}
+        run: uv run --script release/scripts/check_production.py --url "$APP_URL" --sha "$SHA" --after "$AFTER"

@@ -1,16 +1,11 @@
 <div class="next-sailings-container timetable">
-  <a class="timetable-back" href="/">← Upcoming sailings</a>
-  <div class="timetable-heading">
-    <h2>Full timetable</h2>
-    <small>Pacific time</small>
-  </div>
-  <section class="route-section">
+  <section class="route-section" aria-label="Full timetable">
     <div class="route-title">
       <select id="route" aria-label="Sailing direction"></select>
     </div>
     <nav class="dates" aria-label="Sailing date"></nav>
     <p id="feed-status" role="status" hidden></p>
-    <div id="rows" aria-label="Full timetable">
+    <div id="rows">
       <p class="unavailable">Loading timetable…</p>
     </div>
   </section>
@@ -84,8 +79,7 @@
     else url.searchParams.delete("date");
     history.replaceState(null, "", url);
   }
-  if (window.REPLAYS) document.querySelector(".timetable-back").hidden = true;
-  else rememberSelection();
+  rememberSelection();
   function countLabel(n) {
     return n + (n === 1 ? " car space" : " car spaces");
   }

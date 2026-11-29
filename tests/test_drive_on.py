@@ -184,7 +184,8 @@ def test_drive_on_entry_uses_only_local_collector_artifacts(
     assert 'class="tab-button">Timetable' not in home
     planner = client.get("/drive-on").text
     assert 'aria-label="Full timetable"' in planner
-    assert 'class="timetable-back" href="/"' in planner
+    assert 'id="sailings-link" href="/"' in planner
+    assert "← Upcoming sailings" not in planner
     assert 'id="map"' in client.get("/map").text
     assert client.get("/live/outlook.json").json() == {"sailings": []}
     assert client.get("/live/ferry.db").status_code == 404

@@ -37,6 +37,7 @@ def test_real_late_boat_replay_keeps_last_valid_observation(tmp_path, monkeypatc
         vessel_name="Wenatchee",
         delay_in_minutes=10,
         departed=False,
+        vessel_at_dock=True,
     )
     routes = [
         S(
@@ -73,6 +74,44 @@ def test_real_late_boat_replay_keeps_last_valid_observation(tmp_path, monkeypatc
     arrival.drive_up_space_count = 0
     hidden = build_outlook(conn, routes, terminals, now)[0]
     assert hidden["remaining"] is None and hidden["availability"] == "withheld"
+    shadow_row = build_outlook(conn, routes, [], int(dep.timestamp()) + 600)[0]
+    assert shadow_row["dock_candidate"] == shadow_row["departure"] + 120
+    record_outlook(conn, [shadow_row])
+    assert (
+        conn.execute("SELECT candidate-departure FROM dock_dwell_shadow").fetchone()[0]
+        == 120
+    )
+    from scripts.backtest_overdue_dock import prospective
+
+    assert prospective(conn)[0]["resolved"] == 0
+    conn.execute(
+        """INSERT INTO sailing_events(vessel_id,vessel_name,departing_terminal_id,
+        arriving_terminal_id,scheduled_departure,actual_departure,delay_minutes,
+        day_of_week,hour_of_day) VALUES(37,'Wenatchee',3,7,?,?,22,0,15)""",
+        (
+            dep.isoformat(),
+            datetime.fromtimestamp(int(dep.timestamp()) + 1320, dep.tzinfo).isoformat(),
+        ),
+    )
+    scored = prospective(conn)[0]
+    assert (
+        scored["resolved"] == 1
+        and scored["published_mae"] == 12
+        and scored["candidate_mae"] == 10
+    )
+    earlier = datetime.fromtimestamp(int(dep.timestamp()) + 500, dep.tzinfo)
+    conn.execute("UPDATE sailing_events SET actual_departure=?", (earlier.isoformat(),))
+    assert prospective(conn)[0]["stale_dock_polls"] == 1
+    record_outlook(
+        conn, [dict(shadow_row, vessel="Tacoma", observed=int(dep.timestamp()) + 550)]
+    )
+    scored = next(r for r in prospective(conn) if r["issued"] == 2)
+    assert scored["resolved"] == 0
+    sailing.vessel_at_dock = False
+    assert (
+        "dock_candidate"
+        not in build_outlook(conn, routes, [], int(dep.timestamp()) + 600)[0]
+    )
     sailing.vessel_name = "Tacoma"
     assert build_outlook(conn, routes, terminals, now)[0]["points"] == []
     conn.close()
@@ -313,6 +352,7 @@ def _capacity_sailing(epoch, vessel="Wenatchee"):
         scheduled_departure=datetime.fromtimestamp(epoch, PT),
         vessel_name=vessel,
         departed=False,
+        vessel_at_dock=True,
         delay_in_minutes=0,
     )
 
@@ -465,3 +505,20 @@ def test_matching_space_reports_during_repeated_pacific_hour():
         int(earlier.scheduled_departure.timestamp()): 1,
         int(later.scheduled_departure.timestamp()): 0,
     }
+
+
+def test_overdue_archive_uses_pacific_for_bare_polls(tmp_path, monkeypatch):
+    from scripts.backtest_overdue_dock import samples
+
+    monkeypatch.setattr("backend.database.get_db_path", lambda: tmp_path / "dock.db")
+    init_db()
+    conn = get_connection()
+    conn.execute("""INSERT INTO sailing_events(vessel_id,vessel_name,departing_terminal_id,
+      arriving_terminal_id,scheduled_departure,actual_departure,delay_minutes,day_of_week,hour_of_day)
+      VALUES(1,'A',3,7,'2026-07-01T09:45:00-07:00','2026-07-01T10:02:00-07:00',17,3,9)""")
+    conn.execute("""INSERT INTO vessel_snapshots(vessel_id,vessel_name,departing_terminal_id,arriving_terminal_id,
+      scheduled_departure,collected_at,route_abbrev,in_service,at_dock)
+      VALUES(1,'A',3,7,'2026-07-01T09:45:00-07:00','2026-07-01T10:00:31','sea-bi',1,1)""")
+    _, _, _, clock, actual = next(samples(conn))
+    assert actual - clock == 120
+    conn.close()

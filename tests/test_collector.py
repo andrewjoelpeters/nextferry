@@ -266,3 +266,78 @@ def test_history_extraction_resumes_after_failures_without_rescanning(
         database.extract_sailing_events()
         database.extract_sailing_events()
         assert db.execute("SELECT COUNT(*) FROM sailing_events").fetchone()[0] == 2
+
+
+def test_alert_targets_only_immediate_inbound_return(replay_collector):
+    from tests.scenarios import scenario_en_route_delayed
+
+    replay_collector.write_text(json.dumps(scenario_en_route_delayed()))
+    replay.activate_replay(str(replay_collector))
+    artifacts = collect_once(persist_history=False)
+    trips = artifacts["meta.json"]["alert_trips"]
+    active = [(trip, row) for trip, row in trips.items() if row["eta"]]
+    assert len(active) == 1
+    trip, row = active[0]
+    assert trip.startswith("3-7-")
+    assert row["vessel"] == "Walla Walla"
+    assert f'data-trip="{trip}"' in artifacts["next-sailings.html"]
+    assert any(
+        other != trip and item["vessel"] == row["vessel"] and not item["eta"]
+        for other, item in trips.items()
+    )
+
+
+def test_push_identity_survives_restart(replay_collector):
+    from backend.arrival_alerts import public_key, signing_key
+
+    assert public_key(signing_key()) == public_key(signing_key())
+
+
+def test_alert_retry_expiry_and_late_reassigned_sailing(monkeypatch):
+    from io import BytesIO
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from backend.arrival_alerts import dispatch
+
+    # Forty minutes past the published departure, the replacement vessel is inbound.
+    now = 1800000000
+    trip = f"3-7-{now - 40 * 60}"
+    name = f"private-alerts/live/{trip}/handle"
+    body = json.dumps({"minutes": 10, "subscription": {}}).encode()
+    client = Mock()
+    objects = [{"Key": name, "Size": len(body)}]
+    client.get_paginator.return_value.paginate.return_value = [{"Contents": objects}]
+    client.get_object.side_effect = lambda **kwargs: {
+        "Body": BytesIO(body),
+        "ETag": "v1",
+    }
+    publisher = SimpleNamespace(client=client, prefix="live", bucket="test")
+    sailing = {
+        "vessel": "Replacement",
+        "terminal": "Bainbridge Island",
+        "eta": now + 601,
+    }
+    meta = {"alert_trips": {trip: sailing}}
+    sender = Mock(side_effect=[OSError("offline"), None])
+    monkeypatch.setattr("backend.arrival_alerts.webpush", sender)
+    dispatch(publisher, None, meta, lambda: now)
+    sender.assert_not_called()
+    sailing["eta"] = now + 300
+    dispatch(publisher, None, meta, lambda: now)
+    client.put_object.assert_not_called()
+    dispatch(publisher, None, meta, lambda: now)
+    options = sender.call_args.kwargs
+    assert options["ttl"] == 300
+    assert (
+        json.loads(options["data"])["title"]
+        == "Replacement approaching Bainbridge Island"
+    )
+    client.put_object.assert_called_once_with(
+        Bucket="test", Key=name, Body=b"", IfMatch="v1"
+    )
+    objects[0]["Size"] = 0
+    dispatch(publisher, None, meta, lambda: now)
+    assert sender.call_count == 2
+    dispatch(publisher, None, meta, lambda: now + 86400)
+    client.delete_object.assert_called_once_with(Bucket="test", Key=name)

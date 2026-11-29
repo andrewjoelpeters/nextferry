@@ -8,7 +8,7 @@ from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader
 
-from backend.drive_on import forecast, load_replay
+from backend.drive_on import forecast_with_evidence, load_replay
 from backend.replay import PT
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -42,7 +42,7 @@ def cases():
             if label == "Vessel swap":
                 points = points[-1:]
         points = [p for p in points if p[0] <= now]
-        estimate, fill = forecast(points, now, departure)
+        estimate, fill, evidence = forecast_with_evidence(points, now, departure)
         row = dict(
             origin=3,
             destination=7,
@@ -51,6 +51,7 @@ def cases():
             departure=departure,
             points=points,
             remaining=count,
+            evidence=evidence if state is None else None,
             state=state or estimate,
             fill=fill,
         )

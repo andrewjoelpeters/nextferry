@@ -217,6 +217,7 @@ def _space_outlook(row, delayed):
             "points": points,
             "breaks": row.get("breaks", []),
             "state": state,
+            "evidence": row.get("evidence"),
             "fill": row.get("fill"),
             "departure": row.get("departure", row["scheduled"]),
         }

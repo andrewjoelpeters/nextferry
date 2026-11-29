@@ -51,6 +51,12 @@ def main():
         expect(page.locator("summary .deck-signal")).to_have_count(0)
         expect(page.locator(".deck-key")).to_be_hidden()
         page.select_option("#replay", "Filling quickly")
+        figure = page.locator("#rows details[open] .space-figure").first
+        expect(figure.get_by_role("img")).to_be_visible()
+        expect(figure.locator(".projection")).to_contain_text("Est. full")
+        expect(figure).to_contain_text("2.4 spaces/min")
+        expect(figure).to_contain_text("Departure 3:00 PM")
+        expect(figure).to_contain_text("before the tollbooth")
         if args.screenshot:
             page.screenshot(path=args.screenshot)
         page.locator(".dates button").nth(2).click()

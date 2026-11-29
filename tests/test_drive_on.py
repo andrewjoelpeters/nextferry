@@ -442,3 +442,22 @@ def test_matching_space_reports_during_repeated_pacific_hour():
         int(earlier.scheduled_departure.timestamp()): 1,
         int(later.scheduled_departure.timestamp()): 0,
     }
+
+
+def test_fill_explanation_uses_only_observations_in_current_loading_window():
+    from backend.drive_on import forecast_with_evidence
+
+    points = [(0, 1), (300, 40), (600, 25), (900, 10)]
+    state, fill, evidence = forecast_with_evidence(points, 900, 1800)
+    assert (state, fill) == ("filling", 1100)
+    assert evidence == {
+        "reason": "depletes_before_departure",
+        "first_observed": 300,
+        "last_observed": 900,
+        "readings": 3,
+        "departure": 1800,
+        "spaces_per_minute": 3,
+    }
+    assert forecast_with_evidence(points, 1100, 1800)[2] == {
+        "reason": "no_fresh_reading"
+    }

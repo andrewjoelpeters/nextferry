@@ -20,8 +20,8 @@ export async function arrivalAlert(request, env, prefix) {
   if (data.action === "status") {
     const saved = await env.LIVE_BUCKET.get(key);
     if (!saved?.size) return reply(404);
-    const {minutes} = await saved.json();
-    return Response.json({minutes}, {headers: {"cache-control": "no-store"}});
+    const {minutes, kind} = await saved.json();
+    return Response.json({minutes, kind}, {headers: {"cache-control": "no-store"}});
   }
   const sub = data.subscription;
   if (data.action !== "set" || !Number.isInteger(data.minutes) || data.minutes < 1 || data.minutes > 60 ||
@@ -31,8 +31,11 @@ export async function arrivalAlert(request, env, prefix) {
   if (!snapshot) return reply(503);
   const meta = await snapshot.json();
   if (!meta.push_key || Date.now() - Date.parse(meta.generated_at) > 15 * 60_000) return reply(503);
-  if (!Object.hasOwn(meta.alert_trips, data.trip) || ["docked", "ended"].includes(meta.alert_trips[data.trip].state)) return reply(409);
+  const sailing = meta.alert_trips[data.trip];
+  const kind = data.kind ?? "arrival";
+  if (!["arrival", "departure"].includes(kind)) return reply(400);
+  if (!sailing || sailing.state === "ended" || (kind === "departure") !== (sailing.state === "docked")) return reply(409);
   const subscription = {endpoint: sub.endpoint, keys: {p256dh: sub.keys.p256dh, auth: sub.keys.auth}};
-  await env.LIVE_BUCKET.put(key, JSON.stringify({minutes: data.minutes, subscription}));
+  await env.LIVE_BUCKET.put(key, JSON.stringify({minutes: data.minutes, kind, subscription}));
   return reply(200);
 }

@@ -430,6 +430,9 @@ def process_routes_for_display(
                         if inbound_arrival and sailing.inbound_vessel_eta
                         else "waiting"
                     ),
+                    "actual_departure": int(actual_departure.timestamp())
+                    if sailing.departed and actual_departure and not cancelled
+                    else None,
                     "alert_eta": int(sailing.inbound_vessel_eta.timestamp())
                     if inbound_arrival and sailing.inbound_vessel_eta
                     else None,

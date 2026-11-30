@@ -287,6 +287,17 @@ def test_docked_future_eta_uses_previous_observation():
     assert [event["label"] for event in row["events"]] == ["Departs Seattle"]
 
 
+def test_each_upcoming_sailing_offers_a_reminder_without_a_vessel_assignment():
+    from backend.collector import _templates
+
+    sailings = [_make_sailing(minutes) for minutes in (10, 30, 50)]
+    sailings[0].vessel_at_dock = True
+    sailings[-1].vessel_name = None
+    routes = process_routes_for_display([_make_route(sailings)])
+    html = _templates.get_template("next_sailings_fragment.html").render(routes=routes)
+    assert html.count("openAlertPicker(this)") == 3
+
+
 def test_schedule_only_requires_published_arrival_and_excludes_cancellations():
     from backend.collector import _templates
 
@@ -318,7 +329,7 @@ def test_schedule_only_requires_published_arrival_and_excludes_cancellations():
         ]
     )
     assert 'class="leg-event' not in html and "Cancelled" in html
-    assert "Set arrival alert" not in html and "Est. " not in html
+    assert "openAlertPicker(this)" not in html and "Est. " not in html
     assert "Report prediction issue" not in html
     assert "Scheduled " in html
 

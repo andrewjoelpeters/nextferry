@@ -32,7 +32,7 @@
     });
   }
 
-  async function prepare(trip) {
+  async function prepare(trip, kind) {
     if (!('PushManager' in window) || !('serviceWorker' in navigator) || !('Notification' in window))
       throw new Error('Open this page in a browser that supports push notifications.');
     const response = await fetch('/live/meta.json', {cache: 'no-store', signal: AbortSignal.timeout(10000)});
@@ -41,7 +41,8 @@
     const now = window.NEXTFERRY_REPLAY_NOW ?? Date.now() / 1000;
     if (!meta.push_key || now - Date.parse(meta.generated_at) / 1000 > 900) throw new Error(unavailable);
     const sailing = meta.alert_trips[trip];
-    if (!sailing || ['ended', 'docked'].includes(sailing.state)) throw new Error('This arrival has ended.');
+    if (!sailing || sailing.state === 'ended' || (kind === 'departure') !== (sailing.state === 'docked'))
+      throw new Error('The sailing has changed. Close the reminder and reopen it for the latest status.');
     const key = Uint8Array.from(atob(meta.push_key.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
     let timer;
     try {
@@ -52,12 +53,12 @@
     } finally { clearTimeout(timer); }
   }
 
-  async function subscribe(trip, minutes, label, {registration, key}) {
+  async function subscribe(trip, minutes, label, kind, {registration, key}) {
     const permission = await Notification.requestPermission();
     if (permission !== 'granted') {
       throw new Error(permission === 'denied'
         ? 'Notifications are blocked. Allow notifications for Next Ferry in device or browser settings, then try again.'
-        : 'Permission was dismissed. Choose Save reminder to try again.');
+        : 'Permission was dismissed. Confirm the reminder to try again.');
     }
     const manager = registration.pushManager;
     let subscription = await manager.getSubscription();
@@ -68,10 +69,10 @@
     }
     subscription ||= await manager.subscribe({userVisibleOnly: true, applicationServerKey: key});
     const handle = loadAlerts()[trip]?.handle || crypto.randomUUID();
-    remember(trip, {handle, minutes, label, pending: true});
-    const saved = await change('set', trip, handle, {minutes, subscription});
+    remember(trip, {handle, minutes, kind, label, pending: true});
+    const saved = await change('set', trip, handle, {minutes, kind, subscription});
     if (!saved.ok) throw new Error(saved.status === 409 ? 'This arrival has ended.' : requestError);
-    remember(trip, {handle, minutes, label});
+    remember(trip, {handle, minutes, kind, label});
   }
 
   async function syncAlerts() {
@@ -84,7 +85,7 @@
         const saved = response.ok ? await response.json() : null;
         if (busy.has(trip) || JSON.stringify(loadAlerts()[trip]) !== JSON.stringify(alert)) continue;
         if (response.status === 404) remember(trip, null);
-        else if (saved?.minutes) remember(trip, {handle: alert.handle, label: alert.label, minutes: saved.minutes});
+        else if (saved?.minutes) remember(trip, {handle: alert.handle, label: alert.label, minutes: saved.minutes, kind: saved.kind});
       } catch { /* Keep the handle available for cancellation while offline. */ }
     }
     updateBellStates();
@@ -101,33 +102,22 @@
     }
 
     const item = btn.closest('.sailing-item');
-    const vesselName = item.dataset.vessel;
     const terminal = item.dataset.terminal;
     const departure = item.dataset.departure;
 
-    if (!vesselName || !departure) return;
+    if (!item.dataset.trip || !departure) return;
 
     const trip = item.dataset.trip;
-    const savedAlert = loadAlerts()[trip];
-    const current = savedAlert;
-    const ended = ['ended', 'docked'].includes(item.dataset.alertState);
+    const current = loadAlerts()[trip];
+    const ended = item.dataset.alertState === 'ended';
+    const kind = item.dataset.alertState === 'docked' ? 'departure' : 'arrival';
     const tripLabel = item.dataset.tripLabel || terminal;
 
     const picker = document.createElement('form');
     picker.id = 'arrival-alert-picker';
     picker.setAttribute('role', 'dialog');
-    picker.setAttribute('aria-labelledby', 'arrival-alert-title');
-    picker.className = 'alert-picker';
-
-    const title = document.createElement('div');
-    title.className = 'alert-picker-title';
-    title.id = 'arrival-alert-title';
-    title.textContent = ended ? 'Arrival reminder' : 'Remind me before ' + vesselName + ' docks at ' + terminal;
-    picker.appendChild(title);
-
-    const context = document.createElement('p');
-    context.textContent = tripLabel;
-    picker.appendChild(context);
+    picker.setAttribute('aria-label', 'Reminder for ' + tripLabel);
+    picker.className = 'reminder-inline';
     const feedback = document.createElement('p');
     feedback.setAttribute('role', 'status');
     const initialMessage = ended ? 'This arrival has ended.' : item.dataset.alertState === 'waiting' ? waiting : '';
@@ -142,30 +132,34 @@
     input.max = '60';
     input.required = true;
     input.id = 'arrival-alert-minutes';
+    input.setAttribute('aria-describedby', 'reminder-hint');
     input.value = current?.minutes || '10';
 
     const label = document.createElement('label');
     label.htmlFor = input.id;
     label.className = 'alert-picker-label';
-    label.textContent = 'minutes before docking';
+    const dock = terminal.replace('Bainbridge Island', 'Bainbridge');
+    label.textContent = kind === 'departure' ? 'When this sailing leaves ' + dock : 'min before docking at ' + dock;
 
     const setBtn = document.createElement('button');
     setBtn.className = 'alert-picker-set';
     const saveLabel = current ? 'Update reminder' : 'Save reminder';
-    setBtn.textContent = saveLabel;
+    setBtn.innerHTML = '<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m5 12 4 4L19 6"/></svg>';
+    setBtn.setAttribute('aria-label', saveLabel);
+    setBtn.title = saveLabel;
     setBtn.type = 'submit';
     let ready;
     async function preflight() {
       setBtn.disabled = true;
       feedback.textContent = 'Checking reminder availability…';
       try {
-        ready = await prepare(trip);
+        ready = await prepare(trip, kind);
         feedback.textContent = initialMessage;
-        setBtn.textContent = saveLabel;
+        setBtn.setAttribute('aria-label', saveLabel);
       } catch (err) {
         feedback.textContent = err instanceof TypeError || err instanceof DOMException ? unavailable : err.message;
-        setBtn.textContent = 'Retry connection';
-      } finally { setBtn.disabled = false; position(); }
+        setBtn.setAttribute('aria-label', 'Retry connection');
+      } finally { setBtn.disabled = false; }
     }
     picker.addEventListener('submit', async e => {
       e.preventDefault();
@@ -174,7 +168,7 @@
       busy.add(trip);
       setBtn.disabled = true;
       try {
-        await subscribe(trip, input.valueAsNumber, tripLabel, ready);
+        await subscribe(trip, input.valueAsNumber, tripLabel, kind, ready);
         close();
         showToast('Reminder saved · ' + tripLabel);
       } catch (err) {
@@ -190,7 +184,9 @@
       }
     });
 
-    form.append(input, label);
+    if (kind === 'arrival') form.appendChild(input);
+    form.appendChild(label);
+    form.appendChild(setBtn);
     if (needsHomeScreen() && !ended) {
       const help = document.createElement('p');
       help.textContent = 'In Safari, tap Share, then Add to Home Screen. Open Next Ferry from its icon to finish setting your reminder.';
@@ -202,14 +198,19 @@
       link.textContent = 'Link to this sailing';
       picker.appendChild(link);
     } else if (!ended) {
-      picker.append(form, setBtn);
+      picker.appendChild(form);
+      const hint = document.createElement('small');
+      hint.id = 'reminder-hint';
+      hint.textContent = 'Sends a push notification to this device.';
+      picker.appendChild(hint);
     }
     picker.appendChild(feedback);
     // Cancel / remove alert option
     const cancelBtn = document.createElement('button');
     cancelBtn.className = 'alert-picker-cancel';
     cancelBtn.hidden = !current;
-    cancelBtn.textContent = 'Remove reminder';
+    cancelBtn.textContent = 'Turn off';
+    cancelBtn.setAttribute('aria-label', 'Remove reminder');
     cancelBtn.type = 'button';
     cancelBtn.addEventListener('click', async () => {
       const saved = loadAlerts()[trip];
@@ -228,15 +229,6 @@
     });
     picker.appendChild(cancelBtn);
 
-    const dismissBtn = document.createElement('button');
-    dismissBtn.type = 'button';
-    dismissBtn.className = 'alert-picker-dismiss';
-    dismissBtn.textContent = 'Close';
-    dismissBtn.addEventListener('click', () => close());
-    picker.appendChild(dismissBtn);
-
-    // Append to body with fixed positioning so overflow:hidden on parent cards
-    // doesn't clip the picker on mobile.
     const listeners = new AbortController();
     const options = {signal: listeners.signal};
     function close(restoreFocus = true) {
@@ -248,55 +240,46 @@
       if (restoreFocus && !openPicker) btn.focus({preventScroll: true});
     }
 
-    function position() {
-      const rect = btn.getBoundingClientRect();
-      const {width, height} = picker.getBoundingClientRect();
-      const below = rect.bottom + 4;
-      const top = below + height <= window.innerHeight - 8 ? below : rect.top - height - 4;
-      picker.style.left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8)) + 'px';
-      picker.style.top = Math.max(8, Math.min(top, window.innerHeight - height - 8)) + 'px';
+    // Native details hides its body when collapsed. In both states the editor
+    // belongs directly below the header and above the vessel timeline.
+    function placeEditor() {
+      const row = btn.closest('.sailing-item');
+      if (row.open) row.querySelector('summary').after(picker);
+      else row.after(picker);
     }
-
+    const disclosure = new MutationObserver(placeEditor);
+    function observeRow() {
+      disclosure.disconnect();
+      disclosure.observe(btn.closest('.sailing-item'), {attributes: true, attributeFilter: ['open']});
+      placeEditor();
+    }
+    listeners.signal.addEventListener('abort', () => disclosure.disconnect(), {once: true});
     openPicker = {button: btn, close};
     btn.setAttribute('aria-expanded', 'true');
     btn.setAttribute('aria-controls', picker.id);
-    picker.style.position = 'fixed';
-    picker.style.maxHeight = 'calc(100dvh - 16px)';
-    picker.style.overflowY = 'auto';
-    document.body.appendChild(picker);
-    position();
-    if (needsHomeScreen() || ended) dismissBtn.focus({preventScroll: true});
-    else {
-      input.focus({preventScroll: true});
+    observeRow();
+    if (!needsHomeScreen() && !ended) {
+      if (kind === 'arrival') input.focus({preventScroll: true});
       preflight();
     }
-
-    window.addEventListener('resize', position, options);
-    window.addEventListener('scroll', position, {...options, capture: true});
-    document.addEventListener('pointerdown', e => {
-      if (!picker.contains(e.target) && !btn.contains(e.target)) close(false);
-    }, options);
     picker.addEventListener('keydown', e => {
       if (e.key === 'Escape') {
         e.preventDefault();
         close();
       }
     });
-    document.addEventListener('focusin', e => {
-      if (!picker.contains(e.target) && !btn.contains(e.target)) close(false);
-    }, options);
     // The board replaces the trigger on refresh; keep the open form and its draft.
     const reconnectTrigger = () => {
       if (btn.isConnected) return;
       const replacement = Array.from(document.querySelectorAll('.sailing-item')).find(row =>
-        row.dataset.vessel === vesselName && row.dataset.departure === departure && row.dataset.terminal === terminal
+        row.dataset.trip === trip
       )?.querySelector('.alert-btn:not(.report-btn)');
       if (!replacement || replacement.closest('.sailing-item').dataset.alertState !== item.dataset.alertState) return close(false);
       btn = replacement;
       openPicker.button = btn;
       btn.setAttribute('aria-expanded', 'true');
       btn.setAttribute('aria-controls', picker.id);
-      position();
+      observeRow();
     };
     document.addEventListener('htmx:afterSwap', reconnectTrigger, options);
     document.addEventListener('nextferry:rows-updated', reconnectTrigger, options);
@@ -308,18 +291,18 @@
     const alerts = loadAlerts();
     updateReminderList(alerts);
     document.querySelectorAll('.sailing-item').forEach((item) => {
-      const vessel = item.dataset.vessel;
       const departure = item.dataset.departure;
       const btn = item.querySelector('.alert-btn:not(.report-btn)');
-      if (!btn || !vessel || !departure) return;
+      if (!btn || !departure) return;
 
       const saved = alerts[item.dataset.trip];
-      const ended = ['docked', 'ended'].includes(item.dataset.alertState);
+      const ended = item.dataset.alertState === 'ended';
       btn.hidden = ended && !saved;
       btn.classList.toggle('alert-active', Boolean(saved));
       const label = !saved ? 'Remind me' : ended ? 'Reminder ended · manage' : saved.pending || !saved.minutes ? 'Check reminder'
-        : 'Reminder on · ' + saved.minutes + ' min before docking';
-      btn.querySelector('.alert-btn-label').textContent = label;
+        : saved.kind === 'departure' ? 'Reminder on · when this sailing departs' : 'Reminder on · ' + saved.minutes + ' min before docking';
+      btn.querySelector('.alert-btn-label').textContent = saved && !saved.pending && saved.kind !== 'departure' && saved.minutes ? saved.minutes + ' min' : '';
+      btn.setAttribute('aria-label', label);
       btn.title = label;
       btn.setAttribute('aria-haspopup', 'dialog');
       btn.setAttribute('aria-expanded', String(openPicker?.button === btn));
@@ -365,7 +348,7 @@
           list.querySelector('[role="status"]').textContent = 'Could not confirm removal. Check your connection and try again.';
         } finally { busy.delete(trip); remove.disabled = false; }
       };
-      li.append(link, saved.pending || !saved.minutes ? ' · Check status' : ' · ' + saved.minutes + ' min before docking', remove);
+      li.append(link, saved.pending || !saved.minutes ? ' · Check status' : saved.kind === 'departure' ? ' · On departure' : ' · ' + saved.minutes + ' min before docking', remove);
       ul.appendChild(li);
     }
   }

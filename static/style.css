@@ -1041,3 +1041,12 @@ header h1 { font-size: var(--text-base); color: var(--ocean-deep); letter-spacin
 .space-legend::before { content: ""; display: inline-block; width: 12px; margin-right: 4px; vertical-align: middle; border-top: 2px solid #256493; }
 .space-legend.projection::before { border-top: 2px dashed #a6470a; }
 .space-figure small { display: block; color: #526577; font-size: .76rem; line-height: 1.4; }
+.sailing-summary .alert-btn[hidden], .alert-picker [hidden] { display: none; }
+.sailing-summary .alert-btn { min-height: 44px; color: var(--ocean-deep); }
+.sailing-summary .alert-active { background: var(--wave-foam); border-color: var(--ocean-surface); }
+.alert-picker { width: min(21rem, calc(100vw - 16px)); }
+.alert-picker p, .alert-picker > a { margin: .65rem 1rem; font-size: .875rem; line-height: 1.4; }
+.alert-picker p:empty { display: none; }
+.reminder-list { margin: .75rem auto; padding: 0 1rem; max-width: 48rem; }
+.reminder-list li { margin: .5rem 0; }
+.reminder-list button { margin-inline-start: .6rem; min-height: 44px; }

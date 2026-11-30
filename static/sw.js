@@ -27,7 +27,7 @@ self.addEventListener('push', event => {
   event.waitUntil((async () => {
     await self.registration.showNotification(message.title, {
       body: message.body, icon: '/static/icons/icon-192.png',
-      badge: '/static/icons/icon-192.png', tag: message.tag
+      badge: '/static/icons/icon-192.png', tag: message.tag, data: {trip: message.trip}
     });
     for (const client of await self.clients.matchAll({type: 'window'}))
       client.postMessage({type: 'arrival-alert-sent', trip: message.trip});
@@ -36,16 +36,18 @@ self.addEventListener('push', event => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  event.waitUntil(
-    clients.matchAll({ type: 'window' }).then((clientList) => {
-      for (const client of clientList) {
-        if (client.url.includes('/') && 'focus' in client) {
-          return client.focus();
-        }
-      }
-      return clients.openWindow('/');
-    })
-  );
+  const trip = event.notification.data?.trip;
+  const target = new URL('/', self.location.origin);
+  if (/^\d+-\d+-\d{10}$/.test(trip)) target.searchParams.set('trip', trip);
+  event.waitUntil((async () => {
+    const windows = await clients.matchAll({type: 'window'});
+    const existing = windows.find(client => client.url === target.href) || windows[0];
+    if (existing) {
+      const landed = existing.url === target.href ? existing : await existing.navigate(target.href);
+      if (landed) return landed.focus();
+    }
+    return clients.openWindow(target.href);
+  })());
 });
 
 self.addEventListener('fetch', (event) => {

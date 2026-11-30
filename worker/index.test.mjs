@@ -208,8 +208,11 @@ test("scopes private alert registration, update and deletion to a bearer handle"
   const origin = "https://example.com";
   const trip = "3-7-1800000000";
   const records = new Map();
+  const sailing = {state: "waiting"};
   const env = {LIVE_BUCKET: {
-    get: async () => ({json: async () => ({generated_at: new Date().toISOString(), push_key: "public", alert_trips: {[trip]: {}}})}),
+    get: async key => key === "live/meta.json"
+      ? {json: async () => ({generated_at: new Date().toISOString(), push_key: "public", alert_trips: {[trip]: sailing}})}
+      : records.get(key) ? {size: records.get(key).length, json: async () => JSON.parse(records.get(key))} : null,
     put: (key, value) => records.set(key, value), head: key => records.has(key) ? {size: records.get(key).length} : null, delete: key => records.delete(key)
   }};
   const data = {action: "set", trip, handle: crypto.randomUUID(), minutes: 10, subscription: {
@@ -224,9 +227,18 @@ test("scopes private alert registration, update and deletion to a bearer handle"
   assert.equal((await send({})).status, 200);
   assert.equal((await send({minutes: 5})).status, 200);
   assert.equal(records.size, 1);
-  assert.equal((await send({action: "status"})).status, 200);
+  assert.deepEqual(await (await send({action: "status"})).json(), {minutes: 5});
+  sailing.state = "docked";
+  assert.equal((await send({})).status, 409);
   assert.equal(JSON.parse(records.get(`private-alerts/live/${trip}/${data.handle}`)).minutes, 5);
   assert.equal((await send({action: "status", handle: crypto.randomUUID()})).status, 404);
   assert.equal((await send({action: "remove"})).status, 200);
   assert.equal(records.size, 0);
+});
+
+test("home screen installation preserves the selected sailing and app identity", async () => {
+  const env = {ASSETS: {fetch: async () => Response.json({name: "Next Ferry", start_url: "/"})}};
+  const trip = "3-7-1800000000";
+  const response = await worker.fetch(new Request("https://example.com/api/reminder-manifest?trip=" + trip), env);
+  assert.deepEqual(await response.json(), {name: "Next Ferry", id: "/", start_url: "/?reminder=" + trip});
 });

@@ -122,6 +122,17 @@ export default {
       return handlePredictionReport(request);
     }
 
+    if (pathname === "/api/reminder-manifest" && request.method === "GET") {
+      const trip = url.searchParams.get("trip");
+      if (trip && /^\d{1,4}-\d{1,4}-\d{10}$/.test(trip)) {
+        const asset = await env.ASSETS.fetch(new URL("/static/manifest.json", url));
+        if (!asset.ok) return asset;
+        const manifest = await asset.json();
+        return Response.json({...manifest, id: "/", start_url: "/?reminder=" + trip},
+          {headers: {"cache-control": "no-store", "content-type": "application/manifest+json"}});
+      }
+    }
+
     if (pathname === "/sw.js") {
       const response = await env.ASSETS.fetch(request);
       const headers = new Headers(response.headers);

@@ -4,6 +4,7 @@ import base64
 import json
 import logging
 from contextlib import closing
+from datetime import datetime
 from hashlib import sha256
 
 from botocore.exceptions import ClientError
@@ -12,6 +13,8 @@ from py_vapid import Vapid
 from pywebpush import WebPushException, webpush
 
 from .database import get_connection
+from .replay import PT
+from .utils import string_format_time
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +59,11 @@ def dispatch(publisher, key, meta, now):
             if expired:
                 client.delete_object(**target)
                 continue
-            if not eta or entry["Size"] == 0:
+            if (
+                trips.get(trip, {}).get("state") in ("docked", "ended")
+                or not eta
+                or entry["Size"] == 0
+            ):
                 continue
             try:
                 obj = client.get_object(**target)
@@ -69,9 +76,13 @@ def dispatch(publisher, key, meta, now):
                     continue
                 sailing = trips[trip]
                 tag = sha256(handle.encode()).hexdigest()[:24]
+                scheduled = string_format_time(
+                    datetime.fromtimestamp(int(trip.split("-")[-1]), PT)
+                )
+                dock_time = string_format_time(datetime.fromtimestamp(eta, PT))
                 payload = {
                     "title": f"{sailing['vessel']} approaching {sailing['terminal']}",
-                    "body": f"Expected at the dock in about {max(1, round(remaining / 60))} min.",
+                    "body": f"{scheduled} sailing to {sailing['destination']}. Expected at the dock at {dock_time} (about {max(1, round(remaining / 60))} min).",
                     "tag": tag,
                     "trip": trip,
                     "expires": eta,

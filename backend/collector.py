@@ -192,6 +192,8 @@ def _collect_cycle(persist_history, interval_override=None):
             "alert_trips": {
                 sailing["alert_trip"]: {
                     "eta": sailing["alert_eta"],
+                    "state": sailing["alert_state"],
+                    "destination": schedule["arriving_terminal_name"],
                     "vessel": sailing["vessel_name"],
                     "terminal": schedule["departing_terminal_name"],
                 }

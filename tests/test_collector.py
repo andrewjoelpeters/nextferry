@@ -315,6 +315,23 @@ def test_alert_targets_only_immediate_inbound_return(replay_collector):
     )
 
 
+def test_arrival_reminder_distinguishes_boarding_dock_from_previous_terminal(
+    replay_collector,
+):
+    from tests.scenarios import scenario_at_dock_overdue
+
+    replay_collector.write_text(json.dumps(scenario_at_dock_overdue()))
+    replay.activate_replay(str(replay_collector))
+    trips = collect_once(persist_history=False)["meta.json"]["alert_trips"].values()
+    assert any(
+        row["state"] == "docked" and row["terminal"] == "Seattle" for row in trips
+    )
+    assert any(
+        row["state"] == "waiting" and row["terminal"] == "Bainbridge Island"
+        for row in trips
+    )
+
+
 def test_push_identity_survives_restart(replay_collector):
     from backend.arrival_alerts import public_key, signing_key
 
@@ -343,6 +360,7 @@ def test_alert_retry_expiry_and_late_reassigned_sailing(monkeypatch):
     publisher = SimpleNamespace(client=client, prefix="live", bucket="test")
     sailing = {
         "vessel": "Replacement",
+        "destination": "Seattle",
         "terminal": "Bainbridge Island",
         "eta": now + 601,
     }
@@ -361,6 +379,8 @@ def test_alert_retry_expiry_and_late_reassigned_sailing(monkeypatch):
         json.loads(options["data"])["title"]
         == "Replacement approaching Bainbridge Island"
     )
+    assert "sailing to Seattle" in json.loads(options["data"])["body"]
+    assert "at the dock at" in json.loads(options["data"])["body"]
     client.put_object.assert_called_once_with(
         Bucket="test", Key=name, Body=b"", IfMatch="v1"
     )

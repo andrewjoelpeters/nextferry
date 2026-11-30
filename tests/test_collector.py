@@ -384,8 +384,21 @@ def test_alert_retry_expiry_and_late_reassigned_sailing(monkeypatch):
     client.put_object.assert_called_once_with(
         Bucket="test", Key=name, Body=b"", IfMatch="v1"
     )
-    objects[0]["Size"] = 0
+    # Arrival registrations keep their original meaning after docking.
+    sailing.update(state="ended", departed_at=now - 30, eta=None)
     dispatch(publisher, None, meta, lambda: now)
     assert sender.call_count == 2
+    body = json.dumps({"kind": "departure", "minutes": 10, "subscription": {}}).encode()
+    sender.side_effect = None
+    dispatch(publisher, None, meta, lambda: now)
+    departure = sender.call_args.kwargs
+    assert sender.call_count == 3
+    assert json.loads(departure["data"])["title"] == "Departed Bainbridge Island"
+    assert departure["ttl"] == 270
+    dispatch(publisher, None, meta, lambda: now + 300)
+    assert sender.call_count == 3
+    objects[0]["Size"] = 0
+    dispatch(publisher, None, meta, lambda: now)
+    assert sender.call_count == 3
     dispatch(publisher, None, meta, lambda: now + 86400)
     client.delete_object.assert_called_once_with(Bucket="test", Key=name)

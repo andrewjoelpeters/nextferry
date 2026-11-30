@@ -53,17 +53,15 @@ def dispatch(publisher, key, meta, now):
         for entry in page.get("Contents", []):
             name = entry["Key"]
             trip, handle = name.removeprefix(prefix).split("/")
-            eta = trips.get(trip, {}).get("eta")
+            sailing = trips.get(trip, {})
+            eta = sailing.get("eta")
+            departed_at = sailing.get("departed_at")
             expired = int(trip.split("-")[-1]) + 86400 < now()
             target = {"Bucket": bucket, "Key": name}
             if expired:
                 client.delete_object(**target)
                 continue
-            if (
-                trips.get(trip, {}).get("state") in ("docked", "ended")
-                or not eta
-                or entry["Size"] == 0
-            ):
+            if not (eta or departed_at) or entry["Size"] == 0:
                 continue
             try:
                 obj = client.get_object(**target)
@@ -71,21 +69,36 @@ def dispatch(publisher, key, meta, now):
                 if not body:
                     continue
                 alert = json.loads(body)
-                remaining = int(eta - now())
-                if remaining <= 0 or remaining > alert["minutes"] * 60:
-                    continue
-                sailing = trips[trip]
-                tag = sha256(handle.encode()).hexdigest()[:24]
                 scheduled = string_format_time(
                     datetime.fromtimestamp(int(trip.split("-")[-1]), PT)
                 )
-                dock_time = string_format_time(datetime.fromtimestamp(eta, PT))
+                if alert.get("kind") == "departure":
+                    if not departed_at or not 0 <= now() - departed_at < 300:
+                        continue
+                    expires = departed_at + 300
+                    title = f"Departed {sailing['terminal']}"
+                    stamp = string_format_time(datetime.fromtimestamp(departed_at, PT))
+                    message = f"The {scheduled} sailing to {sailing['destination']} left the dock at {stamp}."
+                else:
+                    if (
+                        not eta
+                        or sailing.get("state") in ("docked", "ended")
+                        or not 0 < eta - now() <= alert["minutes"] * 60
+                    ):
+                        continue
+                    expires = eta
+                    vessel = sailing.get("vessel") or "Ferry"
+                    title = f"{vessel} approaching {sailing['terminal']}"
+                    dock_time = string_format_time(datetime.fromtimestamp(eta, PT))
+                    message = f"{scheduled} sailing to {sailing['destination']}. Expected at the dock at {dock_time} (about {max(1, round((eta - now()) / 60))} min)."
+                remaining = max(1, int(expires - now()))
+                tag = sha256(handle.encode()).hexdigest()[:24]
                 payload = {
-                    "title": f"{sailing['vessel']} approaching {sailing['terminal']}",
-                    "body": f"{scheduled} sailing to {sailing['destination']}. Expected at the dock at {dock_time} (about {max(1, round(remaining / 60))} min).",
+                    "title": title,
+                    "body": message,
                     "tag": tag,
                     "trip": trip,
-                    "expires": eta,
+                    "expires": expires,
                 }
                 try:
                     webpush(

@@ -401,104 +401,6 @@ header h1 { font-size: var(--text-base); color: var(--ocean-deep); letter-spacin
     border-color: #d97706;
 }
 
-/* Alert picker dropdown — uses fixed positioning (set by JS) so it isn't
-   clipped by overflow:hidden on parent card elements on mobile. */
-.alert-picker {
-    background: white;
-    border-radius: var(--md);
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15);
-    z-index: 1000;
-    min-width: 220px;
-    overflow: hidden;
-    border: 1px solid rgba(0, 0, 0, 0.08);
-}
-
-.alert-picker-title {
-    padding: var(--sm) var(--md);
-    font-size: var(--text-xs);
-    font-weight: 600;
-    color: var(--ocean-deep);
-    background: var(--wave-foam);
-    text-align: center;
-}
-
-.alert-picker-form {
-    display: flex;
-    align-items: center;
-    gap: var(--sm);
-    padding: var(--md);
-}
-
-.alert-picker-input {
-    width: 52px;
-    padding: var(--xs) var(--sm);
-    border: 1px solid rgba(0, 0, 0, 0.15);
-    border-radius: 6px;
-    font-size: var(--text-base);
-    font-weight: 600;
-    text-align: center;
-    color: var(--ocean-deep);
-    outline: none;
-}
-
-.alert-picker-input:focus {
-    border-color: var(--ocean-surface);
-    box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.2);
-}
-
-/* Hide number input spinners */
-.alert-picker-input::-webkit-inner-spin-button,
-.alert-picker-input::-webkit-outer-spin-button {
-    -webkit-appearance: none;
-    margin: 0;
-}
-.alert-picker-input[type=number] {
-    -moz-appearance: textfield;
-}
-
-.alert-picker-label {
-    font-size: var(--text-xs);
-    color: var(--deck-gray);
-}
-
-.alert-picker-set {
-    display: block;
-    width: 100%;
-    padding: var(--sm) var(--md);
-    border: none;
-    background: var(--ocean-deep);
-    color: white;
-    font-size: var(--text-sm);
-    font-weight: 600;
-    cursor: pointer;
-    transition: background 0.15s;
-}
-
-.alert-picker-set:hover {
-    background: var(--ocean-surface);
-}
-
-.alert-picker-cancel, .alert-picker-dismiss {
-    display: block;
-    width: 100%;
-    padding: var(--sm) var(--md);
-    border: none;
-    border-top: 1px solid rgba(0, 0, 0, 0.08);
-    background: none;
-    text-align: center;
-    font-size: var(--text-xs);
-    color: var(--danger-red);
-    cursor: pointer;
-    font-weight: 600;
-}
-
-.alert-picker-dismiss { color: var(--deck-gray); }
-.alert-picker button { min-height: 44px; }
-.alert-picker-dismiss:hover { background: var(--wave-foam); }
-.alert-picker-cancel:hover {
-    background: rgba(239, 68, 68, 0.05);
-}
-
 /* Alert toast notification */
 .alert-toast {
     position: fixed;
@@ -990,8 +892,7 @@ header h1 { font-size: var(--text-base); color: var(--ocean-deep); letter-spacin
 .leg-event dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
 .departure-event { font-weight: 650; color: var(--ocean-midnight); }
 /* Keep the disclosure name intact when the same time is visible in its timeline. */
-.sailing-item[open] .departure-clock[data-in-timeline] strong,
-.sailing-item[open] .timeline-arrival {
+.sailing-item[open] .departure-clock[data-in-timeline] strong {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -1041,12 +942,25 @@ header h1 { font-size: var(--text-base); color: var(--ocean-deep); letter-spacin
 .space-legend::before { content: ""; display: inline-block; width: 12px; margin-right: 4px; vertical-align: middle; border-top: 2px solid #256493; }
 .space-legend.projection::before { border-top: 2px dashed #a6470a; }
 .space-figure small { display: block; color: #526577; font-size: .76rem; line-height: 1.4; }
-.sailing-summary .alert-btn[hidden], .alert-picker [hidden] { display: none; }
-.sailing-summary .alert-btn { min-height: 44px; color: var(--ocean-deep); }
-.sailing-summary .alert-active { background: var(--wave-foam); border-color: var(--ocean-surface); }
-.alert-picker { width: min(21rem, calc(100vw - 16px)); }
-.alert-picker p, .alert-picker > a { margin: .65rem 1rem; font-size: .875rem; line-height: 1.4; }
-.alert-picker p:empty { display: none; }
+.sailing-summary .alert-btn[hidden], .reminder-inline [hidden] { display:none; }
+.sailing-row-main:has(.alert-btn) { display:grid; grid-template-columns:minmax(max-content,1fr) 44px auto; gap:.35rem; }
+.sailing-summary .alert-btn { width:44px; height:44px; align-self:center; justify-content:center; flex-direction:column; gap:1px; padding:0; margin:0; border:0; background:transparent; color:var(--ocean-deep); }
+.sailing-summary .alert-btn-label { font-size:.65rem; line-height:1; white-space:nowrap; }
+.sailing-summary .alert-btn-label:empty { display:none; }
+.sailing-summary .alert-active svg { fill:currentColor; }
+.sailing-item:has(+ .reminder-inline) { border-bottom:0; }
+.sailing-item + .reminder-inline { border-bottom:1px solid #d8e3ea; }
+.reminder-inline { background:var(--wave-foam); border-top:1px solid #d8e3ea; padding:.65rem 1rem; color:var(--ocean-midnight); }
+.alert-picker-form { display:flex; align-items:center; gap:.45rem; }
+.alert-picker-form input, .alert-picker-form button { flex-shrink:0; }
+.alert-picker-input { width:3.7rem; min-height:44px; font:inherit; border:1px solid #b8c9d7; border-radius:6px; text-align:center; }
+.alert-picker-label { font-size:.875rem; }
+.reminder-inline button { min-height:44px; cursor:pointer; color:var(--ocean-deep); }
+.alert-picker-set { margin-inline-start:auto; min-width:44px; display:grid; place-items:center; border:1px solid #b8c9d7; border-radius:6px; background:white; }
+.alert-picker-cancel { border:0; background:none; text-decoration:underline; }
+.reminder-inline small { font-size:.75rem; color:var(--deck-gray); }
+.reminder-inline p { margin:.35rem 0; font-size:.875rem; }
+.reminder-inline p:empty { display:none; }
 .reminder-list { margin: .75rem auto; padding: 0 1rem; max-width: 48rem; }
 .reminder-list li { margin: .5rem 0; }
 .reminder-list button { margin-inline-start: .6rem; min-height: 44px; }

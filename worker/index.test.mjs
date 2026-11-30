@@ -227,10 +227,14 @@ test("scopes private alert registration, update and deletion to a bearer handle"
   assert.equal((await send({})).status, 200);
   assert.equal((await send({minutes: 5})).status, 200);
   assert.equal(records.size, 1);
-  assert.deepEqual(await (await send({action: "status"})).json(), {minutes: 5});
+  assert.deepEqual(await (await send({action: "status"})).json(), {minutes: 5, kind: "arrival"});
   sailing.state = "docked";
   assert.equal((await send({})).status, 409);
   assert.equal(JSON.parse(records.get(`private-alerts/live/${trip}/${data.handle}`)).minutes, 5);
+  assert.equal((await send({kind: "departure"})).status, 200);
+  assert.equal((await (await send({action: "status"})).json()).kind, "departure");
+  sailing.state = "ended";
+  assert.equal((await send({kind: "departure"})).status, 409);
   assert.equal((await send({action: "status", handle: crypto.randomUUID()})).status, 404);
   assert.equal((await send({action: "remove"})).status, 200);
   assert.equal(records.size, 0);

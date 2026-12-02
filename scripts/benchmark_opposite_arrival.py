@@ -7,6 +7,7 @@ from bisect import bisect_right
 from collections import defaultdict, namedtuple
 from contextlib import closing
 from datetime import datetime
+from functools import partial
 from itertools import groupby
 from math import ceil
 from pathlib import Path
@@ -19,6 +20,7 @@ from backend.replay import PT
 
 TRAIN_END = int(datetime(2025, 12, 29, 3, tzinfo=PT).timestamp())
 TEST_START = int(datetime(2026, 1, 5, 3, tzinfo=PT).timestamp())
+epoch_sql = partial(zoned_epoch_sql, fractional=True)
 Poll = namedtuple(
     "Poll", "received vessel origin destination dock scheduled eta left name"
 )
@@ -38,9 +40,9 @@ def crossing(poll):
 
 def replay(db):
     polls = db.execute(f"""
-        SELECT {zoned_epoch_sql("collected_at")}, vessel_id, departing_terminal_id,
-               arriving_terminal_id, at_dock, {zoned_epoch_sql("scheduled_departure")},
-               {zoned_epoch_sql("eta")}, {zoned_epoch_sql("left_dock")}, vessel_name
+        SELECT {epoch_sql("collected_at")}, vessel_id, departing_terminal_id,
+               arriving_terminal_id, at_dock, {epoch_sql("scheduled_departure")},
+               {epoch_sql("eta")}, {epoch_sql("left_dock")}, vessel_name
         FROM vessel_snapshots WHERE in_service ORDER BY 1
     """)
     latest = {}
@@ -57,6 +59,13 @@ def replay(db):
             v: next(iter(choices))
             for v, choices in by_vessel.items()
             if len(choices) == 1
+        }
+        ambiguous_routes = {
+            tuple(sorted((poll.origin, poll.destination)))
+            for choices in by_vessel.values()
+            if len(choices) > 1
+            for poll in choices
+            if (poll.origin, poll.destination) in TRACKED_DIRECTIONS
         }
         by_route = defaultdict(list)
         docked = defaultdict(set)
@@ -78,6 +87,7 @@ def replay(db):
                     key
                     and (prior.origin, prior.destination) == pair[::-1]
                     and 0 < stamp - prior.received <= 360
+                    and (key[3] >= TRAIN_END or stamp < TRAIN_END)
                 ):
                     arrivals[key].add(
                         (prior.received, stamp, frozenset(docked[poll.origin]))
@@ -87,9 +97,11 @@ def replay(db):
             key = crossing(poll)
             if key and (stamp < TRAIN_END or key[3] >= TRAIN_END):
                 lefts[key[:4]].add(key[-1])
-            route = by_route[tuple(sorted(pair))]
+            route_key = tuple(sorted(pair))
+            route = by_route[route_key]
             if (
                 not key
+                or route_key in ambiguous_routes
                 or key[:4] in candidates
                 or not poll.eta
                 or not 120 <= poll.eta - stamp <= 600
@@ -208,8 +220,8 @@ def return_cases(db, arrivals):
     """Join the latest public return sailing available by issue, then its outcome."""
     frames = defaultdict(lambda: defaultdict(set))
     for a, b, stamp, scheduled, name in db.execute(f"""
-        SELECT departing_terminal_id, arriving_terminal_id, {zoned_epoch_sql("collected_at")},
-            {zoned_epoch_sql("departure_time")}, vessel_name FROM sailing_space_snapshots
+        SELECT departing_terminal_id, arriving_terminal_id, {epoch_sql("collected_at")},
+            {epoch_sql("departure_time")}, vessel_name FROM sailing_space_snapshots
         """):
         if stamp is not None:
             frame = frames[stamp]
@@ -217,15 +229,19 @@ def return_cases(db, arrivals):
                 frame[a, b].add((scheduled, name))
     stamps = sorted(frames)
     outcomes = defaultdict(set)
+    movements = defaultdict(set)
     for vessel, a, b, scheduled, actual in db.execute(f"""
         SELECT vessel_id, departing_terminal_id, arriving_terminal_id,
-            {zoned_epoch_sql("scheduled_departure")}, {zoned_epoch_sql("left_dock")}
+            {epoch_sql("scheduled_departure")}, {epoch_sql("left_dock")}
         FROM vessel_snapshots WHERE in_service AND NOT at_dock
-        AND {zoned_epoch_sql("left_dock")} <= {zoned_epoch_sql("collected_at")}
+        AND {epoch_sql("left_dock")} <= {epoch_sql("collected_at")}
         """):
+        movements[vessel].add(actual)
         if (a, b) in TRACKED_DIRECTIONS:
             outcomes[vessel, a, b, scheduled].add(actual)
+    movements = {vessel: sorted(times) for vessel, times in movements.items()}
 
+    seen = set()
     for key, issue, eta, late, occupied, name, bracket in arrivals:
         if issue < TEST_START:
             continue
@@ -242,10 +258,16 @@ def return_cases(db, arrivals):
         if not slots:
             continue
         scheduled = min(slots)
-        if sum(t == scheduled for t, _ in frame) != 1:
+        slot = (b, a, scheduled)
+        if slot in seen or sum(t == scheduled for t, _ in frame) != 1:
             continue
         actuals = outcomes[vessel, b, a, scheduled]
         actual = next(iter(actuals)) if len(actuals) == 1 else None
+        times = movements.get(vessel, ())
+        i = bisect_right(times, departed)
+        if actual and i < len(times) and times[i] < actual:
+            continue
+        seen.add(slot)
         if not bracket or not actual or actual < bracket[1]:
             actual = None
         yield (
@@ -254,7 +276,7 @@ def return_cases(db, arrivals):
             issue,
             late,
             occupied,
-            (departed - inbound_schedule) / 60,
+            (departed - inbound_schedule) // 60,
             scheduled,
             actual,
         )

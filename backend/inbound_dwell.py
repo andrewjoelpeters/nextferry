@@ -54,9 +54,10 @@ def features(origin, destination, scheduled, observed, prior):
     )
 
 
-def zoned_epoch_sql(column):
+def zoned_epoch_sql(column, *, fractional=False):
     """SQLite treats legacy bare Pacific timestamps as UTC. Use explicit offsets only."""
-    return f"CASE WHEN substr({column},-6,1) IN ('+','-') OR {column} LIKE '%Z' THEN unixepoch({column}) END"
+    modifier = ", 'subsec'" if fractional else ""
+    return f"CASE WHEN substr({column},-6,1) IN ('+','-') OR {column} LIKE '%Z' THEN unixepoch({column}{modifier}) END"
 
 
 def live_candidate(conn, row):

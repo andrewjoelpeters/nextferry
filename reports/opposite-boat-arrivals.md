@@ -4,10 +4,10 @@ Keep the opposite boat's lateness out of the live departure clock. When the othe
 
 | Public-data holdout | Cases with other boat docked at issue | Current departure rule, MAE | Rule with occupancy adjustment, MAE | More than 5 min early | More than 2 min late |
 |---|---:|---:|---:|---:|---:|
-| Jan 5–Mar 13, 2026 | 48 | ~2.68 min | ~2.44 min | 8 → 6 | 1 → 2 |
-| Jun 19–Jul 3, 2026 | 22 | ~8.70 min | ~8.20 min | 10 → 9 | 2 → 3 |
+| Jan 5–Mar 13, 2026 | 48 | ~2.79 min | ~2.53 min | 9 → 8 | 1 → 2 |
+| Jun 19–Jul 3, 2026 | 20 | ~5.60 min | ~5.20 min | 8 → 7 | 2 → 3 |
 
-The pooled MAEs weight rounded directional results by the number of cases. Across all matched return departures, including the usual case where the other boat was underway, the corresponding MAEs were about 2.08 to 2.09 minutes in winter (2,576 trips) and 3.89 to 3.87 minutes in summer (533 trips). The simpler challenger that uses only the other boat's lateness produced about 2.09 and 3.90 minutes respectively.
+The pooled MAEs weight rounded directional results by the number of cases. Across all matched return departures, including the usual case where the other boat was underway, the corresponding MAEs were about 1.98 minutes for both estimates in winter (2,559 trips) and 2.87 to 2.86 minutes in summer (520 trips). The challenger that uses only the other boat's lateness produced about 1.99 and 2.88 minutes respectively.
 
 ## What the vessel feed can tell us
 
@@ -19,8 +19,8 @@ The occupancy challenger narrowed the mean distance outside the observed arrival
 
 - Use the first paired vessel poll for each crossing where the incoming boat's WSF ETA is 2–10 minutes away. Require exactly two uniquely reported vessels on the route in opposite directions in that poll. The simple lateness feature is five or more minutes after schedule, using actual departure when underway and the issue clock when still docked. The occupancy feature uses the other boat's reported dock status at the destination.
 - Bracket docking by the last consistent underway poll and the first poll showing the vessel docked in the reverse direction. Reject brackets wider than six minutes and conflicting left-dock times. Fit median corrections to the WSF ETA from bracket midpoints before Dec 29, 2025. Require at least 30 examples per group and fall back from each feature to a direction-level correction. Both test periods use the same correction tables.
-- For downstream departure scoring, require a return slot assigned to the same boat in the latest public space snapshot by the issue time. Require a uniquely observed actual departure at or after docking was observed. Pass each version of the arrival ETA into NextFerry's same ETA-to-departure rule. The comparisons do not reproduce every live assignment, alert, or ordering decision across boats.
-- The 70 resolved occupied-return cases across both archives offer limited evidence for rare disruption. The test does not establish accuracy on a two-hour delay, a suspension, or a slip outage. For those cases, use vetted incident timelines and keep simulated berth capacity hypotheses explicit.
+- For downstream departure scoring, require a return slot assigned to the same boat in the latest public space snapshot by the issue time. Use the first eligible issue per directional return slot. Require a uniquely observed actual departure at or after docking was observed and reject assignments with intervening reported departures. Missing or ambiguous return assignments limit the sample. Floor the incoming vessel’s delay to whole minutes as production does. Pass each version of the arrival ETA into NextFerry's same ETA-to-departure rule. The comparisons do not reproduce every live assignment, alert, or ordering decision across boats.
+- The 68 resolved occupied-return cases across both archives offer limited evidence for rare disruption. The test does not establish accuracy on a two-hour delay, a suspension, or a slip outage. For those cases, use vetted incident timelines and keep simulated berth capacity hypotheses explicit.
 
 ```sh
 uv run python -m scripts.benchmark_opposite_arrival /path/to/seasonal.db \
@@ -28,3 +28,8 @@ uv run python -m scripts.benchmark_opposite_arrival /path/to/seasonal.db \
 ```
 
 Build the seasonal database using the [public archive index](seasonal-archive-validation.md).
+
+
+## Additional departure labels for disruption review
+
+The official VesselWatch history download returned 24 rows for Wenatchee on November 29, 2026, with vessel, direction, scheduled and actual departures, estimated arrival, and date. The download lacks a receipt timestamp for each ETA. Use it to verify the final sequence of operated trips and cross-check long delays, alongside separately timestamped alert history. [WSF VesselWatch history download](https://wsdot.com/Ferries/VesselWatch/VesselWatchHis.aspx)

@@ -12,11 +12,11 @@ from pathlib import Path
 
 from backend.config import TRACKED_DIRECTIONS
 from backend.delay_fill_shadow import (
-    EARLY_WARNING_MARGIN,
     EARLY_WARNING_VERSION,
-    FORECAST_WINDOW,
     LEAD_SECONDS,
     VERSION,
+    early_fill_warning,
+    shadow_points,
 )
 from backend.replay import PT
 from backend.timetable_coverage import MAX_FORECAST_AGE
@@ -353,10 +353,10 @@ def score(db, start, end):
                 vessel,
                 row["capacity"],
             )
-        early = inputs.get("early_fill_warning")
+        early_counts = early_warning_counts(inputs, row, receipt, label)
         for group in groups:
             tally(group, calls, probabilities, label)
-            tally_early_warning(group["early_fill_warning"], early, row, receipt, label)
+            group["early_fill_warning"].update(early_counts)
     return dict(
         version=VERSION,
         lead_minutes=LEAD_SECONDS // 60,
@@ -388,27 +388,34 @@ def count(groups, name):
         group["counts"][name] += 1
 
 
-def tally_early_warning(counts, early, row, receipt, label):
-    if not early or early.get("version") != EARLY_WARNING_VERSION:
-        return
-    counts["evaluated"] += 1
-    warning = early.get("warning")
-    if warning is None:
-        return
-    fill = warning.get("fill")
+def early_warning_counts(inputs, row, receipt, label):
+    early = inputs.get("early_fill_warning")
+    if early is None:
+        return {}
     departure = row.get("departure")
-    if (
-        row["state"] != "unknown"
-        or row.get("evidence", {}).get("reason") != "outside_room_forecast_window"
-        or type(fill) is not int
+    if not isinstance(early, dict) or (
+        early.get("version") != EARLY_WARNING_VERSION
+        or "warning" not in early
         or type(departure) is not int
-        or not LEAD_SECONDS < departure - int(receipt) <= FORECAST_WINDOW
-        or not int(receipt) <= fill <= departure - EARLY_WARNING_MARGIN
+        or "points" not in row
+        or "breaks" not in row
     ):
-        counts["lineage_mismatch"] += 1
-        return
-    counts["added"] += 1
-    counts[label if label in ("reported_zero", "observed_space") else "unresolved"] += 1
+        return {"lineage_mismatch": 1}
+    points = shadow_points(row, int(receipt))
+    warning = None
+    if row["state"] == "unknown":
+        warning = early_fill_warning(
+            points, int(receipt), departure, row.get("evidence", {}).get("reason")
+        )
+    if (
+        inputs.get("points") != [list(point) for point in points]
+        or early["warning"] != warning
+    ):
+        return {"lineage_mismatch": 1}
+    if warning is None:
+        return {"evaluated": 1}
+    outcome = label if label in ("reported_zero", "observed_space") else "unresolved"
+    return {"evaluated": 1, "added": 1, outcome: 1}
 
 
 def tally(group, calls, probabilities, label):

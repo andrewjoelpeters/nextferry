@@ -131,7 +131,7 @@ def shadow_points(row, receipt):
     return list(reversed(kept))
 
 
-def early_fill_warning(points, issue, departure, reason):
+def early_fill_projection(points, issue, departure, reason):
     if reason != "outside_room_forecast_window" or not (
         LEAD_SECONDS < departure - issue <= FORECAST_WINDOW
     ):
@@ -142,8 +142,15 @@ def early_fill_warning(points, issue, departure, reason):
         if issue - LEAD_SECONDS <= stamp <= issue
     ]
     state, fill, evidence = forecast_with_evidence(recent, issue, departure)
-    if state == "filling" and fill <= departure - EARLY_WARNING_MARGIN:
+    if state == "filling":
         return dict(fill=fill, evidence=evidence)
+    return None
+
+
+def early_fill_warning(points, issue, departure, reason):
+    projection = early_fill_projection(points, issue, departure, reason)
+    if projection and projection["fill"] <= departure - EARLY_WARNING_MARGIN:
+        return projection
     return None
 
 

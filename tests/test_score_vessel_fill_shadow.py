@@ -6,9 +6,15 @@ from itertools import product
 import pytest
 
 from backend.database import get_connection, init_db
-from backend.delay_fill_shadow import EARLY_WARNING_VERSION, VERSION
+from backend.delay_fill_shadow import (
+    EARLY_WARNING_VERSION,
+    VERSION,
+    early_fill_warning,
+    shadow_points,
+)
 from backend.drive_on import save_replay
 from scripts.score_vessel_fill_shadow import (
+    early_warning_counts,
     fill_evidence,
     new_group,
     score,
@@ -140,11 +146,22 @@ def test_new_early_warning_keeps_resolved_and_unresolved_outcomes_distinct(db):
     for offset, final in ((1800, 0), (3600, 7), (5400, None)):
         scheduled = BASE + offset
         issued = scheduled - 960
-        initial = row(issued, scheduled, 60, "unknown")
+        initial = row(issued, scheduled, 48, "unknown")
+        reason = "outside_room_forecast_window"
         initial.update(
             departure=scheduled,
-            evidence={"reason": "outside_room_forecast_window"},
+            evidence={"reason": reason},
+            points=[
+                (issued - 902, 100),
+                (issued - 602, 88),
+                (issued - 302, 68),
+                (issued, 48),
+            ],
+            breaks=[],
         )
+        points = shadow_points(initial, issued - 2)
+        warning = early_fill_warning(points, issued - 2, scheduled, reason)
+        assert warning
         archive(db, issued + 0.5, [initial], received=issued - 2)
         shadow(
             db,
@@ -152,11 +169,30 @@ def test_new_early_warning_keeps_resolved_and_unresolved_outcomes_distinct(db):
             issued - 2,
             initial,
             0.05,
+            points=points,
             early_fill_warning={
                 "version": EARLY_WARNING_VERSION,
-                "warning": {"fill": scheduled - 130},
+                "warning": warning,
             },
         )
+        assert early_warning_counts(
+            {
+                "points": [list(point) for point in points],
+                "early_fill_warning": {
+                    "version": EARLY_WARNING_VERSION,
+                    "warning": {"fill": scheduled - 130},
+                },
+            },
+            initial,
+            issued - 2,
+            "reported_zero",
+        ) == {"lineage_mismatch": 1}
+        assert early_warning_counts(
+            {"early_fill_warning": {"version": EARLY_WARNING_VERSION}},
+            initial,
+            issued - 2,
+            "reported_zero",
+        ) == {"lineage_mismatch": 1}
         if final is not None:
             for interval, count in ((300, 30), (600, 15), (900, final)):
                 t = issued + interval

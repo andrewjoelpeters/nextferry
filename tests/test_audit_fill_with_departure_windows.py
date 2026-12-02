@@ -60,7 +60,13 @@ def test_report_after_cutoff_does_not_become_a_forecast_input():
     assert assess(frames, CUTOFF, SCHEDULED, 900, 1200) == ("no_timely_count", None)
 
     frames = [*HISTORY, observed(CUTOFF, 0)]
-    assert assess(frames, CUTOFF, SCHEDULED, 900, 1200) == ("reported_zero", "filling")
+    assert assess(frames, CUTOFF, SCHEDULED, 900, 1200) == (
+        "uncertain_issue_receipt",
+        "filling",
+    )
+    assert assess(
+        [*HISTORY, observed(CUTOFF + 1, 0)], CUTOFF, SCHEDULED, 900, 1200
+    ) == ("reported_zero", "filling")
 
 
 def test_capture_join_keeps_empty_polls_and_reports_point_sensitivity(tmp_path):
@@ -113,3 +119,18 @@ def test_only_position_supported_indexed_clocks_can_be_used_for_validation(tmp_p
     assert list(supported_windows(source)) == [
         dict(rows[0], docked_at=200, outbound_at=300)
     ]
+
+
+def test_starting_count_must_be_fresh_at_earliest_possible_receipt():
+    assert (
+        assess(
+            [observed(CUTOFF - 180, 10), observed(800, 0)], CUTOFF, SCHEDULED, 900, 1200
+        )[0]
+        == "reported_zero"
+    )
+    assert (
+        assess(
+            [observed(CUTOFF - 181, 10), observed(800, 0)], CUTOFF, SCHEDULED, 900, 1200
+        )[0]
+        == "no_timely_count"
+    )

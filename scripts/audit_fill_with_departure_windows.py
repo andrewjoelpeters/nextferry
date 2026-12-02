@@ -43,7 +43,7 @@ def assess(frames, cutoff, scheduled, lower, upper):
         capacity = deck if state == "reported" else None
         if state == "reported":
             points.append((stamp + 1, remaining))
-    if not points or cutoff - points[-1][0] > 180:
+    if not points or cutoff - (points[-1][0] - 1) > 180:
         return "no_timely_count", None
     if points[-1][1] == 0:
         return "already_reported_zero", "full"
@@ -71,6 +71,8 @@ def assess(frames, cutoff, scheduled, lower, upper):
         if state != "reported":
             continue
         if remaining == 0:
+            if stamp <= cutoff:
+                return "uncertain_issue_receipt", call
             if stamp + 1 <= lower:
                 return "reported_zero", call
             return "departure_sensitive", call

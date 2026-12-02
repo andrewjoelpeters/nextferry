@@ -16,16 +16,16 @@ I applied the same test to the **8,222 indexed sailings whose recorded departure
 
 | Minutes before schedule | Resolved using indexed clock | Resolved across the entire window | Positive outcomes requiring exact clock | Zero outcomes requiring exact clock |
 |---|---:|---:|---:|---:|
-| 5 | 1,232 | 111 | 1,028 | 93 |
-| 15 | 1,295 | 209 | 997 | 89 |
-| 30 | 1,319 | 282 | 945 | 92 |
+| 5 | 1,214 | 109 | 1,014 | 91 |
+| 15 | 1,276 | 206 | 982 | 88 |
+| 30 | 1,302 | 281 | 932 | 89 |
 
-All full-window labels agreed with their indexed-clock labels. At the 15-minute cutoff, 1,086 of the 1,295 exact-clock outcomes became unresolved. Almost all of those lost outcomes were positive readings whose freshness did not cover the entire departure window. Only three positive outcomes remained at that lead time. These counts show how the test set changes as timing evidence gets weaker. The selected cohort cannot estimate the app's current false-room rate.
+All full-window labels agreed with their indexed-clock labels. At the 15-minute cutoff, 1,070 of the 1,276 exact-clock outcomes became unresolved. Almost all of those lost outcomes were positive readings whose freshness did not cover the entire departure window. Only three positive outcomes remained at that lead time. These counts show how the test set changes as timing evidence gets weaker. The selected cohort cannot estimate the app's current false-room rate.
 
 ## What counts as evidence
 
 - Use the exact directional scheduled slot, vessel and deck capacity. Reconstruct the slope forecast at 5, 15 and 30 minutes before schedule using only earlier, valid counts. Require a count received within three minutes. A count already at zero has its own category.
-- A valid zero after the cutoff and received in full before the earliest plausible departure establishes a reported fill. A missing count in between leaves the fill time uncertain. A vessel or deck change stops subsequent evidence for the original assignment.
+- A valid zero strictly after the cutoff and received in full before the earliest plausible departure establishes a reported fill. A zero stamped in the cutoff second has ambiguous timing and stays unresolved. A missing count in between leaves the fill time uncertain. A vessel or deck change stops subsequent evidence for the original assignment.
 - A positive call requires unbroken exact positive observations with gaps of at most seven minutes. A positive receipt can support the following 90 seconds. The resulting evidence must cover the whole departure window. Use the full second implied by each receipt filename to avoid treating a same-second response as certainly earlier. Empty terminal responses count as missing evidence.
 - The archive kept up to two future space rows per direction and omitted the display and cancellation flags. These labels measure what the archived tollbooth count reported. They do not establish whether a driver in the upstream queue would get on. The audit writes no production labels.
 

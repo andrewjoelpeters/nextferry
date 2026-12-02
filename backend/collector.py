@@ -39,6 +39,8 @@ from .database import extract_sailing_events, get_connection, get_db_path, init_
 from .delay_fill_shadow import record_delay_fill
 from .departure_positions import record_departure_positions
 from .display_processing import process_routes_for_display
+from .docked_assignment import ARTIFACT as DOCKED_ASSIGNMENT_ARTIFACT
+from .docked_assignment import record_docked_assignment
 from .drive_on import build_outlook, record_outlook, save_replay
 from .drive_on_evaluation import daily_report
 from .live_data import build_ferry_data
@@ -502,6 +504,10 @@ def main(argv: list[str] | None = None) -> None:
                     record_outlook(conn, outlook["sailings"])
                     save_replay(conn, "outlook", outlook["now"], outlook)
                     conn.execute(
+                        "DELETE FROM drive_on_replays WHERE artifact=? AND observed=?",
+                        (DOCKED_ASSIGNMENT_ARTIFACT, outlook["now"]),
+                    )
+                    conn.execute(
                         "DELETE FROM delay_fill_shadow WHERE observed=?",
                         (outlook["now"],),
                     )
@@ -529,6 +535,17 @@ def main(argv: list[str] | None = None) -> None:
                             logger.exception("Vessel-aware fill shadow log failed")
                         finally:
                             conn.execute("RELEASE delay_fill")
+                        positions, received, _, generated = delay_inputs
+                        conn.execute("SAVEPOINT docked_assignment")
+                        try:
+                            record_docked_assignment(
+                                conn, outlook, positions, received, generated
+                            )
+                        except Exception:
+                            conn.execute("ROLLBACK TO docked_assignment")
+                            logger.exception("Kingston assignment shadow log failed")
+                        finally:
+                            conn.execute("RELEASE docked_assignment")
             if history_written:
                 try:
                     extract_sailing_events()

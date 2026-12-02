@@ -49,4 +49,6 @@ uv run python -m scripts.forecast_health /path/to/backtests \
 
 These readiness checks require at least one resolved comparison on the final requested day. For the departure candidate, inspect `scored_changed` separately. A healthy day can have no changes. For drive-on, read the issued room-call counts, supported outcomes and saved room calls missing a shadow pair alongside the rate. Follow the [departure replay](inbound-position-eta.md) and [fill scorecard](vessel-aware-fill-scorecard.md) for scoring definitions and failure examples.
 
+Use the [Kingston assignment shadow report](kingston-assignment-shadow.md) to check whether valid live issues expose uncertainty about the listed vessel.
+
 The historical replay and deployment health checks cover different things. Judge live accuracy on matched future service days, with separate disruption slices, observed baseline misses, and at least baseline answer coverage. Keep experimental forecasts in shadow while the evidence is sparse.

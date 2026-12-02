@@ -1,5 +1,6 @@
 import logging
 import os
+from collections import Counter
 
 import requests
 from dotenv import load_dotenv
@@ -36,7 +37,11 @@ def get_vessel_positions() -> list[Vessel]:
         except requests.exceptions.RequestException as e:
             raise Exception(f"Request failed: {str(e)}") from e
 
-    return [Vessel(**ferry) for ferry in data if ferry.get("InService")]
+    identities = Counter(str(row.get("VesselID")) for row in data)
+    vessels = [Vessel(**row) for row in data if row.get("InService")]
+    for vessel in vessels:
+        vessel._source_identity_ambiguous = identities[str(vessel.vessel_id)] > 1
+    return vessels
 
 
 def get_schedule_today(route_id) -> list[RawDirectionalSchedule]:

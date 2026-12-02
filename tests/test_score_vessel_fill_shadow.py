@@ -6,7 +6,7 @@ from itertools import product
 import pytest
 
 from backend.database import get_connection, init_db
-from backend.delay_fill_shadow import VERSION
+from backend.delay_fill_shadow import EARLY_WARNING_VERSION, VERSION
 from backend.drive_on import save_replay
 from scripts.score_vessel_fill_shadow import (
     fill_evidence,
@@ -48,7 +48,7 @@ def archive(db, generated, rows=(), *, received=None, record_clock=True, today=(
         )
 
 
-def shadow(db, generated, receipt, outlook, vessel_risk):
+def shadow(db, generated, receipt, outlook, vessel_risk, **extra_inputs):
     db.execute(
         """INSERT INTO delay_fill_shadow VALUES(
             ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
@@ -70,7 +70,9 @@ def shadow(db, generated, receipt, outlook, vessel_risk):
             vessel_risk,
             "target_dock",
             None,
-            json.dumps({key: outlook[key] for key in ("remaining", "capacity")}),
+            json.dumps(
+                {key: outlook[key] for key in ("remaining", "capacity")} | extra_inputs
+            ),
         ),
     )
 
@@ -132,6 +134,40 @@ def test_fixed_policies_share_outcomes_and_expose_unpaired_rider_room_calls(db):
     assert result["disagreement"]["saved_only_false_room"] == 1
     assert result["disagreement"]["vessel_only_room"] == 1
     assert result["brier"]["vessel_risk"] == pytest.approx(0.32005)
+
+
+def test_new_early_warning_keeps_resolved_and_unresolved_outcomes_distinct(db):
+    for offset, final in ((1800, 0), (3600, 7), (5400, None)):
+        scheduled = BASE + offset
+        issued = scheduled - 960
+        initial = row(issued, scheduled, 60, "unknown")
+        initial.update(
+            departure=scheduled,
+            evidence={"reason": "outside_room_forecast_window"},
+        )
+        archive(db, issued + 0.5, [initial], received=issued - 2)
+        shadow(
+            db,
+            issued + 0.5,
+            issued - 2,
+            initial,
+            0.05,
+            early_fill_warning={
+                "version": EARLY_WARNING_VERSION,
+                "warning": {"fill": scheduled - 130},
+            },
+        )
+        if final is not None:
+            for interval, count in ((300, 30), (600, 15), (900, final)):
+                t = issued + interval
+                archive(db, t + 0.25, [row(t, scheduled, count)], received=t - 3)
+            departure(db, scheduled, issued + 945.5)
+
+    result = score(db, BASE, BASE + 7200)["total"]
+    assert result["early_fill_warning"] == dict(
+        evaluated=3, added=3, reported_zero=1, observed_space=1, unresolved=1
+    )
+    assert result["policies"]["saved"]["room_calls"] == 0
 
 
 def test_proven_future_issue_does_not_replace_valid_earlier_outlook(db):

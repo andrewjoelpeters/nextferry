@@ -7,12 +7,15 @@ import pytest
 
 from backend.database import get_connection, init_db
 from backend.delay_fill_shadow import (
+    EARLY_WARNING_VERSION,
     VERSION,
+    early_fill_warning,
     frozen_model,
     record_delay_fill,
     shadow_points,
     tree_probability,
 )
+from backend.drive_on import forecast_with_evidence
 
 
 def test_frozen_model_reproduces_an_archived_vessel_score():
@@ -130,3 +133,43 @@ def test_duplicate_or_stale_fleet_data_is_not_a_vessel_assignment(
                 (when,),
             ).fetchone()
             assert tuple(saved) == ("unknown", None)
+
+
+def test_early_fill_shadow_adds_only_a_warning_after_sustained_acceleration(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr("backend.database.get_db_path", lambda: tmp_path / "ferry.db")
+    init_db()
+    row = outlook()
+    issue = row["observed"]
+    points = [
+        (issue + elapsed, count)
+        for elapsed, count in (
+            (-1800, 100),
+            (-1500, 100),
+            (-1200, 100),
+            (-900, 100),
+            (-600, 88),
+            (-300, 68),
+            (0, 48),
+        )
+    ]
+    state, _, evidence = forecast_with_evidence(points, issue, row["departure"])
+    assert state == "unknown"
+    assert early_fill_warning(points, issue, issue + 901, evidence["reason"])
+    assert (
+        early_fill_warning(points, issue, issue + 901, "insufficient_history") is None
+    )
+    assert early_fill_warning(points, issue, issue + 1261, evidence["reason"]) is None
+    slower = [(stamp, count + 4) for stamp, count in points]
+    assert early_fill_warning(slower, issue, issue + 901, evidence["reason"]) is None
+    row.update(state=state, remaining=48, points=points, evidence=evidence)
+    unchanged = json.dumps(row)
+    with closing(get_connection()) as db, db:
+        record_delay_fill(db, [row], [], issue - 5, issue, issue + 0.5)
+        (raw,) = db.execute("SELECT inputs FROM delay_fill_shadow").fetchone()
+    saved = json.loads(raw)["early_fill_warning"]
+    assert saved["version"] == EARLY_WARNING_VERSION
+    assert saved["warning"]["fill"] == issue + 771
+    assert saved["warning"]["evidence"]["readings"] == 4
+    assert json.dumps(row) == unchanged

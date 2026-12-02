@@ -12,6 +12,8 @@ from .fill_risk_shadow import features, preceding_report, probabilities
 VERSION = "vessel-aware-fill-15m-v1"
 LEAD_SECONDS = 15 * 60
 FORECAST_WINDOW = 21 * 60
+EARLY_WARNING_VERSION = "early-fill-warning-v1"
+EARLY_WARNING_MARGIN = 2 * 60
 PHASES = (
     "unknown",
     "target_dock",
@@ -129,6 +131,22 @@ def shadow_points(row, receipt):
     return list(reversed(kept))
 
 
+def early_fill_warning(points, issue, departure, reason):
+    if reason != "outside_room_forecast_window" or not (
+        LEAD_SECONDS < departure - issue <= FORECAST_WINDOW
+    ):
+        return None
+    recent = [
+        (stamp, count)
+        for stamp, count in points
+        if issue - LEAD_SECONDS <= stamp <= issue
+    ]
+    state, fill, evidence = forecast_with_evidence(recent, issue, departure)
+    if state == "filling" and fill <= departure - EARLY_WARNING_MARGIN:
+        return dict(fill=fill, evidence=evidence)
+    return None
+
+
 def fleet_readings(vessels, fleet_received):
     matching = {}
     for vessel in vessels:
@@ -190,6 +208,11 @@ def record_delay_fill(conn, rows, vessels, fleet_received, space_received, gener
             continue
         artifact = frozen_model()
         points = shadow_points(row, receipt)
+        early = None
+        if row["state"] == "unknown":
+            early = early_fill_warning(
+                points, receipt, row["departure"], row.get("evidence", {}).get("reason")
+            )
         widened, _, evidence = forecast_with_evidence(
             points,
             receipt,
@@ -245,6 +268,9 @@ def record_delay_fill(conn, rows, vessels, fleet_received, space_received, gener
                         fleet_source=source,
                         fleet_status=fleet_status,
                         points=points,
+                        early_fill_warning=dict(
+                            version=EARLY_WARNING_VERSION, warning=early
+                        ),
                     ),
                     separators=(",", ":"),
                 ),

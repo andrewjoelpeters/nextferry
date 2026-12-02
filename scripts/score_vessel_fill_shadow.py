@@ -11,7 +11,13 @@ from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 from backend.config import TRACKED_DIRECTIONS
-from backend.delay_fill_shadow import LEAD_SECONDS, VERSION
+from backend.delay_fill_shadow import (
+    EARLY_WARNING_MARGIN,
+    EARLY_WARNING_VERSION,
+    FORECAST_WINDOW,
+    LEAD_SECONDS,
+    VERSION,
+)
 from backend.replay import PT
 from backend.timetable_coverage import MAX_FORECAST_AGE
 
@@ -347,8 +353,10 @@ def score(db, start, end):
                 vessel,
                 row["capacity"],
             )
+        early = inputs.get("early_fill_warning")
         for group in groups:
             tally(group, calls, probabilities, label)
+            tally_early_warning(group["early_fill_warning"], early, row, receipt, label)
     return dict(
         version=VERSION,
         lead_minutes=LEAD_SECONDS // 60,
@@ -371,12 +379,36 @@ def new_group():
         policies={name: Counter() for name in POLICIES},
         disagreement=Counter(),
         unresolved_room_overlap=Counter(),
+        early_fill_warning=Counter(),
     )
 
 
 def count(groups, name):
     for group in groups:
         group["counts"][name] += 1
+
+
+def tally_early_warning(counts, early, row, receipt, label):
+    if not early or early.get("version") != EARLY_WARNING_VERSION:
+        return
+    counts["evaluated"] += 1
+    warning = early.get("warning")
+    if warning is None:
+        return
+    fill = warning.get("fill")
+    departure = row.get("departure")
+    if (
+        row["state"] != "unknown"
+        or row.get("evidence", {}).get("reason") != "outside_room_forecast_window"
+        or type(fill) is not int
+        or type(departure) is not int
+        or not LEAD_SECONDS < departure - int(receipt) <= FORECAST_WINDOW
+        or not int(receipt) <= fill <= departure - EARLY_WARNING_MARGIN
+    ):
+        counts["lineage_mismatch"] += 1
+        return
+    counts["added"] += 1
+    counts[label if label in ("reported_zero", "observed_space") else "unresolved"] += 1
 
 
 def tally(group, calls, probabilities, label):
@@ -485,6 +517,7 @@ def finish(group):
             for name in MODELS
         },
         disagreement=group["disagreement"],
+        early_fill_warning=group["early_fill_warning"],
         saved_room_without_pair=counts["all_saved_room_calls"]
         - policies["saved"]["room_calls"],
     )

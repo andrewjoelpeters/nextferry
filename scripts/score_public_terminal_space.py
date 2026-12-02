@@ -1,0 +1,193 @@
+"""Score observed WSF terminal space against the exact public NextFerry board."""
+
+import argparse
+import json
+from collections import Counter
+from math import isfinite
+from pathlib import Path
+
+from pydantic import ValidationError
+
+from backend.config import TRACKED_DIRECTIONS
+from backend.sailing_space import reported_count as terminal_count
+from backend.sailing_space import space_reports
+from backend.serializers import TerminalSpace
+from scripts.score_public_predictions import reported_count, score
+
+MAX_GAP_SECONDS = 120
+TRACKED_ORIGINS = {origin for origin, _ in TRACKED_DIRECTIONS}
+
+
+def terminal_reports(response):
+    data = response.get("data")
+    if not isinstance(data, list) or response.get("cache_age") not in (None, "0"):
+        return None
+    terminals = []
+    for raw in data:
+        if not isinstance(raw, dict) or type(raw.get("TerminalID")) is not int:
+            return None
+        if raw["TerminalID"] not in TRACKED_ORIGINS:
+            continue
+        try:
+            terminal = TerminalSpace.model_validate(raw, strict=True)
+        except (ValidationError, OverflowError, OSError):
+            return None
+        if any(
+            boat.departure is not None
+            and (boat.departure.utcoffset() is None or boat.departure.microsecond)
+            for boat in terminal.departing_spaces
+        ):
+            return None
+        for boat in terminal.departing_spaces:
+            for arrival in boat.space_for_arrival_terminals:
+                # A default in the rider app is not affirmative evidence of display.
+                if "display_drive_up_space" not in arrival.model_fields_set:
+                    arrival.display_drive_up_space = False
+        terminals.append(terminal)
+    return space_reports(terminals)
+
+
+def clock(value):
+    return type(value) in (int, float) and isfinite(value)
+
+
+def terminal_frames(polls):
+    frames = []
+    for poll in polls:
+        response = poll.get("terminal_space")
+        if response is None:
+            continue
+        started, received = response.get("started"), response.get("received")
+        if clock(started) and clock(received) and started <= received:
+            frames.append((received, started, terminal_reports(response)))
+    return sorted(frames, key=lambda frame: frame[:2])
+
+
+def observed_space(sailing, frames):
+    if sailing["status"] != "scored" or not reported_count(sailing):
+        return dict(status="no_scored_departure_with_reported_deck")
+    if sailing["fill_observation"] == "assignment_conflict":
+        return dict(status="assignment_conflict")
+    if sailing["remaining"] == 0:
+        return dict(status="already_zero_at_cutoff")
+
+    slot = sailing["origin"], sailing["destination"], sailing["scheduled"]
+    cutoff, actual = sailing["cutoff"], sailing["actual_departure"]
+    previous_started = previous_received = cutoff
+    continuous = True
+    last_positive = first_zero = interval = None
+    reopened = False
+    for received, started, reports in frames:
+        if started < cutoff or received >= actual:
+            continue
+        if started < previous_received or received - previous_started > MAX_GAP_SECONDS:
+            continuous, last_positive = False, None
+        previous_started, previous_received = started, received
+        if reports is None or slot not in reports:
+            continuous, last_positive = False, None
+            continue
+        report = reports[slot]
+        if report is None:
+            return dict(status="assignment_conflict")
+        _, boat, arrival = report
+        if (
+            (boat.vessel_id, boat.vessel_name)
+            != (sailing["vessel_id"], sailing["vessel"])
+            or arrival.max_space_count != sailing["capacity"]
+            or boat.is_cancelled
+        ):
+            return dict(status="assignment_conflict")
+        count = terminal_count(boat, arrival)
+        if count is None:
+            continuous, last_positive = False, None
+            continue
+        if count:
+            last_positive = received, count
+            reopened |= first_zero is not None
+        elif first_zero is None:
+            first_zero = received
+            if last_positive is not None:
+                interval = [last_positive[0], received]
+
+    if first_zero is not None:
+        evidence = dict(
+            status="zero_seen_before_departure",
+            first_zero_received=first_zero,
+            positive_seen_after_zero=reopened,
+        )
+        if interval is not None:
+            evidence["observed_transition"] = interval
+            predicted = sailing["predicted_fill"]
+            if sailing["state"] == "filling" and type(predicted) is int:
+                before, after = interval
+                evidence["point_vs_observed_transition"] = (
+                    "early"
+                    if predicted <= before
+                    else "late"
+                    if predicted > after
+                    else "inside"
+                )
+        return evidence
+    if (
+        continuous
+        and last_positive is not None
+        and actual - previous_started <= MAX_GAP_SECONDS
+    ):
+        return dict(
+            status="positive_through_near_departure_read",
+            last_positive_received=last_positive[0],
+            last_positive_count=last_positive[1],
+        )
+    return dict(status="insufficient_terminal_space_coverage")
+
+
+def score_terminal_space(polls, lead):
+    result = score(polls, lead)
+    frames = terminal_frames(polls)
+    coverage, timing = Counter(), Counter()
+    room_calls_with_zero = board_zero_terminal_positive = 0
+    for sailing in result["sailings"]:
+        evidence = (
+            observed_space(sailing, frames)
+            if frames
+            else dict(status="no_terminal_space_capture")
+        )
+        sailing["terminal_space_evidence"] = evidence
+        coverage[evidence["status"]] += 1
+        if value := evidence.get("point_vs_observed_transition"):
+            timing[value] += 1
+        room_calls_with_zero += int(
+            sailing.get("state") == "space"
+            and evidence["status"] == "zero_seen_before_departure"
+        )
+        board_zero_terminal_positive += int(
+            sailing.get("fill_observation") == "zero_seen_before_departure"
+            and evidence["status"] == "positive_through_near_departure_read"
+        )
+    return dict(
+        result,
+        terminal_space_polls=len(frames),
+        usable_terminal_space_polls=sum(
+            reports is not None for _, _, reports in frames
+        ),
+        terminal_space_coverage=coverage,
+        fill_points_vs_observed_transitions=timing,
+        room_calls_with_terminal_zero=room_calls_with_zero,
+        board_zero_with_terminal_positive=board_zero_terminal_positive,
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("capture", type=Path)
+    parser.add_argument("--lead", type=int, choices=(5, 15, 30), default=15)
+    args = parser.parse_args()
+    with args.capture.open() as source:
+        polls = [json.loads(line) for line in source if line.strip()]
+    if len({poll["source"] for poll in polls}) > 1:
+        parser.error("Use a capture from one public endpoint")
+    print(json.dumps(score_terminal_space(polls, args.lead), indent=2))
+
+
+if __name__ == "__main__":
+    main()

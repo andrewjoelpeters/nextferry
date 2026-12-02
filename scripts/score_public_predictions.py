@@ -90,7 +90,7 @@ def departure_clocks(polls):
                 and actual <= observed
                 and 0 <= fleet["received"] - observed <= MAX_POSITION_AGE
             ):
-                events[slot].add((row["VesselName"], actual))
+                events[slot].add((row["VesselID"], row["VesselName"], actual))
                 slots_by_departure[row["VesselID"], actual].add(slot)
     conflicts = {slot for slot, identities in owners.items() if len(identities) > 1}
     for slots in slots_by_departure.values():
@@ -179,6 +179,9 @@ def score(polls, lead):
                 predicted_departure=predicted,
                 state=forecast.get("state"),
                 remaining=forecast.get("remaining"),
+                capacity=forecast.get("capacity"),
+                availability=forecast.get("availability"),
+                predicted_fill=forecast.get("fill"),
             )
             matching_events = events[slot]
             if not vessel or type(predicted) is not int or row["state"] == "cancelled":
@@ -188,7 +191,7 @@ def score(polls, lead):
             elif not matching_events:
                 status = "no_departure_evidence"
             else:
-                actual_vessel, actual = next(iter(matching_events))
+                vessel_id, actual_vessel, actual = next(iter(matching_events))
                 if actual_vessel != vessel:
                     status = "assignment_conflict"
                 elif actual <= cutoff:
@@ -197,6 +200,7 @@ def score(polls, lead):
                     status = "scored"
                     row.update(
                         actual_departure=actual,
+                        vessel_id=vessel_id,
                         forecast_error_seconds=predicted - actual,
                         schedule_error_seconds=slot[2] - actual,
                         fill_observation=fill_observation(

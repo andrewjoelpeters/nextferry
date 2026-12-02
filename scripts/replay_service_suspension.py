@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import sqlite3
+from collections import Counter
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
@@ -34,10 +35,11 @@ def archive_decisions(db, case, cutoff):
     matched = []
     if status == "fresh" and snapshot:
         rows = json.loads(snapshot[1])
+        id_counts = Counter(row["BulletinID"] for row in rows)
         available = {
             (row["BulletinID"], bulletin_digest(row)): row
             for row in rows
-            if not row.get("AllRoutesFlag")
+            if id_counts[row["BulletinID"]] == 1 and not row.get("AllRoutesFlag")
         }
         route_by_terminals = {frozenset(r["terminals"]): r["route_id"] for r in ROUTES}
         for window in case["windows"]:
@@ -47,7 +49,11 @@ def archive_decisions(db, case, cutoff):
             route_id = route_by_terminals.get(
                 frozenset((window["origin"], window["destination"]))
             )
-            if source and route_id in (source.get("AffectedRouteIDs") or []):
+            if (
+                source
+                and route_id is not None
+                and route_id in (source.get("AffectedRouteIDs") or [])
+            ):
                 matched.append(window)
     return dict(
         archive_status=status,

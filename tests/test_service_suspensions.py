@@ -78,6 +78,7 @@ def test_archive_requires_receipt_exact_revision_and_explicit_route(
     case = json.loads(path.read_text())
     bulletin = dict(BulletinID=4, AffectedRouteIDs=[6], AlertFullTitle="Final sailing")
     unrelated = dict(bulletin, AffectedRouteIDs=[5])
+    all_routes = dict(bulletin, AllRoutesFlag=True)
     revised = dict(bulletin, AlertFullTitle="Service restored")
     case["windows"][0].update(bulletin_id=4, bulletin_sha256=bulletin_digest(bulletin))
     wrong_route = dict(
@@ -86,30 +87,64 @@ def test_archive_requires_receipt_exact_revision_and_explicit_route(
             dict(case["windows"][0], bulletin_sha256=bulletin_digest(unrelated)),
         ],
     )
+    systemwide = dict(
+        case,
+        windows=[
+            dict(case["windows"][0], bulletin_sha256=bulletin_digest(all_routes)),
+        ],
+    )
     now_ms = int(cutoff.timestamp() * 1000)
-    clock = iter([(now_ms + i) * 1_000_000 for i in (0, 1000, 2000, 3000, 4000)])
+    clock = iter(
+        [
+            (now_ms + i) * 1_000_000
+            for i in (0, 1000, 2000, 3000, 900000, 901000, 902000)
+        ]
+    )
     monkeypatch.setattr(bulletin_history, "time_ns", lambda: next(clock))
-    payloads = iter([[unrelated], [bulletin], [revised], [bulletin], []])
+    payloads = iter(
+        [
+            [unrelated],
+            [bulletin],
+            [revised],
+            [bulletin],
+            [],
+            [all_routes],
+            [bulletin, revised],
+        ]
+    )
     monkeypatch.setattr(bulletin_history, "fetch_bulletins", lambda: next(payloads))
     archive = tmp_path / "alerts.db"
-    for _ in range(5):
+    for _ in range(7):
         bulletin_history.archive_bulletins(archive)
     with closing(sqlite3.connect(archive)) as db:
         audits = [
             archive_decisions(db, case, cutoff + timedelta(seconds=i))
-            for i in range(-1, 5)
+            for i in (-1, 0, 1, 2, 3, 900, 901, 902)
         ]
         assert archive_decisions(db, wrong_route, cutoff)["matched_windows"] == 0
-        stale = archive_decisions(db, case, cutoff + timedelta(seconds=605))
+        assert (
+            archive_decisions(db, systemwide, cutoff + timedelta(seconds=901))[
+                "matched_windows"
+            ]
+            == 0
+        )
+        assert archive_decisions(db, case, cutoff + timedelta(seconds=603))[
+            "decisions"
+        ][1]["suppressed"]
+        stale = archive_decisions(
+            db, case, cutoff + timedelta(seconds=603, milliseconds=1)
+        )
 
-    assert [r["archive_status"] for r in audits] == ["no_poll"] + ["fresh"] * 5
-    assert [r["matched_windows"] for r in audits] == [0, 0, 1, 0, 1, 0]
+    assert [r["archive_status"] for r in audits] == ["no_poll"] + ["fresh"] * 7
+    assert [r["matched_windows"] for r in audits] == [0, 0, 1, 0, 1, 0, 0, 0]
     assert [r["decisions"][1]["suppressed"] for r in audits] == [
         False,
         False,
         True,
         False,
         True,
+        False,
+        False,
         False,
     ]
     assert stale["archive_status"] == "stale"

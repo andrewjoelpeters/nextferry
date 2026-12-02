@@ -45,7 +45,16 @@ def fill_bracket(rows, issue, first_zero, capacity):
     return None
 
 
-def score(db, lead=15, since=None, source="published", until=None, *, outlooks=None):
+def score(
+    db,
+    lead=15,
+    since=None,
+    source="published",
+    until=None,
+    *,
+    outlooks=None,
+    fill_cases=None,
+):
     events = {}
     conflicting_events = set()
     for a, b, d, v, t in db.execute(
@@ -261,6 +270,8 @@ def score(db, lead=15, since=None, source="published", until=None, *, outlooks=N
             bracket = fill_bracket(rows, t, when, c)
             if bracket:
                 positive, zero = bracket
+                if fill_cases is not None:
+                    fill_cases.append((key, t, fill, positive, zero))
                 counts["fill_time_bracketed"] += 1
                 counts["fill_time_forecast_early"] += int(fill <= positive)
                 counts["fill_time_forecast_late"] += int(fill > zero)

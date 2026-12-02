@@ -402,3 +402,60 @@ def test_alert_retry_expiry_and_late_reassigned_sailing(monkeypatch):
     assert sender.call_count == 3
     dispatch(publisher, None, meta, lambda: now + 86400)
     client.delete_object.assert_called_once_with(Bucket="test", Key=name)
+
+
+@pytest.mark.parametrize("fail_shadow", [False, True])
+def test_collector_isolates_shadow_writes_from_published_outlook(
+    tmp_path, monkeypatch, fail_shadow
+):
+    from contextlib import closing
+
+    from backend import collector
+    from backend.database import get_connection
+    from backend.drive_on import read_replay_artifact
+
+    monkeypatch.delenv("NEXTFERRY_SCENARIO", raising=False)
+    monkeypatch.setattr("backend.database.get_db_path", lambda: tmp_path / "ferry.db")
+    observed = 1795990000
+    row = dict(
+        origin=12,
+        destination=8,
+        scheduled=observed + 1800,
+        vessel="Spokane",
+        observed=observed,
+        remaining=35,
+        capacity=186,
+        departure=observed + 1800,
+        state="unknown",
+        fill=None,
+        version="test",
+        availability="reported",
+    )
+    outlook = {"now": observed, "sailings": [row]}
+    artifacts = {
+        "outlook.json": outlook,
+        "meta.json": {"route_count": 1, "vessel_count": 1},
+    }
+    monkeypatch.setattr(collector, "_collect_cycle", lambda *_: (artifacts, 60, False))
+    if fail_shadow:
+        write_shadow = collector.record_fill_risk
+
+        def write_then_fail(conn, rows):
+            write_shadow(conn, rows)
+            raise RuntimeError("simulated shadow write failure")
+
+        monkeypatch.setattr(collector, "record_fill_risk", write_then_fail)
+
+    output_dir = tmp_path / "live"
+    collector.main(["--once", "--no-upload", "--output-dir", str(output_dir)])
+    assert json.loads((output_dir / "outlook.json").read_text()) == outlook
+    with closing(get_connection()) as db:
+        assert read_replay_artifact(db, "outlook", observed) == outlook
+        measurements = db.execute(
+            "SELECT baseline,candidate FROM fill_risk_shadow"
+        ).fetchall()
+    if fail_shadow:
+        assert measurements == []
+    else:
+        [(baseline, candidate)] = measurements
+        assert 0 <= baseline == candidate <= 1

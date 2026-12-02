@@ -19,7 +19,14 @@ def test_review_uses_first_indexed_post_for_exact_slot_and_rejects_changed_revis
         ("later", "2025-12-01T23:05:00.123Z"),
     ):
         uri = POST_PREFIX + name
-        posts.append(dict(uri=uri, cid=name, indexedAt=indexed, record=dict(text=text)))
+        posts.append(
+            dict(
+                uri=uri,
+                cid=name,
+                indexedAt=indexed,
+                record=dict(text=text, createdAt=indexed),
+            )
+        )
         manifest.append(
             dict(
                 uri=uri,
@@ -35,10 +42,24 @@ def test_review_uses_first_indexed_post_for_exact_slot_and_rejects_changed_revis
     assert len(reviewed) == 1 and next(iter(reviewed.values()))[1].endswith("/first")
     assert coverage == {"cancellation_topic_posts": 2, "reviewed_exact_posts": 2}
 
-    posts[0]["indexedAt"] = "2025-12-01T23:00:00.124Z"
-    path.write_text("\n".join(json.dumps(post) for post in posts))
-    with pytest.raises(ValueError, match="Reviewed post changed"):
+    manifest[0]["slots"][0][2] = "2025-12-02T16:00:00-08:00"
+    with pytest.raises(ValueError, match="outside the post's Pacific date"):
         reviewed_slots(manifest, [path])
+    manifest[0]["slots"][0][2] = stamp
+
+    revision_path = tmp_path / "revision.jsonl"
+    revision_path.write_text(
+        json.dumps({**posts[0], "indexedAt": "2025-12-01T23:00:00.124Z"})
+    )
+    with pytest.raises(ValueError, match="Reviewed post changed"):
+        reviewed_slots(manifest, [path, revision_path])
+
+    revision_path.write_text(
+        json.dumps({**posts[0], "record": {"text": "Sea/BI - Service restored"}})
+    )
+    for files in ([path, revision_path], [revision_path, path]):
+        with pytest.raises(ValueError, match="Reviewed post changed"):
+            reviewed_slots(manifest, files)
 
 
 def test_audit_keeps_cutoff_reading_independent_of_later_departure_record():
@@ -65,6 +86,11 @@ def test_audit_keeps_cutoff_reading_independent_of_later_departure_record():
     after_cutoff = audit({slot: (int(cutoff * 1000) + 1, "official")}, archive, archive)
     assert after_cutoff["totals"]["announced_at_least_15m_before"] == 0
     assert after_cutoff["slots"][0]["assignments_at_15m_if_timely"] is None
+
+    archive[-1][slot] = {("", scheduled + 60)}
+    anonymous = audit({slot: (int(cutoff * 1000), "official")}, archive, archive)
+    assert anonymous["slots"][0]["archive_outcome"] == "missing_or_ambiguous"
+    assert anonymous["slots"][0]["recorded_departure"] is None
 
 
 def test_cutoff_does_not_turn_an_unknown_competing_assignment_into_a_unique_one():

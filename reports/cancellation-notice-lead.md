@@ -4,7 +4,7 @@ WSF publishes route alerts through its Schedule API and service updates on its o
 
 ## Lead time
 
-Across the two archived periods, 31 surviving posts had a tracked route heading and cancellation-related wording. The review selected 15 posts that explicitly pair a departure terminal with a time for a cancelled sailing. The sample uses the post's local Pacific date for those times. It excludes undated groups of sailings, reports naming clock times without directions, other-route text, and recovery notices. For the Kingston roundtrip notice, only the named outbound slot enters the review. Repeated posts for the same direction and departure time count once, with the earliest indexed time.
+Across the two archived periods, 31 surviving posts had a tracked route heading and cancellation-related wording. The review manually matched terminal and clock time for the explicitly named cancellations in 15 posts. Those times use the Pacific calendar date when the post was created. The sample excludes undated groups of sailings, reports naming clock times without directions, other-route text, and recovery notices. For the Kingston roundtrip notice, only the named outbound slot enters the review. Repeated posts for the same direction and departure time count once, with the earliest indexed time.
 
 | Measure | Exact sailing slots |
 | --- | ---: |

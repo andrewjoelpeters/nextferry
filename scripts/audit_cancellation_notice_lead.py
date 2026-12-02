@@ -26,7 +26,7 @@ def reviewed_slots(manifest, files):
     review = {item["uri"]: item for item in manifest}
     if len(review) != len(manifest):
         raise ValueError("Duplicate reviewed notice")
-    seen, slots = {}, {}
+    seen, slots = set(), {}
     topics = set()
     for path in files:
         with path.open() as stream:
@@ -35,34 +35,45 @@ def reviewed_slots(manifest, files):
                 uri = post["uri"]
                 if not uri.startswith(POST_PREFIX):
                     continue
-                text = post["record"]["text"]
+                record = post["record"]
+                text = record["text"]
+                item = review.get(uri)
+                if item is not None:
+                    indexed = indexed_millis(post["indexedAt"])
+                    digest = hashlib.sha256(text.encode()).hexdigest()
+                    if (post["cid"], digest, indexed) != (
+                        item["cid"],
+                        item["text_sha256"],
+                        indexed_millis(item["indexed_at"]),
+                    ):
+                        raise ValueError(f"Reviewed post changed: {uri}")
                 decoded = decode(text)
                 if decoded is None or "cancel" not in text.casefold():
                     continue
                 topics.add(uri)
-                item = review.get(uri)
                 if item is None:
                     continue
-                indexed = indexed_millis(post["indexedAt"])
-                digest = hashlib.sha256(text.encode()).hexdigest()
-                if (post["cid"], digest, indexed) != (
-                    item["cid"],
-                    item["text_sha256"],
-                    indexed_millis(item["indexed_at"]),
-                ):
-                    raise ValueError(f"Reviewed post changed: {uri}")
-                if seen.setdefault(uri, indexed) != indexed:
-                    raise ValueError(f"Conflicting index times: {uri}")
+                created = epoch(record["createdAt"])
+                if created is None:
+                    raise ValueError(
+                        f"Reviewed post creation time lacks an offset: {uri}"
+                    )
+                local_date = datetime.fromtimestamp(created, PT).date()
+                seen.add(uri)
                 for a, b, scheduled in item["slots"]:
                     stamp = epoch(scheduled)
                     if stamp is None or DIRECTIONS.get((a, b)) != decoded[0]:
                         raise ValueError(
-                            f"Reviewed slot is outside the notice direction or lacks an offset: {uri}"
+                            f"Reviewed slot is outside the notice route or lacks an offset: {uri}"
+                        )
+                    if datetime.fromtimestamp(stamp, PT).date() != local_date:
+                        raise ValueError(
+                            f"Reviewed slot is outside the post's Pacific date: {uri}"
                         )
                     slot = a, b, stamp
                     issue = indexed, uri
                     slots[slot] = min(issue, slots.get(slot, issue))
-    if seen.keys() != review.keys():
+    if seen != review.keys():
         raise ValueError(
             f"Missing reviewed notices: {sorted(review.keys() - seen.keys())}"
         )
@@ -124,8 +135,9 @@ def audit(reviewed, seasonal, summer):
         status = "missing_or_ambiguous"
         vessel = departed = None
         if len(clocks) == 1:
-            vessel, departed = next(iter(clocks))
-            if departed is not None:
+            name, departure = next(iter(clocks))
+            if name and departure is not None:
+                vessel, departed = name, departure
                 status = (
                     "recorded_at_or_before_notice"
                     if departed <= issue

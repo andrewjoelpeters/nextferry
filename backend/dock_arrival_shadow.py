@@ -115,13 +115,17 @@ class DockArrivalShadow:
                 if sailing.vessel_at_dock and sailing.scheduled_departure
             }
 
+    def valid_generation(self, generated):
+        if self.received is None:
+            return False
+        if generated < self.received:
+            self.reset()
+            return False
+        return generated - self.received <= 180
+
     def record(self, conn, outlook, generated):
         observed = outlook["now"]
-        if (
-            self.received is None
-            or int(generated) != observed
-            or not 0 <= generated - self.received <= 180
-        ):
+        if not self.valid_generation(generated) or int(generated) != observed:
             return
         rows = outlook["sailings"]
         slots = Counter((r["origin"], r["destination"], r["scheduled"]) for r in rows)

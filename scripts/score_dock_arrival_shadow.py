@@ -12,35 +12,43 @@ from pathlib import Path
 from backend.config import TRACKED_DIRECTIONS
 from backend.dock_arrival_shadow import VERSION
 from backend.replay import PT
+from scripts.check_publication_timing import epoch
 
 
 def exact_pairs(db, start, end):
     pairs, coverage = {}, Counter()
-    for stamp, generated, raw, saved_generation, saved_issue, payload in db.execute(
+    for stamp, payload, saved_generation, generated, raw in db.execute(
         """
-        SELECT d.observed, d.generated, d.payload, c.generated, r.observed,
-               CASE WHEN d.payload != '[]' THEN r.payload END
-        FROM dock_arrival_shadow d
-        LEFT JOIN drive_on_replays r ON r.artifact='outlook' AND r.observed=d.observed
-        LEFT JOIN outlook_clocks c ON c.observed=d.observed
-        WHERE d.observed >= ? AND d.observed < ?
-        ORDER BY d.observed
+        SELECT r.observed, r.payload, c.generated, d.generated, d.payload
+        FROM drive_on_replays r
+        LEFT JOIN dock_arrival_shadow d ON d.observed=r.observed
+        LEFT JOIN outlook_clocks c ON c.observed=r.observed
+        WHERE r.artifact='outlook' AND r.observed >= ? AND r.observed < ?
+        ORDER BY r.observed
         """,
         (start, end),
     ):
+        coverage["saved_issues"] += 1
+        if raw is None:
+            coverage["no_shadow_record"] += 1
+            continue
+        if generated != saved_generation or stamp != int(generated):
+            coverage["archive_mismatch"] += 1
+            continue
+        try:
+            archive = json.loads(zlib.decompress(payload))
+        except (ValueError, zlib.error):
+            coverage["archive_mismatch"] += 1
+            continue
         if (
-            stamp != saved_issue
-            or generated != saved_generation
-            or stamp != int(generated)
+            not isinstance(archive, dict)
+            or archive.get("now") != stamp
+            or epoch(archive.get("generated_at")) != generated
         ):
             coverage["archive_mismatch"] += 1
             continue
         coverage["monitored_issues"] += 1
         if raw == "[]":
-            continue
-        archive = json.loads(zlib.decompress(payload))
-        if archive["now"] != stamp:
-            coverage["archive_mismatch"] += 1
             continue
         rows = defaultdict(list)
         for row in archive["sailings"]:
@@ -61,6 +69,14 @@ def exact_pairs(db, start, end):
                 continue
             key = *slot, comparison["vessel_id"]
             pairs.setdefault(key, (generated, comparison))
+    coverage["orphaned_shadow_records"] = db.execute(
+        """
+        SELECT COUNT(*) FROM dock_arrival_shadow d
+        LEFT JOIN drive_on_replays r ON r.artifact='outlook' AND r.observed=d.observed
+        WHERE d.observed >= ? AND d.observed < ? AND r.observed IS NULL
+        """,
+        (start, end),
+    ).fetchone()[0]
     return coverage, pairs
 
 
@@ -91,7 +107,8 @@ def outcome_evidence(db, slots, start, end):
     ):
         direction = origin, destination
         if (
-            direction not in TRACKED_DIRECTIONS
+            not start <= received < end
+            or direction not in TRACKED_DIRECTIONS
             or scheduled is None
             or int(scheduled) != scheduled
             or reported is None
@@ -116,7 +133,11 @@ def score(db, start, end):
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='dock_arrival_shadow'"
     ).fetchone()
     if not exists:
-        return {"coverage": {}, "total": {}, "by_direction": {}}
+        return {
+            "coverage": {"tracking_available": False},
+            "total": {},
+            "by_direction": {},
+        }
     coverage, pairs = exact_pairs(db, start, end)
     total, by_direction = Counter(), defaultdict(Counter)
     if not pairs:
@@ -135,15 +156,17 @@ def score(db, start, end):
             counts["unresolved"] += 1
         else:
             actual = next(iter(actuals))
-            if len(aliases[vessel, actual]) > 1:
+            if (
+                len(aliases[vessel, actual]) > 1
+                or row["dock_reported"] >= actual
+                or any(
+                    (docked and stamp >= actual) or (not docked and stamp < actual)
+                    for stamp, docked in positions[key]
+                )
+            ):
                 counts["ambiguous"] += 1
             elif actual <= generated:
                 counts["already_departed_at_issue"] += 1
-            elif any(
-                (docked and stamp >= actual) or (not docked and stamp < actual)
-                for stamp, docked in positions[key]
-            ):
-                counts["ambiguous"] += 1
             else:
                 baseline = row["baseline"] - actual
                 candidate = row["candidate"] - actual

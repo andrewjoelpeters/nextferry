@@ -1,14 +1,14 @@
 import json
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
 from backend import collector, database, replay
 from backend.dock_arrival_shadow import DockArrivalShadow
-from backend.drive_on import read_replay_artifact
+from backend.drive_on import read_replay_artifact, save_replay
 from scripts.forecast_health import load_days, render
-from scripts.score_dock_arrival_shadow import score
+from scripts.score_dock_arrival_shadow import outcome_evidence, score
 from tests.scenarios import _BI, _SEA, _make_sailing
 
 
@@ -70,7 +70,9 @@ class IdleExecutor:
         return False
 
 
-@pytest.mark.parametrize("failure", (None, "duplicate", "missing", "storage"))
+@pytest.mark.parametrize(
+    "failure", (None, "duplicate", "missing", "storage", "outcome_duplicate")
+)
 def test_collector_saves_pair_without_changing_rider_estimate(
     tmp_path, monkeypatch, failure
 ):
@@ -117,6 +119,9 @@ def test_collector_saves_pair_without_changing_rider_estimate(
             ),
         )
     )
+    if failure == "outcome_duplicate":
+        underway = reports[-1][1]
+        underway.append(dict(underway[0], InService=False, AtDock=True, LeftDock=None))
     if failure == "storage":
         original = DockArrivalShadow.record
 
@@ -170,6 +175,13 @@ def test_collector_saves_pair_without_changing_rider_estimate(
         shadow = db.execute(
             "SELECT payload FROM dock_arrival_shadow WHERE observed=?", (issue,)
         ).fetchone()
+        if failure == "outcome_duplicate":
+            assert scored["total"] == {"issued": 1, "unresolved": 1}
+            assert db.execute(
+                "SELECT ambiguous FROM departure_positions WHERE poll_minute=?",
+                (int(clock("01:43:05").timestamp() // 60),),
+            ).fetchone() == (1,)
+            return
         if failure:
             assert scored["total"] == {}
             assert scored["coverage"]["monitored_issues"] == len(reports) - (
@@ -188,6 +200,20 @@ def test_collector_saves_pair_without_changing_rider_estimate(
         page, _ = render(days, dock_arrival=scored)
         assert "Dock arrival shadow" in page
         assert "6.2 → 1.2" in page
+        assert "4 / 4 archived issues monitored" in page
+
+        for when in (DOCK, BEFORE):
+            stamp = int(when.timestamp())
+            saved = read_replay_artifact(db, "outlook", stamp)
+            modified = dict(
+                saved, generated_at=(when + timedelta(milliseconds=400)).isoformat()
+            )
+            save_replay(db, "outlook", stamp, modified)
+            mismatched = score(db, start, end)
+            assert mismatched["coverage"]["monitored_issues"] == 3
+            assert mismatched["coverage"]["archive_mismatch"] == 1
+            assert bool(mismatched["total"]) == (when != DOCK)
+            save_replay(db, "outlook", stamp, saved)
 
         # A later capture must not reuse a departure clock for a different slot.
         db.execute(
@@ -203,5 +229,17 @@ def test_collector_saves_pair_without_changing_rider_estimate(
                 ACTUAL.timestamp(),
             ),
         )
+        bounded = outcome_evidence(
+            db, {(3, 7, SLOT.timestamp())}, start, clock("01:44:00").timestamp()
+        )
+        assert bounded[3][32, ACTUAL.timestamp()] == {(3, 7, SLOT.timestamp())}
         conflicting = score(db, start, end)
         assert conflicting["total"] == {"issued": 1, "ambiguous": 1}
+
+
+def test_reversed_generation_clock_discards_the_preceding_fleet():
+    shadow = DockArrivalShadow()
+    shadow.observe([], BEFORE.timestamp())
+    assert not shadow.valid_generation(BEFORE.timestamp() - 0.001)
+    assert shadow.received is None
+    assert not shadow.previous

@@ -12,7 +12,7 @@ from .utils import parse_ms_date
 class Vessel(BaseModel):
     vessel_id: int = Field(alias="VesselID")
     vessel_name: str = Field(alias="VesselName")
-    _unique_fleet_identity: bool = PrivateAttr(default=False)
+    _unique_fleet_identity: bool | None = PrivateAttr(default=None)
     # Mmsi: Optional[int]
 
     departing_terminal_id: int | None = Field(alias="DepartingTerminalID")

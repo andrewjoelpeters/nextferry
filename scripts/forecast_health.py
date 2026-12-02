@@ -135,12 +135,20 @@ def dock_arrival_section(report):
         return ""
     heading = "<h2>Dock arrival shadow</h2>"
     coverage = report["coverage"]
+    if coverage.get("tracking_available") is False:
+        return heading + "<p>This export has no dock-arrival archive.</p>"
     issues = coverage.get("monitored_issues", 0)
-    if not issues:
-        return heading + "<p>No saved monitored issues for these service dates.</p>"
-    mismatch = coverage.get("archive_mismatch", 0) + coverage.get("pair_mismatch", 0)
+    saved = coverage.get("saved_issues", 0)
+    if not saved and not coverage.get("orphaned_shadow_records"):
+        return heading + "<p>No archived outlooks available for this period.</p>"
+    mismatch = sum(
+        coverage.get(key, 0)
+        for key in ("archive_mismatch", "pair_mismatch", "orphaned_shadow_records")
+    )
     header = (
-        f"<p>{issues:,} archived issues monitored. {mismatch:,} archive mismatches.</p>"
+        f"<p>{issues:,} / {saved:,} archived issues monitored. "
+        f"{coverage.get('no_shadow_record', 0):,} without a shadow record. "
+        f"{mismatch:,} archive mismatches.</p>"
     )
     if not report["total"].get("issued"):
         return heading + header + "<p>No changed estimates saved.</p>"

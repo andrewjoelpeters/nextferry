@@ -184,6 +184,8 @@ def _collect_cycle(
             dock_arrival.reset()
             logger.exception("Dock arrival shadow could not match fleet to forecast")
     generated_at = current_time()
+    if dock_arrival is not None:
+        dock_arrival.valid_generation(generated_at.timestamp())
     last_updated = generated_at.strftime("%I:%M:%S %p").lstrip("0")
 
     with closing(get_connection()) as conn:

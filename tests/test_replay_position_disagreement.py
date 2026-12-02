@@ -1,3 +1,7 @@
+import sqlite3
+from contextlib import closing
+from datetime import datetime
+
 import pytest
 
 from scripts.replay_inbound_eta_guard import Case
@@ -100,3 +104,30 @@ def test_ais_audit_rejects_a_crossing_when_an_unchanged_slot_can_claim_it():
     assert len(list(audit([candidate], tracks, {}))) == 1
     slots = {("SPOKANE", 8, 12): {800, 1200}}
     assert list(audit([candidate], tracks, slots)) == []
+
+
+def test_slot_index_includes_only_live_vessel_assignments_and_pacific_folds():
+    from scripts.audit_position_disagreement_ais import reference_slots
+
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.executescript("""
+            CREATE TABLE sailing_events (
+                vessel_name, departing_terminal_id, arriving_terminal_id, scheduled_departure
+            );
+            CREATE TABLE sailing_space_snapshots (
+                vessel_name, departing_terminal_id, arriving_terminal_id, departure_time
+            );
+            CREATE TABLE vessel_snapshots (
+                vessel_name, departing_terminal_id, arriving_terminal_id, scheduled_departure, in_service
+            );
+            INSERT INTO vessel_snapshots VALUES
+                ('Spokane', 8, 12, '2026-11-01T01:30:00', 1),
+                ('Spokane', 8, 12, '2026-11-01T01:40:00-08:00', 0),
+                ('Spokane', 8, 12, '2026-03-08T02:30:00', 1);
+        """)
+        assert reference_slots(db) == {
+            ("SPOKANE", 8, 12): {
+                datetime.fromisoformat("2026-11-01T01:30:00-07:00").timestamp(),
+                datetime.fromisoformat("2026-11-01T01:30:00-08:00").timestamp(),
+            }
+        }

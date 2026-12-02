@@ -54,15 +54,31 @@ def read_tracks(paths):
 
 def reference_slots(db):
     slots = defaultdict(set)
-    for name, origin, destination, scheduled in db.execute("""
-        SELECT vessel_name, departing_terminal_id, arriving_terminal_id, unixepoch(scheduled_departure)
+    for name, origin, destination, value in db.execute("""
+        SELECT vessel_name, departing_terminal_id, arriving_terminal_id, scheduled_departure
         FROM sailing_events
         UNION
-        SELECT vessel_name, departing_terminal_id, arriving_terminal_id, unixepoch(departure_time)
+        SELECT vessel_name, departing_terminal_id, arriving_terminal_id, departure_time
         FROM sailing_space_snapshots
+        UNION
+        SELECT vessel_name, departing_terminal_id, arriving_terminal_id, scheduled_departure
+        FROM vessel_snapshots WHERE in_service
     """):
-        if scheduled is not None:
-            slots[name.upper(), origin, destination].add(scheduled)
+        if not name or not value:
+            continue
+        stamp = datetime.fromisoformat(value)
+        if stamp.utcoffset() is not None:
+            possibilities = (stamp,)
+        else:
+            possibilities = (stamp.replace(tzinfo=PT), stamp.replace(tzinfo=PT, fold=1))
+        key = name.upper(), origin, destination
+        for possibility in possibilities:
+            when = possibility.timestamp()
+            if (
+                stamp.tzinfo
+                or datetime.fromtimestamp(when, PT).replace(tzinfo=None) == stamp
+            ):
+                slots[key].add(when)
     return slots
 
 

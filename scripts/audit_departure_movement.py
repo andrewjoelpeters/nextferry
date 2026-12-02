@@ -121,7 +121,7 @@ def plausible_step(first, second):
     )
 
 
-def crosscheck(samples, assignment, actual=None):
+def crosscheck(samples, assignment, actual=None, *, exact_dock=False):
     origin, destination, _ = assignment
     crossing_distance = distance_metres(*TERMINALS[origin], destination)
     dock = None
@@ -136,7 +136,11 @@ def crosscheck(samples, assignment, actual=None):
         from_origin = distance_metres(lat, lon, origin)
         to_destination = distance_metres(lat, lon, destination)
         if docked:
-            dock = sample if from_origin <= 500 else None
+            dock = (
+                sample
+                if from_origin <= 500 and (not exact_dock or slot == assignment)
+                else None
+            )
             outbound = None
             if dock is not None and slot == assignment:
                 if confirmed is not None:

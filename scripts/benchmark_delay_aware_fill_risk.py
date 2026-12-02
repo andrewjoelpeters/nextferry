@@ -39,6 +39,7 @@ class Example(NamedTuple):
     widened: str
     space: tuple
     vessel_context: tuple
+    issue: float | None = None
 
 
 def epoch(value):
@@ -53,7 +54,7 @@ def route_for(a, b):
     return "sea-bi" if {a, b} == {3, 7} else "ed-king"
 
 
-def vessels_by_receipt(db):
+def vessel_report_sets(db):
     reports = defaultdict(lambda: defaultdict(set))
     for receipt, vessel, a, b, schedule, active, dock, eta, left in db.execute("""
         SELECT collected_at, vessel_name, departing_terminal_id, arriving_terminal_id,
@@ -64,6 +65,11 @@ def vessels_by_receipt(db):
             reports[stamp][vessel].add(
                 (a, b, epoch(schedule), active, dock, epoch(eta), epoch(left))
             )
+    return reports
+
+
+def vessels_by_receipt(db):
+    reports = vessel_report_sets(db)
     return {
         stamp: {
             name: next(iter(rows)) for name, rows in ships.items() if len(rows) == 1
@@ -213,6 +219,7 @@ def read(path, test_start, timing):
                 widened,
                 space,
                 vessel_context(polls, receipts, slot, vessel, issue, timing),
+                issue,
             )
 
 

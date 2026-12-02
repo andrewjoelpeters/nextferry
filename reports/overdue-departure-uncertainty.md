@@ -23,7 +23,7 @@ The 60-minute rule encounters an alternative in 1,280 grid decisions and 160 tra
 
 ## Public archive evidence
 
-The archive selects one observation per vessel, direction and scheduled sailing at each threshold. Use the first retained dock report on or after the threshold. The table is an exposure check. The archive lacks exact historical board order and cancellation evidence for these polls, so it cannot score either proposed rider policy.
+The archive selects one observation per vessel, direction and scheduled sailing at each threshold. Use the first retained dock report on or after the threshold. Comparisons preserve fractional receipt and departure times. A competing clock or an ambiguous report for a plausible matching assignment leaves the departure unresolved. The table is an exposure check. The archive lacks exact historical board order and cancellation evidence for these polls, so it cannot score either proposed rider policy.
 
 | Minimum overdue | Docked assignments | Unique departure clock at or before that dock report | Unique clock within the next 10 min | Unique clock later | No unique clock |
 | --- | ---: | ---: | ---: | ---: | ---: |

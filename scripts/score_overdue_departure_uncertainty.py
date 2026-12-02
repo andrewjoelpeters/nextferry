@@ -5,12 +5,14 @@ import json
 import sqlite3
 from collections import Counter, defaultdict
 from contextlib import closing
+from datetime import datetime
 from itertools import product
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from backend.database import init_db
+from backend.replay import PT
 from scripts.replay_berth_timeline import DELAYS, DIRECTIONS, run_case
 
 THRESHOLDS = (30, 60, 120)
@@ -103,44 +105,77 @@ def simulation(seeds):
     )
 
 
+def parse_clock(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def possible_slots(scheduled):
+    if scheduled.utcoffset() is not None:
+        return {scheduled.timestamp()}
+    local = (scheduled.replace(tzinfo=PT, fold=fold) for fold in (0, 1))
+    return {
+        value.timestamp()
+        for value in local
+        if datetime.fromtimestamp(value.timestamp(), PT).replace(tzinfo=None)
+        == scheduled
+    }
+
+
 def archive_exposure(db):
     """Count unique eligible dock assignments and cross-check their recording clocks."""
-    # The seasonal index fields contain explicit offsets. Exclude a bare clock
-    # rather than letting SQLite interpret a Pacific wall time as UTC.
-    zoned = "GLOB '*[+-][0-9][0-9]:[0-9][0-9]' OR {} GLOB '*Z'"
-
-    def known(column):
-        return f"({column} " + zoned.format(column) + ")"
-
     first = [dict() for _ in THRESHOLDS]
-    for a, b, vessel, scheduled, observed in db.execute(f"""
+    for a, b, vessel, scheduled, observed in db.execute("""
         SELECT departing_terminal_id, arriving_terminal_id, vessel_name,
-               unixepoch(scheduled_departure), unixepoch(collected_at)
+               scheduled_departure, collected_at
         FROM vessel_snapshots WHERE in_service AND at_dock
-          AND {known("scheduled_departure")} AND {known("collected_at")}
           AND (departing_terminal_id, arriving_terminal_id) IN ((3,7),(7,3),(8,12),(12,8))
-        ORDER BY unixepoch(collected_at)
     """):
-        if scheduled is None or observed is None:
+        scheduled, observed = parse_clock(scheduled), parse_clock(observed)
+        if (
+            scheduled is None
+            or scheduled.utcoffset() is None
+            or observed is None
+            or observed.utcoffset() is None
+        ):
             continue
+        slot, receipt = scheduled.timestamp(), observed.timestamp()
+        key = a, b, vessel, slot
         for threshold, assignments in zip(THRESHOLDS, first, strict=True):
-            if observed - scheduled >= threshold * 60:
-                assignments.setdefault((a, b, vessel, scheduled), observed)
+            if receipt - slot >= threshold * 60:
+                assignments[key] = min(receipt, assignments.get(key, receipt))
 
     actuals = defaultdict(set)
-    for a, b, vessel, scheduled, actual in db.execute(f"""
+    eligible = first[0]
+    for a, b, vessel, scheduled, actual in db.execute("""
         SELECT departing_terminal_id, arriving_terminal_id, vessel_name,
-               unixepoch(scheduled_departure), unixepoch(actual_departure)
-        FROM sailing_events WHERE {known("scheduled_departure")} AND {known("actual_departure")}
+               scheduled_departure, actual_departure
+        FROM sailing_events
     """):
-        if scheduled is not None and actual is not None:
-            actuals[a, b, vessel, scheduled].add(actual)
+        scheduled, actual = parse_clock(scheduled), parse_clock(actual)
+        if scheduled is None:
+            continue
+        left = (
+            actual.timestamp()
+            if scheduled.utcoffset() is not None
+            and actual is not None
+            and actual.utcoffset() is not None
+            else None
+        )
+        for slot in possible_slots(scheduled):
+            key = a, b, vessel, slot
+            if key in eligible:
+                actuals[key].add(left)
     results = []
     for threshold, assignments in zip(THRESHOLDS, first, strict=True):
         counts = Counter(assigned_docked_trips=len(assignments))
         for key, observed in assignments.items():
             recorded = actuals.get(key, ())
-            if len(recorded) != 1:
+            if len(recorded) != 1 or None in recorded:
                 counts["no_unique_departure_clock"] += 1
                 continue
             left = next(iter(recorded))

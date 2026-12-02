@@ -715,6 +715,89 @@ def test_late_boat_recovers_across_linked_turns_and_midnight(monkeypatch):
     assert all(s.inbound_vessel_name is None for s in rows[2:])
 
 
+def test_archived_walla_walla_eta_outlier_uses_the_crossing_estimate(
+    monkeypatch, tmp_path
+):
+    from contextlib import closing
+    from types import SimpleNamespace
+
+    from backend import next_sailings
+    from backend.database import get_connection, init_db
+    from backend.drive_on import build_outlook
+
+    # WSF archived Walla Walla position received at 4:29:36 PM PST on November 4.
+    now = datetime(2025, 11, 4, 16, 30, tzinfo=PT)
+    monkeypatch.setattr(next_sailings, "current_time", lambda: now)
+    monkeypatch.setattr("backend.database.get_db_path", lambda: tmp_path / "guarded.db")
+    init_db()
+    vessel = _make_vessel(
+        at_dock=False, scheduled_departure=now - timedelta(minutes=40)
+    )
+    vessel.left_dock = now.replace(hour=16, minute=7, second=58)
+    vessel.eta = datetime(2025, 11, 6, 10, 58, tzinfo=PT)
+    vessel.delay = vessel.left_dock - vessel.scheduled_departure
+    current = _make_directional_sailing(0).model_copy(
+        update={
+            "scheduled_departure": vessel.scheduled_departure,
+            "departing_terminal_name": "Bainbridge Island",
+            "arriving_terminal_name": "Seattle",
+        }
+    )
+    returning = current.model_copy(
+        update={
+            "departing_terminal_id": 7,
+            "arriving_terminal_id": 3,
+            "departing_terminal_name": "Seattle",
+            "arriving_terminal_name": "Bainbridge Island",
+            "scheduled_departure": now + timedelta(minutes=15),
+        }
+    )
+    _, following = get_next_sailings_by_boat({1: [current, returning]}, [vessel])[1]
+    trace = following.inbound_prediction_trace
+    assert trace.arrival_source == "estimated_crossing"
+    assert trace.predicted_arrival == now.replace(minute=48, second=58)
+    assert trace.predicted_departure == now.replace(hour=17, minute=2)
+    assert trace.rejected_wsdot_eta == vessel.eta
+    assert following.inbound_vessel_eta is None
+    assert "crossing estimate" in trace.explanation
+    with closing(get_connection()) as db:
+        rows = build_outlook(
+            db,
+            [
+                SimpleNamespace(
+                    schedules=[
+                        SimpleNamespace(
+                            departing_terminal_id=7,
+                            arriving_terminal_id=3,
+                            times=[following],
+                        )
+                    ]
+                )
+            ],
+            [],
+            int(now.timestamp()),
+        )
+    assert rows[0]["departure"] == int(trace.predicted_departure.timestamp())
+    assert rows[0]["rejected_wsdot_eta"] == int(vessel.eta.timestamp())
+
+
+def test_inbound_eta_guard_respects_estimates_and_crossings_already_running_long():
+    from backend.next_sailings import _inbound_eta_fallback
+
+    left = datetime(2026, 7, 2, 14, tzinfo=PT)
+    eta = left + timedelta(minutes=70)
+    now = left + timedelta(minutes=35)
+    assert _inbound_eta_fallback(eta, left, now, "sea-bi") is None
+    assert _inbound_eta_fallback(eta, None, now, "sea-bi") is None
+    eta += timedelta(seconds=1)
+    assert _inbound_eta_fallback(eta, left, now, "sea-bi") == left + timedelta(
+        minutes=41
+    )
+    assert (
+        _inbound_eta_fallback(eta, left, now + timedelta(seconds=1), "sea-bi") is None
+    )
+
+
 def test_relief_assignment_breaks_prediction_chain(monkeypatch):
     from backend import next_sailings
 

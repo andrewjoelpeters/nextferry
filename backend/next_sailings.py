@@ -184,6 +184,23 @@ def get_route_schedule_by_boat(
 _TURNAROUND_FLOOR = {"sea-bi": 9.3, "ed-king": 14.8}  # p10: fastest 10%
 _TURNAROUND_CEILING = {"sea-bi": 22.0, "ed-king": 26.0}  # p75
 _CEILING_THRESHOLD = 4  # boats recover from ≤4 min delays
+_ETA_FALLBACK_RESERVE_MINUTES = 6
+
+
+def _inbound_eta_fallback(reported, left, now, route):
+    """Replace an extreme ETA only early in a crossing with a known departure."""
+    if left is None:
+        return None
+    usual = 60 * CROSSING_TIME_MINUTES[route]
+    departed = left.timestamp()
+    if (
+        0 <= now.timestamp() - departed <= usual
+        and reported.timestamp() - departed > 2 * usual
+    ):
+        return datetime.fromtimestamp(
+            departed + usual + 60 * _ETA_FALLBACK_RESERVE_MINUTES, left.tzinfo
+        )
+    return None
 
 
 def predict_eta_bounded_delay(
@@ -298,6 +315,7 @@ def _predict_return(previous, following, route, now):
         else timedelta(minutes=CROSSING_TIME_MINUTES[route])
     )
     eta, source = departure + crossing, "estimated_crossing"
+    rejected_wsdot_eta = None
 
     # Only the actual trip's immediate return can refer to the live vessel.
     live = previous.vessel_at_dock is not None
@@ -320,8 +338,15 @@ def _predict_return(previous, following, route, now):
                 and previous.vessel_eta >= now
                 and previous.vessel_eta > departure
             ):
-                eta, source = previous.vessel_eta, "wsdot_eta"
-                following.inbound_vessel_eta = eta
+                fallback = _inbound_eta_fallback(
+                    previous.vessel_eta, previous.vessel_left_dock, now, route
+                )
+                if fallback is None:
+                    eta, source = previous.vessel_eta, "wsdot_eta"
+                    following.inbound_vessel_eta = eta
+                else:
+                    eta = fallback
+                    rejected_wsdot_eta = previous.vessel_eta
             else:
                 eta = max(eta, now)
 
@@ -334,9 +359,12 @@ def _predict_return(previous, following, route, now):
         arrival_source=source,
     )
     if trace:
+        trace.rejected_wsdot_eta = rejected_wsdot_eta
         following.delay_in_minutes = trace.delay_minutes
         following.prediction_trace = trace
-        if live and (previous.vessel_at_dock or source == "wsdot_eta"):
+        if live and (
+            previous.vessel_at_dock or source == "wsdot_eta" or rejected_wsdot_eta
+        ):
             following.inbound_prediction_trace = trace
 
 

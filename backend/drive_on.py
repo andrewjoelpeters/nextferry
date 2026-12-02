@@ -80,7 +80,7 @@ def observation_segments(readings, capacity):
     return points, breaks, segment
 
 
-def build_outlook(conn, routes, terminals, now):
+def build_outlook(conn, routes, terminals, now, *, space_received_at=None):
     current = space_reports(terminals)
     result = []
     for route in routes:
@@ -157,6 +157,15 @@ def build_outlook(conn, routes, terminals, now):
                     extra = {(3, 7): 2, (7, 3): 2, (8, 12): 5, (12, 8): 5}.get(key[:2])
                     if extra is not None:
                         shadow = predicted + extra * 60
+                docked_at = getattr(sailing, "vessel_observed_at", None)
+                dock_observed = (
+                    int(docked_at.timestamp())
+                    if sailing.vessel_at_dock
+                    and docked_at is not None
+                    and docked_at.utcoffset() is not None
+                    and 0 <= now - docked_at.timestamp() <= 180
+                    else None
+                )
                 result.append(
                     dict(
                         origin=key[0],
@@ -165,6 +174,11 @@ def build_outlook(conn, routes, terminals, now):
                         vessel=key[3],
                         observed=now,
                         departure=predicted,
+                        **(
+                            {"dock_observed": dock_observed}
+                            if dock_observed is not None
+                            else {}
+                        ),
                         **({"dock_candidate": shadow} if shadow is not None else {}),
                         **(
                             {"dock_vessel_id": sailing.live_vessel_id}
@@ -174,6 +188,11 @@ def build_outlook(conn, routes, terminals, now):
                         ),
                         remaining=count,
                         capacity=capacity,
+                        **(
+                            {"space_received_at": space_received_at}
+                            if count is not None and space_received_at is not None
+                            else {}
+                        ),
                         state=state,
                         fill=fill,
                         version=VERSION,

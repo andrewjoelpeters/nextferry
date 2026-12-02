@@ -127,8 +127,10 @@ def _collect_cycle(persist_history, interval_override=None):
     """
     vessels = get_vessels_with_delays()
 
+    space_received_at = None
     try:
         terminals = get_sailing_space()
+        space_received_at = int(current_time().timestamp())
     except Exception as e:
         logger.warning(f"Failed to fetch sailing space: {e}")
         terminals = []
@@ -144,7 +146,11 @@ def _collect_cycle(persist_history, interval_override=None):
 
     with closing(get_connection()) as conn:
         outlook = build_outlook(
-            conn, routes_data, terminals, int(generated_at.timestamp())
+            conn,
+            routes_data,
+            terminals,
+            int(generated_at.timestamp()),
+            space_received_at=space_received_at,
         )
 
     interval = (

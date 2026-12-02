@@ -20,3 +20,16 @@ An overnight December 1 service-day capture yielded three paired decisions with 
 The reconstructed June 20 schedule-clock outlooks yielded 960 paired decisions with outcomes across 79 sailings. The schedule-clock estimates picked the wrong vessel on 255 decisions, including 180 of 327 decisions where the next recorded boat was 30 to under 120 minutes late. This reconstruction used scheduled times as estimates and space receipts to build the outlook. It cannot estimate the production app's error. Neither archive supplied a scored two-hour delay or a scored pair of close departures. The regression fixture covers both conditions with two boats and a simulated three-hour delay.
 
 June 22 provides a real example of a reversed order. WSDOT recorded Walla Walla's scheduled 6:25 a.m. Kingston departure at 6:28:37 and Spokane's scheduled 5:30 departure at 6:31:03. In the 6:24:22 vessel poll both boats were reported at dock with no ETA and their original departure assignments. The current predictor applied to those two assignments ranked Spokane first at 6:24 and Walla Walla second at 6:25. The terminal-space report received two seconds later showed Walla Walla's remaining count falling from 87 to 64. It had a Spokane space row for 7 a.m. with 186 spaces. An exact assignment with observed loading may help order two docked boats, but this incident alone cannot establish how often that rule would be right. The historical telemetry gives no berth assignment or loading-complete signal.
+
+## Prospective loading-order comparison
+
+The collector adds the WSDOT vessel report time to outlook rows with an exact docked assignment and a source report at most three minutes old. It also records when the terminal-space response arrived. The shadow requires a forecast issue within 90 seconds of the decision, the two leading estimates within five minutes, two distinct vessels reported docked, exact unambiguous slots, at least one overdue slot, and neither schedule more than 20 minutes ahead. It ranks the second boat first only when two contiguous, exactly matched archived counts show decreasing spaces and the first boat lacks the same evidence. The last count must have arrived within 90 seconds of the decision and the two receipts can be at most seven minutes apart. It keeps the selected boat's original ETA. The current rider order and time remain in place.
+
+```sh
+uv run python -m scripts.score_next_departure data/ferry.db data/ferry.db \
+  --start 2026-12-02 --through 2026-12-02 --loading-order-shadow
+```
+
+Read `loading_order_eligible` for opportunities and `loading_order_changed` for actual reorders. Compare the two models' `shared_*` counters and the distinct resolved sailings. Check sustained benefit across independent service days and review wrong-boat calls alongside stale-departure and early/late errors. Older outlooks lack the source timestamp so they contribute no prospective loading-order opportunities.
+
+The June 22 vessel and space polls establish the motivating case. Its historical dock snapshots did not retain vessel source clocks alongside exact outlooks, so it does not populate these prospective counters.

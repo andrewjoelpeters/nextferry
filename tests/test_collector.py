@@ -59,6 +59,14 @@ def test_collect_once_builds_live_artifacts(artifacts, replay_collector):
     assert (
         meta["generated_at"] == json.loads(replay_collector.read_text())["captured_at"]
     )
+    outlook = artifacts["outlook.json"]
+    docked = {row["vessel"] for row in outlook["sailings"] if "dock_observed" in row}
+    assert docked == {"Spokane", "Walla Walla"}
+    assert all(
+        row["dock_observed"] == outlook["now"]
+        for row in outlook["sailings"]
+        if "dock_observed" in row
+    )
 
 
 def test_write_local_writes_all_objects(artifacts, tmp_path):
@@ -268,11 +276,27 @@ def test_history_extraction_resumes_after_failures_without_rescanning(
         assert db.execute("SELECT COUNT(*) FROM sailing_events").fetchone()[0] == 2
 
 
-def test_departed_kingston_trip_still_heads_public_space_feed(replay_collector):
+@pytest.mark.parametrize("schedule_delay", [0, 120])
+def test_departed_kingston_trip_still_heads_public_space_feed(
+    replay_collector, monkeypatch, schedule_delay
+):
+    from datetime import timedelta
     from pathlib import Path
 
+    from backend import collector
+
     scenario = Path(__file__).parent / "fixtures" / "kingston-2026-11-29.json"
-    replay.activate_replay(str(scenario))
+    captured = replay.activate_replay(str(scenario))
+    clock = captured
+    get_schedule_today = collector.get_schedule_today
+
+    def delayed_schedule(route):
+        nonlocal clock
+        clock = captured + timedelta(seconds=schedule_delay)
+        return get_schedule_today(route)
+
+    monkeypatch.setattr(collector, "current_time", lambda: clock)
+    monkeypatch.setattr(collector, "get_schedule_today", delayed_schedule)
     first_space = replay.get_scenario_data()["sailing_space"][0]["DepartingSpaces"][0]
     assert first_space["VesselName"] == "Walla Walla"
     assert first_space["Departure"] == "/Date(1795987800000-0800)/"
@@ -285,6 +309,7 @@ def test_departed_kingston_trip_still_heads_public_space_feed(replay_collector):
         1795991400,
         158,
     )
+    assert outlook[0]["observed"] - outlook[0]["space_received_at"] == schedule_delay
 
     terminal = (
         artifacts["next-sailings.html"]

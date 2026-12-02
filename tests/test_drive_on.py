@@ -69,6 +69,10 @@ def test_real_late_boat_replay_keeps_last_valid_observation(tmp_path, monkeypatc
     now = int(dep.timestamp()) + 300
     late = build_outlook(conn, routes, [], now)[0]
     assert late["remaining"] is None and late["state"] == "unknown"
+    assert "dock_observed" not in late
+    sailing.vessel_observed_at = datetime.fromtimestamp(now - 60, dep.tzinfo)
+    assert build_outlook(conn, routes, [], now)[0]["dock_observed"] == now - 60
+    assert "dock_observed" not in build_outlook(conn, routes, [], now + 121)[0]
     assert late["points"][-1] == (t, n)
     arrival.display_drive_up_space = False
     arrival.drive_up_space_count = 0
@@ -108,10 +112,9 @@ def test_real_late_boat_replay_keeps_last_valid_observation(tmp_path, monkeypatc
     scored = next(r for r in prospective(conn) if r["issued"] == 2)
     assert scored["resolved"] == 0
     sailing.vessel_at_dock = False
-    assert (
-        "dock_candidate"
-        not in build_outlook(conn, routes, [], int(dep.timestamp()) + 600)[0]
-    )
+    underway = build_outlook(conn, routes, [], int(dep.timestamp()) + 600)[0]
+    assert "dock_observed" not in underway
+    assert "dock_candidate" not in underway
     sailing.vessel_name = "Tacoma"
     assert build_outlook(conn, routes, terminals, now)[0]["points"] == []
     conn.close()

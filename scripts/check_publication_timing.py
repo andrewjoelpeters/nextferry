@@ -9,16 +9,20 @@ import requests
 
 
 def fetch(base, name, *, expected=dict):
+    return fetch_json(f"{base}/live/{name}.json", expected=expected)
+
+
+def fetch_json(url, *, expected, params=None):
     started = time.time()
     result = {"started": started, "data": None}
     try:
-        with requests.get(
-            f"{base}/live/{name}.json", timeout=(3, 8), stream=True
-        ) as response:
+        with requests.get(url, params=params, timeout=(3, 8), stream=True) as response:
             result.update(
                 http_status=response.status_code,
                 etag=response.headers.get("ETag"),
                 uploaded_at=response.headers.get("X-NextFerry-Uploaded-At"),
+                http_date=response.headers.get("Date"),
+                cache_age=response.headers.get("Age"),
             )
             response.raise_for_status()
             body = bytearray()
@@ -28,7 +32,7 @@ def fetch(base, name, *, expected=dict):
                     raise ValueError("Response exceeds 512 KiB")
         data = json.loads(body)
         if not isinstance(data, expected):
-            raise ValueError(f"Unexpected JSON shape for {name}")
+            raise ValueError("Unexpected JSON shape")
         result["data"] = data
     except (requests.RequestException, OSError, ValueError) as exc:
         result["error"] = type(exc).__name__

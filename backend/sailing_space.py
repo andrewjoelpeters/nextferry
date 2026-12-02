@@ -41,13 +41,15 @@ def space_reports(terminals):
 
 
 def reported_count(boat, arrival):
+    count = arrival.drive_up_space_count
     if (
         not boat.is_cancelled
         and arrival.display_drive_up_space
-        and 0 <= arrival.drive_up_space_count <= arrival.max_space_count
+        and count is not None
+        and 0 <= count <= arrival.max_space_count
         and arrival.max_space_count > 0
     ):
-        return arrival.drive_up_space_count
+        return count
     return None
 
 

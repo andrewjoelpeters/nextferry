@@ -7,7 +7,11 @@ from pathlib import Path
 
 from backend.bulletin_history import archive_bulletins
 from backend.wsdot_client import APIAccessCode
-from scripts.check_publication_timing import fetch
+from scripts.check_publication_timing import fetch, fetch_json
+
+TERMINAL_SPACE_URL = (
+    "https://www.wsdot.wa.gov/ferries/api/terminals/rest/terminalsailingspace"
+)
 
 
 def capture(base):
@@ -39,16 +43,28 @@ def main():
     parser.add_argument(
         "--bulletins", type=Path, help="Archive public WSF API polls here"
     )
+    parser.add_argument(
+        "--terminal-space",
+        action="store_true",
+        help="Capture raw WSF drive-on space alongside the public board",
+    )
     args = parser.parse_args()
     if args.polls < 1 or args.every < 15:
         parser.error("Use at least one poll and at least 15 seconds between polls")
-    if args.bulletins is not None and not APIAccessCode:
-        parser.error("Set WSDOT_API_KEY to also capture WSF API bulletins")
+    if (args.bulletins is not None or args.terminal_space) and not APIAccessCode:
+        parser.error("Set WSDOT_API_KEY to capture WSF terminal space or bulletins")
 
     base = args.url.rstrip("/")
     for index in range(args.polls):
         started = time.monotonic()
-        print(json.dumps(capture(base), separators=(",", ":")), flush=True)
+        row = capture(base)
+        if args.terminal_space:
+            row["terminal_space"] = fetch_json(
+                TERMINAL_SPACE_URL,
+                expected=list,
+                params={"apiaccesscode": APIAccessCode},
+            )
+        print(json.dumps(row, separators=(",", ":")), flush=True)
         if args.bulletins is not None:
             archive_bulletins(args.bulletins)
         if index + 1 < args.polls:

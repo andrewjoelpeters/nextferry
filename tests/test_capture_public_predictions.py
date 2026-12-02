@@ -130,3 +130,41 @@ def test_cli_archives_bulletins_alongside_public_capture(tmp_path, monkeypatch, 
 
     write.assert_called_once_with(archive)
     assert json.loads(capsys.readouterr().out) == {"source": base}
+
+
+def test_cli_retains_raw_wsf_response_clock_and_cache_headers_without_its_key(
+    monkeypatch, capsys
+):
+    base = "https://example.test"
+    monkeypatch.setattr(
+        "sys.argv", ["capture", "--url", base, "--polls", "1", "--terminal-space"]
+    )
+    monkeypatch.setattr(capture_public_predictions, "APIAccessCode", "test-key")
+    monkeypatch.setattr(
+        capture_public_predictions, "capture", lambda url: {"source": url}
+    )
+    response = Mock(
+        headers={"Date": "Wed, 02 Dec 2026 15:14:43 GMT", "Age": "12"}, status_code=200
+    )
+    response.iter_content.return_value = [b'[{"TerminalID":12}]']
+    context = Mock()
+    context.__enter__ = Mock(return_value=response)
+    context.__exit__ = Mock(return_value=False)
+    get = Mock(return_value=context)
+    monkeypatch.setattr(requests, "get", get)
+
+    capture_public_predictions.main()
+
+    get.assert_called_once_with(
+        capture_public_predictions.TERMINAL_SPACE_URL,
+        params={"apiaccesscode": "test-key"},
+        timeout=(3, 8),
+        stream=True,
+    )
+    text = capsys.readouterr().out
+    assert "test-key" not in text
+    row = json.loads(text)["terminal_space"]
+    assert row["started"] <= row["received"]
+    assert row["data"] == [{"TerminalID": 12}]
+    assert row["cache_age"] == "12"
+    assert row["http_date"] == "Wed, 02 Dec 2026 15:14:43 GMT"

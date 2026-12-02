@@ -14,3 +14,16 @@ uv run python -m scripts.inspect_docked_assignment_shadow /path/to/ferry.db \
 ```
 
 The read-only report joins by exact outlook issue and fractional generation time, and checks the published vessel and estimate on each flagged slot. It distinguishes missing evidence, an unverified join, and a covered issue with zero flags. Repeated flags on the same planned sailing are repeated observations. A prospective evaluation should select the earliest valid flag per sailing and use the later VesselWatch report or an independent movement check. Compare when the flag would have helped, how often the listed vessel still operated, and which trips had already departed.
+
+## Score later outcomes
+
+Use archived forecasts plus later public VesselWatch History CSVs covering the selected Kingston schedule dates. Include all vessels that may have operated the route. Include the next calendar date when the selected service day continues past midnight. [VesselWatch History](https://wsdot.com/ferries/vesselwatch/VesselWatchHis.aspx)
+
+```sh
+uv run python -m scripts.score_docked_assignment_shadow /path/to/ferry.db \
+  /path/to/vesselwatch-exports/*.csv --start 2026-12-02 --through 2026-12-02
+```
+
+The score uses the earliest verified shadow issue for each Kingston-to-Edmonds sailing scheduled in the requested Pacific service days. The issue scan continues through the available archive so forecasts after 3 a.m. can still score a sailing from the prior day. The coverage table counts the issues scanned and labels its date window separately from the sailing cohort.
+
+A future outcome requires a departure minute strictly after forecast generation. An earlier departure and a minute overlapping the issue are separate outcomes. Missing, unnamed, incomplete, conflicting, or shared export claims stay unresolved. The export gives the scheduled date and the departure minute without an actual date. The scorer considers dates within 30 minutes before schedule through six hours after it and leaves departures outside that range unresolved. The future counts compare when withholding a vessel label would have removed a wrong name and when it would have withheld the correct name. Timing misses greater than ten minutes must hold throughout the reported minute. VesselWatch observations describe reported service; use independent movement to review important conflicts.

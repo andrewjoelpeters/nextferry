@@ -114,7 +114,7 @@ def test_uses_same_poll_opposite_boat_and_brackets_first_dock():
         assert case[-3:] == (4, epoch("10:45"), epoch("10:47"))
         db.execute(
             "INSERT INTO sailing_space_snapshots VALUES (12, 8, ?, ?, 'A')",
-            ("2026-01-05T10:20:00.500-08:00", clock("10:50")),
+            ("2026-01-05T10:20:00.000001-08:00", clock("10:50")),
         )
         assert list(return_cases(db, [arrival, arrival])) == [case]
         db.execute(

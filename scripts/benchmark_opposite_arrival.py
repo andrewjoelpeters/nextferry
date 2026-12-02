@@ -7,23 +7,28 @@ from bisect import bisect_right
 from collections import defaultdict, namedtuple
 from contextlib import closing
 from datetime import datetime
-from functools import partial
 from itertools import groupby
 from math import ceil
 from pathlib import Path
 from statistics import mean, median
 
 from backend.config import TRACKED_DIRECTIONS
-from backend.inbound_dwell import zoned_epoch_sql
 from backend.next_sailings import predict_eta_bounded_delay
 from backend.replay import PT
 
 TRAIN_END = int(datetime(2025, 12, 29, 3, tzinfo=PT).timestamp())
 TEST_START = int(datetime(2026, 1, 5, 3, tzinfo=PT).timestamp())
-epoch_sql = partial(zoned_epoch_sql, fractional=True)
 Poll = namedtuple(
     "Poll", "received vessel origin destination dock scheduled eta left name"
 )
+
+
+def offset_epoch(value):
+    try:
+        stamp = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    return stamp.timestamp() if stamp.utcoffset() is not None else None
 
 
 def crossing(poll):
@@ -39,10 +44,11 @@ def crossing(poll):
 
 
 def replay(db):
-    polls = db.execute(f"""
-        SELECT {epoch_sql("collected_at")}, vessel_id, departing_terminal_id,
-               arriving_terminal_id, at_dock, {epoch_sql("scheduled_departure")},
-               {epoch_sql("eta")}, {epoch_sql("left_dock")}, vessel_name
+    db.create_function("offset_epoch", 1, offset_epoch, deterministic=True)
+    polls = db.execute("""
+        SELECT offset_epoch(collected_at), vessel_id, departing_terminal_id,
+               arriving_terminal_id, at_dock, offset_epoch(scheduled_departure),
+               offset_epoch(eta), offset_epoch(left_dock), vessel_name
         FROM vessel_snapshots WHERE in_service ORDER BY 1
     """)
     latest = {}
@@ -218,10 +224,11 @@ def score(rows, offsets):
 
 def return_cases(db, arrivals):
     """Join the latest public return sailing available by issue, then its outcome."""
+    db.create_function("offset_epoch", 1, offset_epoch, deterministic=True)
     frames = defaultdict(lambda: defaultdict(set))
-    for a, b, stamp, scheduled, name in db.execute(f"""
-        SELECT departing_terminal_id, arriving_terminal_id, {epoch_sql("collected_at")},
-            {epoch_sql("departure_time")}, vessel_name FROM sailing_space_snapshots
+    for a, b, stamp, scheduled, name in db.execute("""
+        SELECT departing_terminal_id, arriving_terminal_id, offset_epoch(collected_at),
+            offset_epoch(departure_time), vessel_name FROM sailing_space_snapshots
         """):
         if stamp is not None:
             frame = frames[stamp]
@@ -230,11 +237,11 @@ def return_cases(db, arrivals):
     stamps = sorted(frames)
     outcomes = defaultdict(set)
     movements = defaultdict(set)
-    for vessel, a, b, scheduled, actual in db.execute(f"""
+    for vessel, a, b, scheduled, actual in db.execute("""
         SELECT vessel_id, departing_terminal_id, arriving_terminal_id,
-            {epoch_sql("scheduled_departure")}, {epoch_sql("left_dock")}
+            offset_epoch(scheduled_departure), offset_epoch(left_dock)
         FROM vessel_snapshots WHERE in_service AND NOT at_dock
-        AND {epoch_sql("left_dock")} <= {epoch_sql("collected_at")}
+        AND offset_epoch(left_dock) <= offset_epoch(collected_at)
         """):
         movements[vessel].add(actual)
         if (a, b) in TRACKED_DIRECTIONS:

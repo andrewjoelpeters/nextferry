@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from scripts.check_production import verify_outlook
+from scripts.check_production import verify_board_fragment, verify_outlook
 
 
 def test_deploy_checks_the_returned_outlook_release_and_generation():
@@ -41,3 +41,24 @@ def test_outlook_requires_the_forecast_array(missing_sailings):
         verify_outlook(
             {"now": 100, "interval": 60, **missing_sailings}, None, None, now
         )
+
+
+def test_public_board_has_its_own_release_and_clock_checks():
+    after = datetime.fromtimestamp(100.5, UTC)
+    now = datetime.fromtimestamp(116, UTC)
+    fragment = (
+        '<p id="space-freshness" data-snapshot-time="100" data-poll-seconds="60" '
+        'data-release-sha="new" data-generated-at="1970-01-01T00:01:40.750000+00:00"></p>'
+    )
+    verify_board_fragment(fragment, "new", after, now)
+    with pytest.raises(ValueError, match="expected release SHA"):
+        verify_board_fragment(fragment.replace('"new"', '"old"'), "new", after, now)
+    with pytest.raises(ValueError, match="has not advanced"):
+        verify_board_fragment(fragment.replace(".750000", ".500000"), "new", after, now)
+    with pytest.raises(ValueError, match="does not match the issue key"):
+        verify_board_fragment(fragment.replace('="100"', '="101"'), "new", after, now)
+    with pytest.raises(ValueError, match="Stale sailing board"):
+        verify_board_fragment(fragment, "new", after, datetime.fromtimestamp(281, UTC))
+    with pytest.raises(ValueError, match="unique publication stamp"):
+        verify_board_fragment(fragment * 2, "new", after, now)
+    verify_board_fragment("<p>Legacy board</p>", None, None, now)

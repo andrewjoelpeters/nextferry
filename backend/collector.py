@@ -126,7 +126,11 @@ def collect_once(*, persist_history: bool = True) -> dict[str, Any]:
 
 
 def _collect_cycle(
-    persist_history, interval_override=None, *, persist_departure_positions=False
+    persist_history,
+    interval_override=None,
+    *,
+    persist_departure_positions=False,
+    release_sha=None,
 ):
     """Fetch WSDOT data and build the live artifacts.
 
@@ -180,6 +184,8 @@ def _collect_cycle(
         drive_on_enabled=True,
         snapshot_time=int(generated_at.timestamp()),
         poll_seconds=interval,
+        release_sha=release_sha,
+        generated_at=generated_at.isoformat(),
         report_url="/report-prediction-error",
     )
     ferry_data = build_ferry_data(vessels)
@@ -230,6 +236,9 @@ def _collect_cycle(
             "vessel_count": len(ferry_data),
         },
     }
+    if release_sha:
+        artifacts["meta.json"]["release_sha"] = release_sha
+        artifacts["outlook.json"]["release_sha"] = release_sha
     return (
         artifacts,
         interval,
@@ -466,13 +475,11 @@ def main(argv: list[str] | None = None) -> None:
                     args.interval,
                     persist_departure_positions=not args.no_history
                     and not scenario_path,
+                    release_sha=release_sha,
                 )
             )
             if history_written:
                 next_history = started + HISTORY_SECONDS
-            if release_sha:
-                artifacts["meta.json"]["release_sha"] = release_sha
-                artifacts["outlook.json"]["release_sha"] = release_sha
             if push_key:
                 artifacts["meta.json"]["push_key"] = public_key(push_key)
             write_local(artifacts, args.output_dir)

@@ -1,6 +1,6 @@
 # Verify the prediction release
 
-The production workflow activates the collector, checks fresh publication to R2 and verifies the Worker against the release SHA. The final public check requires the outlook itself to carry that SHA and to be newer than the snapshot observed during activation. Use [the workflow](../.github/workflows/test.yml) for deployment status.
+The production workflow activates the collector, checks fresh publication to R2 and verifies the Worker against the release SHA. The final public check requires the outlook JSON and the HTML fragment loaded by the homepage to each carry that SHA and a fresh generation time after the snapshot observed during activation. Use [the workflow](../.github/workflows/test.yml) for deployment status.
 
 The release recovers from extreme inbound ETAs, uses elapsed time across Pacific clock changes, and puts estimated departure next to projected fill. When the space feed explicitly cancels a sailing, the board leads with departures still expected to operate and shows the cancellation notices below them. The two prediction challengers collect comparison data in shadow.
 

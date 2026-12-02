@@ -8,6 +8,7 @@ import argparse
 import math
 import time
 from datetime import UTC, datetime, timedelta
+from html.parser import HTMLParser
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
@@ -29,21 +30,64 @@ def verify_outlook(outlook, sha, after, now):
         raise ValueError("Public outlook is missing its sailings array")
     if sha and outlook.get("release_sha") != sha:
         raise ValueError("Public outlook does not match the expected release SHA")
-    issue = outlook["now"]
-    interval = outlook["interval"]
-    if type(issue) is not int or type(interval) is not int or interval <= 0:
-        raise ValueError("Invalid outlook issue time or polling interval")
+    generated = None
     if sha or after or "generated_at" in outlook:
-        stamp = datetime.fromisoformat(outlook["generated_at"])
+        generated = outlook.get("generated_at")
+        if not isinstance(generated, str):
+            raise ValueError("Public outlook is missing its generation time")
+    verify_issue_clock(
+        outlook["now"], outlook["interval"], generated, after, now, "outlook"
+    )
+
+
+def verify_issue_clock(issue, interval, generated, after, now, name):
+    if type(issue) is not int or type(interval) is not int or interval <= 0:
+        raise ValueError(f"Invalid {name} issue time or polling interval")
+    if generated is not None:
+        stamp = datetime.fromisoformat(generated)
         if stamp.utcoffset() is None or int(stamp.timestamp()) != issue:
-            raise ValueError("Outlook generation time does not match the issue key")
-        if after and stamp <= after:
             raise ValueError(
-                f"Public outlook has not advanced past {after.isoformat()}"
+                f"{name.capitalize()} generation time does not match the issue key"
             )
+        if after and stamp <= after:
+            raise ValueError(f"Public {name} has not advanced past {after.isoformat()}")
     age = now.timestamp() - issue
     if not -60 <= age <= 2 * interval + 60:
-        raise ValueError(f"Stale outlook ({age:.0f} seconds old)")
+        raise ValueError(f"Stale {name} ({age:.0f} seconds old)")
+
+
+class BoardClock(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.stamps = []
+
+    def handle_starttag(self, tag, attrs):
+        fields = dict(attrs)
+        if fields.get("id") == "space-freshness":
+            self.stamps.append(fields)
+
+
+def verify_board_fragment(html, sha, after, now):
+    if not (sha or after):
+        return
+    board = BoardClock()
+    board.feed(html)
+    if len(board.stamps) != 1:
+        raise ValueError("Public sailing board is missing a unique publication stamp")
+    fields = board.stamps[0]
+    if sha and fields.get("data-release-sha") != sha:
+        raise ValueError("Public sailing board does not match the expected release SHA")
+    generated = fields.get("data-generated-at")
+    if not generated:
+        raise ValueError("Public sailing board is missing its generation time")
+    verify_issue_clock(
+        int(fields.get("data-snapshot-time") or 0),
+        int(fields.get("data-poll-seconds") or 0),
+        generated,
+        after,
+        now,
+        "sailing board",
+    )
 
 
 def verify_snapshot(request, base, sha, after):
@@ -76,7 +120,7 @@ def verify_snapshot(request, base, sha, after):
             time.sleep(15)
 
 
-def check_views(page, base):
+def check_views(page, base, sha=None, after=None):
     from playwright.sync_api import expect
 
     errors = []
@@ -99,6 +143,7 @@ def check_views(page, base):
         page.goto(f"{base}/", wait_until="domcontentloaded")
     if not load.value.ok or load.value.request.headers.get("hx-request") != "true":
         raise ValueError("The home board did not load its HTMX sailing fragment")
+    verify_board_fragment(load.value.text(), sha, after, datetime.now(UTC))
     board = page.locator("#sailings-content")
     terminals = board.locator(".terminal-card:visible")
     expect(terminals.first).to_be_visible()
@@ -205,7 +250,7 @@ def main():
         )
         page.set_default_timeout(30_000)
         stamp = verify_snapshot(page.request, base, args.sha, args.after)
-        check_views(page, base)
+        check_views(page, base, args.sha, args.after)
         print(
             f"Verified snapshot {stamp.isoformat()}"
             + (f" at {args.sha}" if args.sha else "")

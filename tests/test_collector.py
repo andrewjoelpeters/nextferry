@@ -339,7 +339,7 @@ def test_history_uses_elapsed_time_through_idle_and_active_polls(monkeypatch, tm
     attempts = []
     intervals = iter([600, 60, 60, 60, 60, 60, 60])
 
-    def cycle(due, interval_override, *, persist_departure_positions):
+    def cycle(due, interval_override, *, persist_departure_positions, release_sha):
         attempts.append((elapsed, due, persist_departure_positions))
         return (
             {
@@ -403,6 +403,9 @@ def test_collector_publishes_running_release_sha(replay_collector, tmp_path):
     assert meta["release_sha"] == expected
     outlook = json.loads((output / "outlook.json").read_text())
     assert outlook["release_sha"] == expected
+    html = (output / "next-sailings.html").read_text()
+    assert f'data-release-sha="{expected}"' in html
+    assert f'data-generated-at="{outlook["generated_at"]}"' in html
 
 
 def test_history_extraction_resumes_after_failures_without_rescanning(

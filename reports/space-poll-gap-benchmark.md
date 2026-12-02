@@ -6,13 +6,13 @@ Use the minute-cadence WSF samples from the August 8 and 9, 2025 Pacific service
 
 | Poll removed | Eligible sailings | Room with intact history | Room after reset | Room after keeping surrounding counts | Later zero among resolved restored room calls |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| One poll before issue | 80 | 62 | 0 | 61 | 2 / 21 |
-| Two polls before issue | 80 | 62 | 0 | 61 | 2 / 21 |
-| Three polls before issue | 79 | 61 | 0 | 60 | 2 / 20 |
-| Four polls before issue | 79 | 61 | 0 | 60 | 2 / 20 |
-| Five polls before issue | 75 | 58 | 0 | 57 | 2 / 20 |
+| One poll before issue | 80 | 62 | 0 | 61 | 2 / 20 |
+| Two polls before issue | 80 | 62 | 0 | 61 | 2 / 20 |
+| Three polls before issue | 79 | 61 | 0 | 60 | 2 / 19 |
+| Four polls before issue | 79 | 61 | 0 | 60 | 2 / 19 |
+| Five polls before issue | 75 | 58 | 0 | 57 | 2 / 19 |
 
-These are repeated tests on largely the same sailings. In the first row, the recovered forecast matched the intact category on 79 of 80 sailings and the category and fill point on 62. Both observed misses were also room calls in the intact run. On decisions with a fill point in both runs, the largest shift was 17 seconds. No scenario added an unconditional room call that the intact rule withheld. The rows retain unresolved outcomes. In the first row, 49 of 80 outcomes were unresolved. An observed zero or a sufficiently continuous positive history is scored using the sole matching recorded departure. Counts at or after that departure are excluded.
+These are repeated tests on largely the same sailings. In the first row, the recovered forecast matched the intact category on 79 of 80 sailings and the category and fill point on 62. Both observed misses were also room calls in the intact run. On decisions with a fill point in both runs, the largest shift was 17 seconds. No scenario added an unconditional room call that the intact rule withheld. The rows retain unresolved outcomes. In the first row, 50 of 80 outcomes were unresolved. Score an observed zero or a sufficiently continuous positive history using the sole matching recorded departure. A missing count or an observed omission breaks positive coverage. A valid observed zero on the same deck can still establish that zero was reached. Receipts and departures preserve their subsecond clocks. Counts at or after departure are excluded.
 
 Keep this candidate offline. The archival inputs lack the live departure estimate and WSF display flag. The injected hole assumes the assignment remained stable around the omitted poll. On live data, use the collector's receipt diagnostic to separate full poll failures from a withheld sailing, confirmed cancellation or changed deck. In shadow, require a fresh same-sailing count after one confirmed failed poll and keep resets for other gaps. Compare the restored calls and later zeros on prospectively captured busy sailings before changing the rider forecast.
 

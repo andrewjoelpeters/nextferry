@@ -3,15 +3,17 @@
 import argparse
 import json
 import sqlite3
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import date, datetime, time, timedelta
-from itertools import groupby, pairwise
+from itertools import pairwise
 from pathlib import Path
 
 from backend.config import TRACKED_DIRECTIONS
 from backend.drive_on import forecast
 from backend.replay import PT
+from scripts.check_publication_timing import epoch
 
 LEAD_SECONDS = 5 * 60
 
@@ -54,13 +56,21 @@ def observed_outcome(frames, cutoff, assignment, vessel, capacity, issue):
     if departure_vessel != vessel or departure is None or departure <= cutoff:
         return "unresolved"
     positives = [issue]
-    zero = False
+    zero = missing = False
     for stamp, reports in frames:
         if not cutoff < stamp < departure:
             continue
-        count = space_count(reports, vessel, capacity)
-        if count is None:
+        if not reports:
+            missing = True
+            continue
+        if len(reports) != 1:
             return "unresolved"
+        name, count, deck = next(iter(reports))
+        if name != vessel or deck != capacity:
+            return "unresolved"
+        if type(count) is not int or not 0 <= count <= capacity:
+            missing = True
+            continue
         if count == 0:
             zero = True
         else:
@@ -68,7 +78,8 @@ def observed_outcome(frames, cutoff, assignment, vessel, capacity, issue):
     if zero:
         return "later_zero"
     if (
-        len(positives) > 1
+        not missing
+        and len(positives) > 1
         and departure - positives[-1] <= 90
         and all(b - a <= 120 for a, b in pairwise(positives))
     ):
@@ -79,29 +90,54 @@ def observed_outcome(frames, cutoff, assignment, vessel, capacity, issue):
 def score(db, start, end):
     assignments = defaultdict(set)
     for origin, destination, scheduled, vessel, actual in db.execute(
-        """SELECT departing_terminal_id,arriving_terminal_id,unixepoch(scheduled_departure),
-           vessel_name,unixepoch(actual_departure) FROM sailing_events
+        """SELECT departing_terminal_id,arriving_terminal_id,scheduled_departure,
+           vessel_name,actual_departure FROM sailing_events
            WHERE unixepoch(scheduled_departure) >= ? AND unixepoch(scheduled_departure) < ?""",
         (start, end),
     ):
-        assignments[origin, destination, scheduled].add((vessel, actual))
-    records = db.execute(
-        """SELECT departing_terminal_id,arriving_terminal_id,unixepoch(departure_time),
-           unixepoch(collected_at),vessel_name,drive_up_space_count,max_space_count
-           FROM sailing_space_snapshots WHERE unixepoch(departure_time) >= ?
-           AND unixepoch(departure_time) < ? AND unixepoch(collected_at) IS NOT NULL
-           ORDER BY 1,2,3,4""",
+        stamp = epoch(scheduled)
+        if stamp is not None:
+            assignments[origin, destination, stamp].add((vessel, epoch(actual)))
+    by_slot = defaultdict(lambda: defaultdict(set))
+    unknown_clock = set()
+    terminal_receipts = defaultdict(set)
+    for origin, destination, scheduled, received, vessel, count, deck in db.execute(
+        """SELECT departing_terminal_id,arriving_terminal_id,departure_time,collected_at,
+           vessel_name,drive_up_space_count,max_space_count FROM sailing_space_snapshots
+           WHERE unixepoch(departure_time) >= ? AND unixepoch(departure_time) < ?""",
         (start, end),
-    )
-    results = {offset: defaultdict(Counter) for offset in range(1, 6)}
-    for slot, rows in groupby(records, key=lambda row: row[:3]):
-        origin, destination, scheduled = slot
-        if (origin, destination) not in TRACKED_DIRECTIONS:
+    ):
+        scheduled_at = epoch(scheduled)
+        if (origin, destination) not in TRACKED_DIRECTIONS or scheduled_at is None:
             continue
+        slot = origin, destination, scheduled_at
+        received_at = epoch(received)
+        if received_at is None:
+            unknown_clock.add(slot)
+        else:
+            by_slot[slot][received_at].add((vessel, count, deck))
+            terminal_receipts[origin].add(received_at)
+    terminal_receipts = {
+        origin: sorted(receipts) for origin, receipts in terminal_receipts.items()
+    }
+    results = {offset: defaultdict(Counter) for offset in range(1, 6)}
+    for slot, reports in sorted(by_slot.items()):
+        if slot in unknown_clock:
+            continue
+        origin, destination, scheduled = slot
         cutoff = scheduled - LEAD_SECONDS
+        assignment = assignments[slot]
+        end_at = cutoff
+        if len(assignment) == 1:
+            _, actual = next(iter(assignment))
+            end_at = max(cutoff, actual) if actual is not None else cutoff
+        receipts = terminal_receipts[origin]
+        start_index = bisect_left(receipts, cutoff - 90 - 1800)
+        end_index = bisect_right(receipts, end_at)
+        # The archive omits empty slot rows. A sibling received from the same
+        # terminal is evidence that this slot had no usable count in that poll.
         frames = [
-            (stamp, {row[4:] for row in reports})
-            for stamp, reports in groupby(rows, key=lambda row: row[3])
+            (stamp, reports.get(stamp, ())) for stamp in receipts[start_index:end_index]
         ]
         past = [(stamp, reports) for stamp, reports in frames if stamp <= cutoff]
         if not past:
@@ -126,9 +162,7 @@ def score(db, start, end):
                 points.clear()
             else:
                 points.append((stamp, count))
-        outcome = observed_outcome(
-            frames, cutoff, assignments[slot], vessel, capacity, issue
-        )
+        outcome = observed_outcome(frames, cutoff, assignment, vessel, capacity, issue)
         day = (datetime.fromtimestamp(scheduled, PT) - timedelta(hours=3)).date()
         for offset, cohorts in results.items():
             predictions = compare_drop(points, scheduled, offset)

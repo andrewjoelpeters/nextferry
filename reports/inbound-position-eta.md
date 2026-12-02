@@ -43,6 +43,17 @@ The position evidence leaves four of the six recorded-clock gains without a test
 
 ## Score saved forecasts
 
+Run directly against a read-only collector export from this release after a Pacific service day has completed.
+
+```sh
+uv run python -m scripts.score_position_eta_shadow /path/to/collector.db \
+  --start 2026-12-01 --through 2026-12-01 --check
+```
+
+The scorer uses the most recent outlook generated at or before the scheduled 15-minute cutoff, up to six minutes old. It uses fractional generation clocks and declines to score issues without them. The saved estimate and position candidate share one archived row, one exact vessel assignment and one recorded departure. A missing position candidate keeps the saved estimate in both policies. Check `scored_changed` to see how many of the shared outcomes actually tested the challenger. The counts distinguish estimates over ten minutes late, estimates over five minutes early, wrong vessels and unsupported slots. The slot inventory comes from the retained outlooks and timetable attachments. `--check` requires a resolved departure on the final service day. Zero changed forecasts can still be a healthy collection day.
+
+This comparison measures the position challenger against the guarded forecast. It needs prospective changes across multiple service days before it can support a rider release. For a next-boat order comparison, materialize the alternate archive as follows.
+
 Once the shadow collector has run, materialize a departure-only comparison archive. The command preserves the original issue times and other fields and rejects an outlook whose payload clock disagrees with its archive key. Evaluate departure changes separately from drive-on outcomes because the copied drive-on forecasts were computed against the original departure estimates.
 
 ```sh

@@ -12,6 +12,22 @@ from tempfile import TemporaryDirectory
 from backend.inbound_position import POSITION_SHADOW_VERSION
 
 
+def position_departure(row, issue):
+    shadow = row.get("position_eta_shadow")
+    if not shadow or shadow.get("version") != POSITION_SHADOW_VERSION:
+        return None
+    departure = shadow.get("departure")
+    if (
+        row["state"] != "cancelled"
+        and row.get("availability") not in ("ambiguous", "reassigned")
+        and row["departure"] is not None
+        and type(departure) is int
+        and max(row["scheduled"], issue) <= departure < row["departure"]
+    ):
+        return departure
+    return None
+
+
 def materialize(reference, output):
     if output.exists():
         raise FileExistsError(output)
@@ -41,17 +57,7 @@ def materialize(reference, output):
                     )
                 changed = False
                 for row in forecast["sailings"]:
-                    shadow = row.get("position_eta_shadow")
-                    if not shadow or shadow.get("version") != POSITION_SHADOW_VERSION:
-                        continue
-                    departure = shadow.get("departure")
-                    if (
-                        row["state"] != "cancelled"
-                        and row.get("availability") not in ("ambiguous", "reassigned")
-                        and row["departure"] is not None
-                        and type(departure) is int
-                        and max(row["scheduled"], stamp) <= departure < row["departure"]
-                    ):
+                    if (departure := position_departure(row, stamp)) is not None:
                         row["departure"] = departure
                         changed = True
                         changes += 1

@@ -3,7 +3,6 @@
 import argparse
 import json
 import sqlite3
-from bisect import bisect_right
 from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import date, datetime, time, timedelta
@@ -11,9 +10,10 @@ from itertools import groupby
 from pathlib import Path
 
 from backend.replay import PT
-from scripts.audit_departure_movement import SEARCH, crosscheck, epoch, positions
+from scripts.audit_departure_movement import crosscheck, epoch, positions
 from scripts.audit_docked_departures import distance_metres
-from scripts.compare_departure_history import read_exports, usable_clock
+from scripts.compare_departure_history import read_exports
+from scripts.score_next_departure import possible_epochs
 
 
 def tracks(streams):
@@ -41,8 +41,7 @@ def tracks(streams):
         if key in contradictory or len(windows) != 1:
             continue
         start, end = next(iter(windows))
-        next_dock = bisect_right(docks[key], end)
-        if next_dock == len(docks[key]) or docks[key][next_dock] > end + SEARCH:
+        if docks[key][-1] <= end:
             yield key, start, end
 
 
@@ -55,16 +54,19 @@ def export_status(clocks, scheduled, start, end):
     day = datetime.fromtimestamp(scheduled, PT).date()
     # CSV records give a time of day. Only place a minute on the timeline
     # when exactly one local date is plausible near the position interval.
-    minutes = []
+    minutes = set()
     for offset in (-1, 0, 1):
         wall = datetime.combine(day + timedelta(days=offset), actual)
-        for fold in (0, 1) if not usable_clock(wall) else (0,):
+        for fold in (0, 1):
             stamp = wall.replace(tzinfo=PT, fold=fold).timestamp()
-            if start - 14400 <= stamp <= end + 14400:
-                minutes.append(stamp)
+            if (
+                start - 14400 <= stamp <= end + 14400
+                and datetime.fromtimestamp(stamp, PT).replace(tzinfo=None) == wall
+            ):
+                minutes.add(stamp)
     if len(minutes) != 1:
         return "unplaced_export_clock"
-    minute = minutes[0]
+    minute = next(iter(minutes))
     return (
         "overlapping_export_minute"
         if minute <= end and start < minute + 60
@@ -75,12 +77,18 @@ def export_status(clocks, scheduled, start, end):
 def audit(db, streams, exports=()):
     events = defaultdict(set)
     names = defaultdict(set)
+    owners = defaultdict(set)
     for vessel_id, name, a, b, scheduled, actual in db.execute("""
         SELECT vessel_id, vessel_name, departing_terminal_id, arriving_terminal_id,
                scheduled_departure, actual_departure
         FROM sailing_events
     """):
-        events[vessel_id, a, b, epoch(scheduled)].add(epoch(actual))
+        if scheduled:
+            slots = possible_epochs(scheduled)
+            clock = epoch(actual) if len(slots) == 1 else None
+            for slot in slots:
+                events[vessel_id, a, b, slot].add(clock)
+                owners[a, b, slot].add(vessel_id)
         names[vessel_id].add(name)
     # The seasonal index withholds events whose eligible underway clocks disagree.
     # Reuse its eligibility conditions, with the original precision kept for comparison.
@@ -116,6 +124,9 @@ def audit(db, streams, exports=()):
             counts["index_clock_farther_outside"] += error > 60
             continue
         vessel_id, a, b, scheduled = key
+        if owners.get((a, b, scheduled)):
+            counts["slot_indexed_to_another_vessel"] += 1
+            continue
         if len(names[vessel_id]) != 1:
             counts["unidentified_vessel"] += 1
             continue

@@ -37,6 +37,7 @@ def test_windows_need_exact_continuous_assignment_and_no_return():
         [dock, report(7, slot=()), start, next_position],
         [dock, start, next_position, report(18, docked=True)],
         [dock, start, next_position, report(17, slot=()), report(18, docked=True)],
+        [dock, start, next_position, report(17, slot=()), report(30, docked=True)],
     ):
         assert list(tracks({1: samples})) == []
 
@@ -57,6 +58,14 @@ def test_printed_departure_minute_can_cross_midnight_but_cannot_pick_a_fold():
     fallback = datetime(2025, 11, 2, 1, 25, tzinfo=PT).timestamp()
     assert (
         export_status({"01:32"}, fallback, fallback, fallback + 420)
+        == "unplaced_export_clock"
+    )
+
+
+def test_nonexistent_local_clock_cannot_be_placed_in_departure_audit():
+    spring = datetime(2026, 3, 8, 6, 45, tzinfo=PT).timestamp()
+    assert (
+        export_status({"02:30"}, spring, spring + 300, spring + 600)
         == "unplaced_export_clock"
     )
 
@@ -102,3 +111,14 @@ def test_conflicting_raw_clocks_remain_evidence_without_creating_an_index_label(
         assert results["counts"]["missing_with_unique_clock_inside"] == 1
         assert case["outbound_at"] == report(10).stamp
         assert not db.execute("SELECT * FROM sailing_events").fetchall()
+
+        db.execute(
+            "INSERT INTO sailing_events VALUES (2,'Relief',7,3,?,?)",
+            (SCHEDULED.replace(tzinfo=None).isoformat(), SCHEDULED.isoformat()),
+        )
+        result = audit(
+            db,
+            {1: [report(5, docked=True), report(10, 0.015), report(15, 0.030)]},
+        )
+        assert result["missing"] == []
+        assert result["counts"]["slot_indexed_to_another_vessel"] == 1

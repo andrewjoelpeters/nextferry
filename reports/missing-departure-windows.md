@@ -25,7 +25,7 @@ The [collector's event extractor](../backend/database.py) can pick the latest sn
 
 ## Reproduce
 
-Use the [seasonal index](seasonal-archive-validation.md) and its matching raw capture directory. The script looks for a docked observation within 500 m of origin followed by two plausible outbound positions on the same uninterrupted vessel assignment. Repeated intervals, contradictory movement and a return to the origin dock under the same assignment invalidate a candidate. Each position carries its original source time. Thresholds are shared with the [movement cross-check](departure-movement.md).
+Use the [seasonal index](seasonal-archive-validation.md) and its matching raw capture directory. The script looks for a docked observation within 500 m of origin followed by two plausible outbound positions on the same uninterrupted vessel assignment. Repeated intervals, contradictory movement and a return to the origin dock under the same assignment invalidate a candidate. Exclude unindexed candidates when the index credits the same directional slot to a different vessel. Each position carries its original source time. Thresholds are shared with the [movement cross-check](departure-movement.md).
 
 Download the public CSVs for Puyallup, Spokane, Tacoma, WallaWalla and Wenatchee over August 8–October 31, November 1–January 15 and January 16–March 13. Also download Kaleetan for August 8–October 31. The audit matches vessel, direction and local scheduled slot. An offset-free actual clock is placed on the scheduled date or an adjoining date only when there is a single possible minute within four hours of the interval. Unplaceable and conflicting export clocks stay separate. The CSV is used only to review outcomes.
 

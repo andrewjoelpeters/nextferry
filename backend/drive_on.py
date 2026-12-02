@@ -12,6 +12,7 @@ from .sailing_space import reported_count, space_reports
 from .utils import as_utc
 
 VERSION = "recent-slope-v3"
+OUTLOOK_HORIZON_SECONDS = 3 * 3600
 REPLAY_RETENTION_SECONDS = 90 * 86400
 
 
@@ -115,7 +116,7 @@ def build_outlook(conn, routes, terminals, now):
                         availability = "reassigned"
                 # The board can show a later sailing during a disruption.
                 # Keep confirmed cancellations outside the fill forecast window.
-                if dep > now + 3 * 3600 and not cancelled:
+                if dep > now + OUTLOOK_HORIZON_SECONDS and not cancelled:
                     continue
                 # A reassignment or conflicting report starts a new history, even when
                 # the original vessel later returns to the same scheduled departure.

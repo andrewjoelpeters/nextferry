@@ -2,7 +2,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from .replay import current_time
+from .replay import PT, current_time
 
 
 def parse_ms_date(value: str | None) -> datetime | None:
@@ -18,8 +18,20 @@ def parse_ms_date(value: str | None) -> datetime | None:
     return value
 
 
+def as_utc(dt: datetime) -> datetime:
+    """Treat naive ferry times as Pacific and compare absolute instants."""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=PT)
+    return dt.astimezone(UTC)
+
+
+def add_elapsed(dt: datetime, duration: timedelta) -> datetime:
+    """Apply a duration and return the result in Pacific time."""
+    return (as_utc(dt) + duration).astimezone(PT)
+
+
 def string_format_time(dt: datetime):
-    return dt.strftime("%-I:%M %p")
+    return as_utc(dt).astimezone(PT).strftime("%-I:%M %p")
 
 
 def format_time_until(
@@ -28,13 +40,7 @@ def format_time_until(
     if not scheduled_time:
         return "N/A", "status-unknown"
 
-    now = current_time()
-
-    # Make sure scheduled_time is timezone-aware
-    if scheduled_time.tzinfo is None:
-        scheduled_time = scheduled_time.replace(tzinfo=ZoneInfo("America/Los_Angeles"))
-
-    time_diff = scheduled_time - now
+    time_diff = as_utc(scheduled_time) - as_utc(current_time())
     minutes_until = int(time_diff.total_seconds() / 60)
 
     if departed:

@@ -1,0 +1,52 @@
+# Verify the prediction release
+
+The production workflow activates the collector and checks the public metadata, outlook JSON and sailing board fragment before it publishes the Worker. For a new release, all three must identify the expected collector and have been generated after activation started. The final browser check verifies the Worker SHA and checks the outlook and the HTML fragment the homepage loads against the generation observed during preflight. Manual redeploys can use older release artifacts, so they retain the metadata check before publishing. Use [the workflow](../.github/workflows/test.yml) for deployment status.
+
+The release recovers from extreme inbound ETAs, uses elapsed time across Pacific clock changes, and puts estimated departure next to projected fill. When the space feed explicitly cancels a sailing, the board leads with departures still expected to operate and shows the cancellation notices below them. The two prediction challengers collect comparison data in shadow.
+
+## Check the rider board and space feed
+
+Replay `schedule-reset` to check that Seattle’s 3:40 p.m. sailing appears before the three cancellations and that reminders are available on operating sailings. Replay `filling` to check the estimated departure and projected fill on the same chart.
+
+During a transient space-feed failure, the collector can retry once. Search collector logs for `Retrying WSF terminal-space poll` and `WSF terminal-space poll recovered on retry` to distinguish attempts and recoveries. An exhausted request leaves current space unknown. A valid response with one missing count keeps the other sailings’ reported counts. Follow the exact board receipt data to see whether these recoveries preserve enough history for a room forecast.
+
+## Measure when a forecast appears on the public endpoint
+
+```sh
+uv run python -m scripts.check_publication_timing \
+  --url https://nextferry.nextferry-worker-deploy.workers.dev --polls 26 --every 5 \
+  > /tmp/nextferry-public-publication-timing.ndjson
+```
+
+On a transition to a new issue, the probe uses the start of the last older outlook request and the receipt of the first new one to bracket visibility at this public client. It uses `generated_at` in the outlook when consistent with the whole-second issue key. Older outlooks use their whole-second generation interval. With synchronized clocks and a non-regressing endpoint, the bounds include sampling and request uncertainty. A changed ETag or fractional generation clock within one issue second is tracked as a replacement.
+
+The `X-NextFerry-Uploaded-At` header reports R2's upload time for the returned outlook object. When its clock falls between outlook generation and the observer's receipt, the probe reports `generation_to_r2_seconds` and `r2_to_response_seconds` separately. The second number includes the sampling wait and HTTP request. It can be larger on later reads of the same issue. Compatible standalone metadata remains an approximate age check for older collectors. These are measurements from one observer. An individual rider may see a later refresh. [R2 object metadata](https://developers.cloudflare.com/r2/api/workers/workers-api-reference/#r2object-definition)
+
+The exit status covers running the probe. Inspect the sample statuses for failed reads and require a nonempty `publication_delay_seconds_bounds` field to count a measured transition. A successful poll alone cannot measure publication delay.
+
+The December 2 baseline spot check contained 26 successful paired reads across about two minutes. Two new generations were received by 5.58 and 3.59 seconds after their respective whole-second generation keys. Both lower bounds were zero. This verifies the probe on the pre-release collector from one client and supplies no delivery guarantee.
+
+## Check the first completed Pacific service day
+
+On a read-only export, check that [minute-level vessel evidence](minute-departure-positions.md), [exact outlook clocks and fill scores](vessel-aware-fill-shadow.md), and official WSF service-post polling are advancing. The service-post command shows attempted and successful receipts separately. Repeated posts add no new revision.
+
+```sh
+uv run python -m scripts.replay_service_posts /path/to/wsf-service-posts.db \
+  --since 2026-12-02T03:00:00-08:00 --at 2026-12-03T03:00:00-08:00
+```
+
+Use the same collector export for both scorers. Replace `2026-12-02` with a completed Pacific service date. Each service day starts at 3 a.m.
+
+```sh
+uv run python -m scripts.score_position_eta_shadow /path/to/ferry.db \
+  --start 2026-12-02 --through 2026-12-02 --check > /tmp/nextferry-departure-shadow.json
+uv run python -m scripts.score_vessel_fill_shadow /path/to/ferry.db \
+  --start 2026-12-02 --through 2026-12-02 --check > /tmp/nextferry-fill-shadow.json
+uv run python -m scripts.forecast_health /path/to/backtests \
+  --through 2026-12-02 --vessel-fill-db /path/to/ferry.db \
+  --output /tmp/nextferry-prediction-health.html
+```
+
+These readiness checks require at least one resolved comparison on the final requested day. For the departure candidate, inspect `scored_changed` separately. A healthy day can have no changes. For drive-on, read the issued room-call counts, supported outcomes and saved room calls missing a shadow pair alongside the rate. Follow the [departure replay](inbound-position-eta.md) and [fill scorecard](vessel-aware-fill-scorecard.md) for scoring definitions and failure examples.
+
+The historical replay and deployment health checks cover different things. Judge live accuracy on matched future service days, with separate disruption slices, observed baseline misses, and at least baseline answer coverage. Keep experimental forecasts in shadow while the evidence is sparse.

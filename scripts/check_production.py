@@ -6,13 +6,12 @@
 
 import argparse
 import math
+import sys
 import time
 from datetime import UTC, datetime, timedelta
+from html.parser import HTMLParser
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
-
-from playwright.sync_api import Error as PlaywrightError
-from playwright.sync_api import expect, sync_playwright
 
 
 def read_json(request, url):
@@ -25,37 +24,135 @@ def read_json(request, url):
         response.dispose()
 
 
-def verify_snapshot(request, base, sha, after):
-    deadline = time.monotonic() + 16 * 60
+def verify_outlook(outlook, sha, after, now):
+    if not isinstance(outlook, dict):
+        raise ValueError("Expected a public outlook object")
+    if not isinstance(outlook.get("sailings"), list):
+        raise ValueError("Public outlook is missing its sailings array")
+    if sha and outlook.get("release_sha") != sha:
+        raise ValueError("Public outlook does not match the expected release SHA")
+    generated = None
+    if sha or after or "generated_at" in outlook:
+        generated = outlook.get("generated_at")
+        if not isinstance(generated, str):
+            raise ValueError("Public outlook is missing its generation time")
+    verify_issue_clock(
+        outlook["now"], outlook["interval"], generated, after, now, "outlook"
+    )
+
+
+def verify_issue_clock(issue, interval, generated, after, now, name):
+    if type(issue) is not int or type(interval) is not int or interval <= 0:
+        raise ValueError(f"Invalid {name} issue time or polling interval")
+    if generated is not None:
+        stamp = datetime.fromisoformat(generated)
+        if stamp.utcoffset() is None or int(stamp.timestamp()) != issue:
+            raise ValueError(
+                f"{name.capitalize()} generation time does not match the issue key"
+            )
+        if after and stamp <= after:
+            raise ValueError(f"Public {name} has not advanced past {after.isoformat()}")
+    age = now.timestamp() - issue
+    if not -60 <= age <= 2 * interval + 60:
+        raise ValueError(f"Stale {name} ({age:.0f} seconds old)")
+
+
+class BoardClock(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.stamps = []
+
+    def handle_starttag(self, tag, attrs):
+        fields = dict(attrs)
+        if fields.get("id") == "space-freshness":
+            self.stamps.append(fields)
+
+
+def verify_board_fragment(html, sha, after, now):
+    if not (sha or after):
+        return
+    board = BoardClock()
+    board.feed(html)
+    if len(board.stamps) != 1:
+        raise ValueError("Public sailing board is missing a unique publication stamp")
+    fields = board.stamps[0]
+    if sha and fields.get("data-release-sha") != sha:
+        raise ValueError("Public sailing board does not match the expected release SHA")
+    generated = fields.get("data-generated-at")
+    if not generated:
+        raise ValueError("Public sailing board is missing its generation time")
+    verify_issue_clock(
+        int(fields.get("data-snapshot-time") or 0),
+        int(fields.get("data-poll-seconds") or 0),
+        generated,
+        after,
+        now,
+        "sailing board",
+    )
+
+
+def verify_collector_board(request, base, sha, after):
+    response = request.get(
+        f"{base}/next-sailings", headers={"HX-Request": "true"}, timeout=15_000
+    )
+    try:
+        if not response.ok:
+            raise ValueError(f"Public sailing board returned HTTP {response.status}")
+        verify_board_fragment(response.text(), sha, after, datetime.now(UTC))
+    finally:
+        response.dispose()
+
+
+def verify_meta(meta, sha, after, now):
+    if sha and meta.get("release_sha") != sha:
+        raise ValueError("Collector release does not match the expected SHA")
+    stamp = datetime.fromisoformat(meta["generated_at"])
+    if stamp.utcoffset() is None:
+        raise ValueError("Snapshot timestamp has no time zone")
+    if stamp > now + timedelta(seconds=60):
+        raise ValueError("Collector snapshot timestamp is in the future")
+    if after and stamp <= after:
+        raise ValueError(
+            f"Collector snapshot has not advanced past {after.isoformat()}"
+        )
+    if meta["vessel_count"] <= 0 or meta["route_count"] <= 0:
+        raise ValueError("No vessels or routes in the collector snapshot")
+    return stamp
+
+
+def verify_snapshot(request, base, sha, after, *, collector_only=False):
+    from playwright.sync_api import Error as PlaywrightError
+
+    deadline = time.monotonic() + (12 if collector_only else 16) * 60
     while True:
         try:
-            if sha and read_json(request, f"{base}/release.json").get("sha") != sha:
+            if (
+                not collector_only
+                and sha
+                and read_json(request, f"{base}/release.json").get("sha") != sha
+            ):
                 raise ValueError("Worker release does not match the expected SHA")
             meta = read_json(request, f"{base}/live/meta.json")
-            if sha and meta.get("release_sha") != sha:
-                raise ValueError("Collector release does not match the expected SHA")
-            stamp = datetime.fromisoformat(meta["generated_at"])
-            if stamp.utcoffset() is None:
-                raise ValueError("Snapshot timestamp has no time zone")
-            if after and stamp <= after:
-                raise ValueError(
-                    f"Collector snapshot has not advanced past {after.isoformat()}"
-                )
+            stamp = verify_meta(meta, sha, after, datetime.now(UTC))
             outlook = read_json(request, f"{base}/live/outlook.json")
-            age = datetime.now(UTC).timestamp() - outlook["now"]
-            if not -60 <= age <= 2 * outlook["interval"] + 60:
-                raise ValueError(f"Stale outlook ({age:.0f} seconds old)")
-            if meta["vessel_count"] <= 0 or meta["route_count"] <= 0:
-                raise ValueError("No vessels or routes in the collector snapshot")
+            verify_outlook(outlook, sha, after, datetime.now(UTC))
+            if collector_only:
+                verify_collector_board(request, base, sha, after)
             return stamp
         except (KeyError, TypeError, ValueError, PlaywrightError) as error:
             if not (sha or after) or time.monotonic() >= deadline:
                 raise
-            print(f"Waiting for release publication: {error}", flush=True)
+            print(
+                f"Waiting for release publication: {error}",
+                file=sys.stderr if collector_only else sys.stdout,
+                flush=True,
+            )
             time.sleep(15)
 
 
-def check_views(page, base):
+def check_views(page, base, sha=None, after=None):
+    from playwright.sync_api import expect
+
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.on(
@@ -76,6 +173,7 @@ def check_views(page, base):
         page.goto(f"{base}/", wait_until="domcontentloaded")
     if not load.value.ok or load.value.request.headers.get("hx-request") != "true":
         raise ValueError("The home board did not load its HTMX sailing fragment")
+    verify_board_fragment(load.value.text(), sha, after, datetime.now(UTC))
     board = page.locator("#sailings-content")
     terminals = board.locator(".terminal-card:visible")
     expect(terminals.first).to_be_visible()
@@ -159,9 +257,16 @@ def check_views(page, base):
 
 
 def main():
+    from playwright.sync_api import sync_playwright
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", required=True)
     parser.add_argument("--sha", help="Expected Worker and collector Git SHA")
+    parser.add_argument(
+        "--collector-only",
+        action="store_true",
+        help="Verify the collector's public data and print its generation time before publishing the Worker",
+    )
     parser.add_argument(
         "--after",
         type=datetime.fromisoformat,
@@ -174,13 +279,23 @@ def main():
     if urlsplit(base).scheme not in {"http", "https"}:
         parser.error("--url requires an http or https URL")
     with sync_playwright() as playwright:
+        if args.collector_only:
+            request = playwright.request.new_context()
+            try:
+                stamp = verify_snapshot(
+                    request, base, args.sha, args.after, collector_only=True
+                )
+                print(stamp.isoformat())
+            finally:
+                request.dispose()
+            return
         browser = playwright.chromium.launch(channel="chrome")
         page = browser.new_page(
             viewport={"width": 390, "height": 844}, service_workers="block"
         )
         page.set_default_timeout(30_000)
         stamp = verify_snapshot(page.request, base, args.sha, args.after)
-        check_views(page, base)
+        check_views(page, base, args.sha, args.after)
         print(
             f"Verified snapshot {stamp.isoformat()}"
             + (f" at {args.sha}" if args.sha else "")

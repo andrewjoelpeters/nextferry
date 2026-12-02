@@ -3,6 +3,7 @@
 import logging
 
 from .serializers import TerminalSpace
+from .utils import as_utc
 from .wsdot_client import get_sailing_space
 
 logger = logging.getLogger(__name__)
@@ -22,7 +23,7 @@ def space_reports(terminals):
                 key = (
                     terminal.terminal_id,
                     arrival.terminal_id,
-                    int(boat.departure.timestamp()),
+                    int(as_utc(boat.departure).timestamp()),
                 )
                 signature = (
                     boat.vessel_name,
@@ -41,13 +42,15 @@ def space_reports(terminals):
 
 
 def reported_count(boat, arrival):
+    count = arrival.drive_up_space_count
     if (
         not boat.is_cancelled
         and arrival.display_drive_up_space
-        and 0 <= arrival.drive_up_space_count <= arrival.max_space_count
+        and count is not None
+        and 0 <= count <= arrival.max_space_count
         and arrival.max_space_count > 0
     ):
-        return arrival.drive_up_space_count
+        return count
     return None
 
 

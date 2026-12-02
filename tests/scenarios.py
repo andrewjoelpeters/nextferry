@@ -646,3 +646,86 @@ def scenario_wenatchee_late_night():
         ]
     ]
     return raw
+
+
+def scenario_schedule_reset(cancelled_count=3):
+    """The terminal cancels slots while a two-hour-old assignment lingers."""
+    now = _now()
+    departures = [
+        now + timedelta(minutes=offset) for offset in (-120, 10, 55, 100, 145, 190)
+    ]
+    ships = [
+        ("Walla Walla", 1, 70),
+        ("Spokane", 2, 62),
+        ("Walla Walla", 1, 70),
+        ("Spokane", 2, 62),
+        ("Walla Walla", 1, 70),
+        ("Spokane", 2, 62),
+    ]
+    trips = list(zip(departures, ships, strict=True))
+    raw = _scenario([], now=now)
+    raw["vessels"] = [
+        dict(
+            _vessel(
+                70,
+                "Walla Walla",
+                1,
+                _SEA,
+                _BI,
+                None,
+                None,
+                None,
+                None,
+                True,
+                None,
+                now - timedelta(minutes=125),
+                departures[0],
+                "sea-bi",
+            ),
+            TimeStamp=_ms_date(now),
+        ),
+    ]
+    raw["schedules"] = {
+        "5": {
+            "TerminalCombos": [
+                {
+                    "DepartingTerminalID": _SEA["id"],
+                    "DepartingTerminalName": _SEA["name"],
+                    "ArrivingTerminalID": _BI["id"],
+                    "ArrivingTerminalName": _BI["name"],
+                    "SailingNotes": "",
+                    "Times": [
+                        _make_sailing(stamp, name, position, vessel_id, [5])
+                        for stamp, (name, position, vessel_id) in trips
+                    ],
+                }
+            ],
+        }
+    }
+    raw["sailing_space"] = [
+        {
+            "TerminalID": _SEA["id"],
+            "TerminalName": _SEA["name"],
+            "DepartingSpaces": [
+                {
+                    "Departure": _ms_date(stamp),
+                    "IsCancelled": index < cancelled_count,
+                    "VesselID": vessel_id,
+                    "VesselName": name,
+                    "MaxSpaceCount": 144,
+                    "SpaceForArrivalTerminals": [
+                        {
+                            "TerminalID": _BI["id"],
+                            "TerminalName": _BI["name"],
+                            "DriveUpSpaceCount": 22,
+                            "ReservableSpaceCount": 0,
+                            "MaxSpaceCount": 144,
+                        }
+                    ],
+                }
+                for index, (stamp, (name, _, vessel_id)) in enumerate(trips)
+            ],
+        }
+    ]
+
+    return raw

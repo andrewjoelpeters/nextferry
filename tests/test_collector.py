@@ -61,6 +61,95 @@ def test_collect_once_builds_live_artifacts(artifacts, replay_collector):
     )
 
 
+@pytest.mark.parametrize("missing_field", [False, True])
+@pytest.mark.parametrize("recover_poll", [False, True])
+def test_missing_drive_up_count_keeps_other_reports_available(
+    replay_collector, missing_field, recover_poll, monkeypatch
+):
+    from contextlib import closing
+    from datetime import UTC, datetime
+
+    from backend.database import get_connection
+    from tests.scenarios import _ms_date
+
+    baseline = collect_once(persist_history=False)["outlook.json"]
+    first = baseline["sailings"][0]
+    second = next(
+        row for row in baseline["sailings"] if row["origin"] != first["origin"]
+    )
+
+    def terminal(row, count):
+        arrival = {
+            "TerminalID": row["destination"],
+            "TerminalName": "Destination",
+            "DriveUpSpaceCount": count,
+            "DisplayDriveUpSpace": True,
+            "ReservableSpaceCount": None,
+            "MaxSpaceCount": 100,
+        }
+        if count is None and missing_field:
+            arrival.pop("DriveUpSpaceCount")
+        return {
+            "TerminalID": row["origin"],
+            "TerminalName": "Origin",
+            "DepartingSpaces": [
+                {
+                    "Departure": _ms_date(
+                        datetime.fromtimestamp(row["scheduled"], UTC)
+                    ),
+                    "IsCancelled": False,
+                    "VesselID": 1,
+                    "VesselName": row["vessel"],
+                    "MaxSpaceCount": 100,
+                    "SpaceForArrivalTerminals": [arrival],
+                }
+            ],
+        }
+
+    terminal_data = [
+        terminal(first, None),
+        terminal(second, 0),
+    ]
+    if recover_poll:
+        from unittest.mock import Mock, patch
+
+        from backend import collector, wsdot_client
+
+        response = Mock()
+        response.json.return_value = terminal_data
+        fetch = Mock(side_effect=[wsdot_client.requests.Timeout(), response])
+        monkeypatch.setattr(wsdot_client.requests, "get", fetch)
+
+        def request_space():
+            with patch.object(wsdot_client, "get_replay_time", return_value=None):
+                return wsdot_client.get_sailing_space()
+
+        monkeypatch.setattr(collector, "get_sailing_space", request_space)
+    else:
+        replay._scenario_data["sailing_space"] = terminal_data
+    published = collect_once()["outlook.json"]["sailings"]
+    if recover_poll:
+        assert fetch.call_count == 2
+    by_slot = {(row["origin"], row["scheduled"]): row for row in published}
+    unknown = by_slot[first["origin"], first["scheduled"]]
+    full = by_slot[second["origin"], second["scheduled"]]
+    assert (unknown["availability"], unknown["state"], unknown["remaining"]) == (
+        "withheld",
+        "unknown",
+        None,
+    )
+    assert (full["availability"], full["state"], full["remaining"]) == (
+        "reported",
+        "full",
+        0,
+    )
+    with closing(get_connection()) as db:
+        rows = db.execute(
+            "SELECT departing_terminal_id, drive_up_space_count FROM sailing_space_snapshots"
+        ).fetchall()
+    assert [tuple(row) for row in rows] == [(second["origin"], 0)]
+
+
 def test_write_local_writes_all_objects(artifacts, tmp_path):
     output_dir = tmp_path / "live"
 
@@ -93,6 +182,103 @@ def test_collect_once_persists_history(replay_collector):
     collect_once(persist_history=True)
 
     assert get_snapshot_count() == 2
+
+
+def test_vessel_history_keeps_feed_clock_and_receipt_before_schedule_fetch(
+    replay_collector, monkeypatch
+):
+    from contextlib import closing
+    from datetime import timedelta
+
+    from backend import collector
+    from backend.database import get_connection
+
+    received = replay.current_time()
+    reported = received - timedelta(seconds=47, milliseconds=500)
+    first, second = replay.get_scenario_data()["vessels"]
+    first["TimeStamp"] = f"/Date({int(reported.timestamp() * 1000)}{reported:%z})/"
+    second["TimeStamp"] = None
+    clock = received
+    fetch_schedule = collector.get_schedule_today
+    enrich_positions = collector.get_vessels_with_delays
+
+    def delayed_enrichment(positions):
+        nonlocal clock
+        clock += timedelta(seconds=100)
+        return enrich_positions(positions)
+
+    def delayed_schedule(route):
+        nonlocal clock
+        clock += timedelta(seconds=20)
+        return fetch_schedule(route)
+
+    monkeypatch.setattr(collector, "current_time", lambda: clock)
+    monkeypatch.setattr(collector, "get_vessels_with_delays", delayed_enrichment)
+    monkeypatch.setattr(collector, "get_schedule_today", delayed_schedule)
+    artifacts = collect_once()
+    assert artifacts["meta.json"]["generated_at"] == clock.isoformat()
+    assert artifacts["outlook.json"]["generated_at"] == clock.isoformat()
+    assert artifacts["outlook.json"]["now"] == int(clock.timestamp())
+    assert clock > received
+    with closing(get_connection()) as db:
+        clocks = {
+            name: (source, receipt)
+            for name, source, receipt in db.execute(
+                """SELECT vessel_name,position_reported_at,position_received_at
+                   FROM vessel_snapshots"""
+            )
+        }
+    assert clocks[first["VesselName"]] == (reported.isoformat(), received.isoformat())
+    assert clocks[second["VesselName"]] == (None, received.isoformat())
+
+
+def test_position_clock_migration_preserves_existing_history(tmp_path, monkeypatch):
+    from contextlib import closing
+
+    from backend import database
+
+    monkeypatch.setattr(database, "get_db_path", lambda: tmp_path / "legacy.db")
+    database.init_db()
+    with closing(database.get_connection()) as db:
+        db.execute("ALTER TABLE vessel_snapshots DROP COLUMN position_received_at")
+        db.execute("ALTER TABLE vessel_snapshots DROP COLUMN position_reported_at")
+        db.execute("""INSERT INTO vessel_snapshots
+            (collected_at,vessel_id,vessel_name,in_service,at_dock,latitude)
+            VALUES ('2026-11-28T22:00:00-08:00',1,'Spokane',1,1,47.8)""")
+        db.commit()
+    database.init_db()
+    database.init_db()
+    database.insert_vessel_snapshots_batch(
+        [
+            (
+                "2026-11-28T22:01:00-08:00",
+                2,
+                "Tacoma",
+                None,
+                3,
+                "Bainbridge",
+                7,
+                "Seattle",
+                47.6,
+                -122.5,
+                0,
+                None,
+                1,
+                1,
+                None,
+                None,
+                None,
+                None,
+            )
+        ]
+    )
+    with closing(database.get_connection()) as db:
+        rows = db.execute("""SELECT vessel_name,latitude,position_reported_at,position_received_at
+                             FROM vessel_snapshots ORDER BY vessel_id""").fetchall()
+    assert list(map(tuple, rows)) == [
+        ("Spokane", 47.8, None, None),
+        ("Tacoma", 47.6, None, None),
+    ]
 
 
 def test_poll_interval_follows_service_across_midnight():
@@ -153,8 +339,8 @@ def test_history_uses_elapsed_time_through_idle_and_active_polls(monkeypatch, tm
     attempts = []
     intervals = iter([600, 60, 60, 60, 60, 60, 60])
 
-    def cycle(due, interval_override):
-        attempts.append((elapsed, due))
+    def cycle(due, interval_override, *, persist_departure_positions, release_sha):
+        attempts.append((elapsed, due, persist_departure_positions))
         return (
             {
                 "meta.json": {"route_count": 2, "vessel_count": 1},
@@ -162,6 +348,7 @@ def test_history_uses_elapsed_time_through_idle_and_active_polls(monkeypatch, tm
             },
             next(intervals),
             due,
+            ([], 0, None, 0),
         )
 
     def sleep(seconds):
@@ -174,25 +361,33 @@ def test_history_uses_elapsed_time_through_idle_and_active_polls(monkeypatch, tm
     monkeypatch.setattr(collector, "build_week", lambda _: {"days": {}})
     monkeypatch.setattr(collector, "record_outlook", lambda *_: None)
     monkeypatch.setattr(collector, "save_replay", lambda *_: None)
+    monkeypatch.setattr(collector, "archive_bulletins", lambda *_: None)
+    monkeypatch.setattr(collector, "archive_cameras", lambda *_: None)
+    monkeypatch.setattr(collector, "archive_service_posts", lambda *_: None)
     monkeypatch.setenv("RAILWAY_VOLUME_MOUNT_PATH", str(tmp_path))
     monkeypatch.setattr(collector, "_collect_cycle", cycle)
     monkeypatch.setattr(collector, "write_local", lambda *_: None)
-    monkeypatch.setattr(collector, "init_db", lambda: None)
     monkeypatch.setattr(collector, "extract_sailing_events", lambda: None)
     monkeypatch.setattr(collector.time, "monotonic", lambda: elapsed)
     monkeypatch.setattr(collector.time, "sleep", sleep)
     with pytest.raises(StopIteration):
         collector.main(["--no-upload"])
-    assert [seconds for seconds, due in attempts if due] == [0, 600, 900]
+    assert [seconds for seconds, due, _ in attempts if due] == [0, 600, 900]
+    assert all(archive for _, _, archive in attempts)
 
 
 def test_forecast_fragment_expires_with_configured_cadence(replay_collector):
     from backend.collector import _collect_cycle
 
-    artifacts, interval, _ = _collect_cycle(False, interval_override=27)
+    artifacts, interval, _, _ = _collect_cycle(False, interval_override=27)
     outlook = artifacts["outlook.json"]
     assert interval == outlook["interval"] == 27
     assert f'data-snapshot-time="{outlook["now"]}"' in artifacts["next-sailings.html"]
+    assert (
+        f'data-generated-at="{outlook["generated_at"]}"'
+        in artifacts["next-sailings.html"]
+    )
+    assert "data-release-sha" not in artifacts["next-sailings.html"]
     assert 'data-poll-seconds="27"' in artifacts["next-sailings.html"]
 
 
@@ -211,6 +406,11 @@ def test_collector_publishes_running_release_sha(replay_collector, tmp_path):
         ["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parents[1], text=True
     ).strip()
     assert meta["release_sha"] == expected
+    outlook = json.loads((output / "outlook.json").read_text())
+    assert outlook["release_sha"] == expected
+    html = (output / "next-sailings.html").read_text()
+    assert f'data-release-sha="{expected}"' in html
+    assert f'data-generated-at="{outlook["generated_at"]}"' in html
 
 
 def test_history_extraction_resumes_after_failures_without_rescanning(
@@ -402,3 +602,405 @@ def test_alert_retry_expiry_and_late_reassigned_sailing(monkeypatch):
     assert sender.call_count == 3
     dispatch(publisher, None, meta, lambda: now + 86400)
     client.delete_object.assert_called_once_with(Bucket="test", Key=name)
+
+
+def test_departure_positions_capture_successful_poll_even_if_schedule_fails(
+    replay_collector, monkeypatch
+):
+    from contextlib import closing
+    from datetime import timedelta
+
+    from backend import collector
+    from backend.database import get_connection
+
+    received = replay.current_time()
+    fixture = replay.get_scenario_data()["vessels"][0]
+    fixture["TimeStamp"] = (received - timedelta(milliseconds=250)).isoformat()
+
+    def fail(_):
+        raise RuntimeError("schedule unavailable")
+
+    monkeypatch.setattr(collector, "get_schedule_today", fail)
+    with pytest.raises(RuntimeError, match="schedule unavailable"):
+        collector._collect_cycle(False, persist_departure_positions=True)
+
+    with closing(get_connection()) as db:
+        row = db.execute(
+            "SELECT received_at, reported_at FROM departure_positions WHERE vessel_id = ?",
+            (fixture["VesselID"],),
+        ).fetchone()
+        assert tuple(row) == (received.timestamp(), received.timestamp() - 0.25)
+    assert get_snapshot_count() == 0
+
+
+def test_departure_positions_keep_minutes_separate_from_five_minute_history(
+    replay_collector, monkeypatch
+):
+    from contextlib import closing
+    from datetime import timedelta
+
+    from backend import collector
+    from backend.database import get_connection
+
+    received = replay.current_time()
+    fixture = replay.get_scenario_data()["vessels"][0]
+    clock = received
+    polls = 0
+    fetch_positions = collector.get_vessel_positions
+
+    def fetch():
+        nonlocal polls
+        polls += 1
+        return fetch_positions()
+
+    monkeypatch.setattr(collector, "current_time", lambda: clock)
+    monkeypatch.setattr(collector, "get_vessel_positions", fetch)
+    collector._collect_cycle(True, persist_departure_positions=True)
+    clock += timedelta(minutes=1)
+    fixture["AtDock"] = False
+    fixture["LeftDock"] = received.isoformat()
+    collector._collect_cycle(False, persist_departure_positions=True)
+
+    with closing(get_connection()) as db:
+        rows = db.execute(
+            """SELECT received_at, at_dock, left_dock FROM departure_positions
+               WHERE vessel_id = ? ORDER BY poll_minute""",
+            (fixture["VesselID"],),
+        ).fetchall()
+        assert [tuple(row) for row in rows] == [
+            (received.timestamp(), 1, None),
+            (clock.timestamp(), 0, received.timestamp()),
+        ]
+    assert get_snapshot_count() == 2
+    assert polls == 2
+
+
+def test_departure_positions_respect_route_deduplication_and_retention(
+    replay_collector,
+):
+    from contextlib import closing
+    from datetime import timedelta
+
+    from backend.database import get_connection
+    from backend.departure_positions import record_departure_positions
+    from backend.wsdot_client import get_vessel_positions
+
+    wall = replay.current_time().replace(second=0, microsecond=0)
+    vessel = get_vessel_positions()[0].model_copy(update={"timestamp": None})
+    other = vessel.model_copy(
+        update={"vessel_id": 999, "route_name": [], "departing_terminal_id": 999}
+    )
+    with closing(get_connection()) as db, db:
+        record_departure_positions(db, [vessel], wall - timedelta(days=91))
+        record_departure_positions(db, [vessel, other], wall)
+        record_departure_positions(db, [vessel], wall + timedelta(seconds=5))
+        rows = db.execute(
+            "SELECT vessel_id, received_at, reported_at FROM departure_positions"
+        ).fetchall()
+        assert [tuple(row) for row in rows] == [
+            (vessel.vessel_id, wall.timestamp(), None)
+        ]
+
+
+def test_departure_archive_failure_leaves_rider_artifacts_intact(
+    replay_collector, monkeypatch
+):
+    from backend import collector
+
+    before, _, _, _ = collector._collect_cycle(False)
+
+    def fail(*_):
+        raise OSError("archive write failed")
+
+    monkeypatch.setattr(collector, "record_departure_positions", fail)
+    after, _, written, _ = collector._collect_cycle(
+        False, persist_departure_positions=True
+    )
+    assert after == before
+    assert not written
+
+
+def test_departure_positions_do_not_record_replay(replay_collector):
+    from contextlib import closing
+
+    from backend.database import get_connection
+
+    collect_once()
+    with closing(get_connection()) as db:
+        assert db.execute("SELECT COUNT(*) FROM departure_positions").fetchone()[0] == 0
+
+
+def test_competing_rows_are_a_barrier_in_either_order(replay_collector):
+    from contextlib import closing
+    from datetime import timedelta
+
+    from backend.database import get_connection
+    from backend.departure_positions import record_departure_positions
+    from backend.wsdot_client import get_vessel_positions
+
+    wall = replay.current_time().replace(second=0, microsecond=0)
+    first = get_vessel_positions()[0]
+    second = first.model_copy(update={"at_dock": not first.at_dock})
+    elsewhere = first.model_copy(
+        update={
+            "route_name": [],
+            "departing_terminal_id": 999,
+            "arriving_terminal_id": None,
+        }
+    )
+    with closing(get_connection()) as db, db:
+        record_departure_positions(db, [first, second], wall)
+        record_departure_positions(db, [first], wall + timedelta(seconds=10))
+        record_departure_positions(db, [second, first], wall + timedelta(minutes=1))
+        record_departure_positions(db, [first, first], wall + timedelta(minutes=2))
+        record_departure_positions(
+            db, [first, second], wall + timedelta(minutes=2, seconds=10)
+        )
+        record_departure_positions(db, [elsewhere, first], wall + timedelta(minutes=3))
+        rows = db.execute(
+            """SELECT ambiguous, reported_at, origin, at_dock, latitude
+               FROM departure_positions ORDER BY poll_minute"""
+        ).fetchall()
+        assert [tuple(row) for row in rows] == [
+            (1, None, None, None, None),
+            (1, None, None, None, None),
+            (
+                0,
+                first.timestamp.timestamp(),
+                first.departing_terminal_id,
+                first.at_dock,
+                first.latitude,
+            ),
+            (1, None, None, None, None),
+        ]
+
+
+@pytest.mark.parametrize("fail_shadow", (False, True))
+def test_vessel_aware_fill_scores_follow_saved_outlook_and_are_private(
+    tmp_path, monkeypatch, fail_shadow
+):
+    from contextlib import closing
+
+    from backend import collector
+    from backend.database import get_connection
+    from backend.drive_on import read_replay_artifact
+    from tests.test_delay_fill_shadow import inbound, outlook
+
+    monkeypatch.delenv("NEXTFERRY_SCENARIO", raising=False)
+    monkeypatch.setattr("backend.database.get_db_path", lambda: tmp_path / "ferry.db")
+    row = outlook()
+    when = row["observed"]
+    saved = {"now": when, "sailings": [row]}
+    artifacts = {
+        "outlook.json": saved,
+        "meta.json": {"route_count": 1, "vessel_count": 1},
+    }
+    clocks = ([inbound(when)], when - 8, when - 5, when + 0.2)
+    monkeypatch.setattr(
+        collector, "_collect_cycle", lambda *_, **__: (artifacts, 60, False, clocks)
+    )
+
+    if fail_shadow:
+        write_shadow = collector.record_delay_fill
+
+        def write_then_fail(*args):
+            write_shadow(*args)
+            raise RuntimeError("simulated write failure")
+
+        monkeypatch.setattr(collector, "record_delay_fill", write_then_fail)
+
+    output = tmp_path / "out"
+    collector.main(["--once", "--no-upload", "--output-dir", str(output)])
+    assert json.loads((output / "outlook.json").read_text()) == json.loads(
+        json.dumps(saved)
+    )
+    assert {p.name for p in output.iterdir()} == {"outlook.json", "meta.json"}
+    with closing(get_connection()) as db:
+        assert read_replay_artifact(db, "outlook", when) == json.loads(
+            json.dumps(saved)
+        )
+        assert db.execute("SELECT COUNT(*) FROM delay_fill_shadow").fetchone()[
+            0
+        ] == int(not fail_shadow)
+
+
+def test_shadow_uses_existing_api_calls_and_keeps_receipt_order(
+    replay_collector, monkeypatch
+):
+    from datetime import timedelta
+
+    from backend import collector
+
+    now = replay.current_time()
+    clocks = iter(now + timedelta(seconds=n) for n in (1, 3, 5, 9))
+    calls = []
+    get_positions = collector.get_vessel_positions
+    get_space = collector.get_sailing_space
+
+    def positions():
+        calls.append("vessel")
+        return get_positions()
+
+    def space():
+        calls.append("space")
+        return get_space()
+
+    monkeypatch.setattr(collector, "current_time", lambda: next(clocks))
+    monkeypatch.setattr(collector, "get_vessel_positions", positions)
+    monkeypatch.setattr(collector, "get_sailing_space", space)
+
+    artifacts, _, _, (fleet, fleet_receipt, space_receipt, generation) = (
+        collector._collect_cycle(False)
+    )
+
+    assert calls == ["vessel", "space"]
+    assert len(fleet) == artifacts["meta.json"]["vessel_count"]
+    assert (fleet_receipt, space_receipt, generation) == tuple(
+        now.timestamp() + n for n in (1, 3, 9)
+    )
+    assert "delay_fill_shadow" not in artifacts["outlook.json"]
+
+
+@pytest.mark.parametrize("replacement", ("new_count", "missing_slot", "failed_score"))
+def test_same_second_replacement_never_inherits_old_vessel_score(
+    tmp_path, monkeypatch, replacement
+):
+    from contextlib import closing
+
+    from backend import collector
+    from backend.database import get_connection
+    from backend.drive_on import read_replay_artifact
+    from tests.test_delay_fill_shadow import inbound, outlook
+
+    monkeypatch.delenv("NEXTFERRY_SCENARIO", raising=False)
+    monkeypatch.setattr("backend.database.get_db_path", lambda: tmp_path / "ferry.db")
+    original = outlook()
+    when = original["observed"]
+    rows = (
+        [dict(original, remaining=47, state="tight")]
+        if replacement != "missing_slot"
+        else []
+    )
+    next_outlook = {"now": when, "sailings": rows}
+    receptions = iter(
+        (
+            ({"now": when, "sailings": [original]}, when + 0.2),
+            (next_outlook, when + 0.6),
+        )
+    )
+
+    def cycle(*_, **__):
+        saved, generated = next(receptions)
+        return (
+            {"outlook.json": saved, "meta.json": {"route_count": 1, "vessel_count": 1}},
+            60,
+            False,
+            ([inbound(when)], when - 8, when - 5, generated),
+        )
+
+    monkeypatch.setattr(collector, "_collect_cycle", cycle)
+    args = ["--once", "--no-upload", "--output-dir", str(tmp_path / "out")]
+    collector.main(args)
+    with closing(get_connection()) as db:
+        assert (
+            db.execute("SELECT forecast_state FROM delay_fill_shadow").fetchone()[0]
+            == "space"
+        )
+
+    if replacement == "failed_score":
+
+        def fail(*_):
+            raise RuntimeError("simulated replacement failure")
+
+        monkeypatch.setattr(collector, "record_delay_fill", fail)
+
+    collector.main(args)
+    with closing(get_connection()) as db:
+        assert read_replay_artifact(db, "outlook", when) == json.loads(
+            json.dumps(next_outlook)
+        )
+        assert tuple(
+            db.execute(
+                "SELECT generated, space_received FROM outlook_clocks WHERE observed=?",
+                (when,),
+            ).fetchone()
+        ) == (when + 0.6, when - 5)
+        scores = db.execute(
+            "SELECT forecast_state,generated FROM delay_fill_shadow"
+        ).fetchall()
+        assert [tuple(row) for row in scores] == (
+            [("tight", when + 0.6)] if replacement == "new_count" else []
+        )
+
+
+@pytest.mark.parametrize("clocks", ("wsdot", "naive_space", "naive_schedule"))
+@pytest.mark.parametrize("cancelled_count", (0, 1, 2, 3, 4, 6))
+def test_schedule_reset_keeps_the_next_operating_ferry_on_the_board(
+    replay_collector, cancelled_count, clocks
+):
+    import re
+
+    from backend.utils import parse_ms_date
+    from tests.scenarios import scenario_schedule_reset
+
+    raw = scenario_schedule_reset(cancelled_count)
+    replay.get_scenario_data().update(raw)
+    trips = raw["schedules"]["5"]["TerminalCombos"][0]["Times"]
+    departures = [parse_ms_date(trip["DepartingTime"]) for trip in trips]
+    if clocks == "naive_space":
+        for report, departure in zip(
+            raw["sailing_space"][0]["DepartingSpaces"], departures, strict=True
+        ):
+            report["Departure"] = departure.replace(tzinfo=None).isoformat()
+    if clocks == "naive_schedule":
+        for trip, departure in zip(trips, departures, strict=True):
+            trip["DepartingTime"] = departure.replace(tzinfo=None).isoformat()
+
+    def key(stamp):
+        return f"7-3-{int(stamp.timestamp())}"
+
+    artifacts = collect_once(persist_history=False)
+    alert_states = artifacts["meta.json"]["alert_trips"]
+    expected_operating = departures[cancelled_count : cancelled_count + 3]
+    old_notices = departures[: min(cancelled_count, 3)]
+    assert list(alert_states) == [
+        key(stamp) for stamp in expected_operating + old_notices
+    ]
+    assert all(
+        alert_states[key(stamp)]["state"] != "ended" for stamp in expected_operating
+    )
+    assert all(alert_states[key(stamp)]["state"] == "ended" for stamp in old_notices)
+    html = artifacts["next-sailings.html"]
+    assert html.count("openAlertPicker(this)") == len(expected_operating)
+    assert html.count(">Cancelled</span>") == len(old_notices)
+    assert re.findall(r'data-trip="([^"]+)"', html) == list(alert_states)
+    assert re.findall(r'data-departure="([^"]+)"', html) == [
+        stamp.isoformat() for stamp in expected_operating + old_notices
+    ]
+    assert [row["scheduled"] for row in artifacts["outlook.json"]["today"]] == [
+        int(stamp.timestamp()) for stamp in departures
+    ]
+    if cancelled_count == 3:
+        # A new report clears the cancellation for the 2:55 p.m. sailing.
+        raw["sailing_space"][0]["DepartingSpaces"][2]["IsCancelled"] = False
+        restored = collect_once(persist_history=False)
+        assert next(iter(restored["meta.json"]["alert_trips"])) == key(departures[2])
+        assert (
+            restored["meta.json"]["alert_trips"][key(departures[2])]["state"] != "ended"
+        )
+
+        # Conflicting feed rows leave the older assignment unresolved.
+        records = raw["sailing_space"][0]["DepartingSpaces"]
+        records.append(dict(records[0], IsCancelled=False))
+        conflict = collect_once(persist_history=False)
+        assert (
+            conflict["meta.json"]["alert_trips"][key(departures[0])]["state"]
+            == "docked"
+        )
+    if cancelled_count == 6:
+        # A confirmed cancellation can still matter beyond the fill horizon.
+        statuses = {
+            row["scheduled"]: row["state"]
+            for row in artifacts["outlook.json"]["sailings"]
+        }
+        assert statuses[int(departures[-1].timestamp())] == "cancelled"

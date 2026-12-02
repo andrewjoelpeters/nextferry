@@ -28,7 +28,7 @@ def check(page, base, scenario):
         assert boat["AtDock"] is False and boat["PredictedDeparture"] is None
     board = board_cards.evaluate_all("(rows) => rows.map(row => row.outerHTML)")
     for summary in board_cards.locator("summary").all():
-        summary.click()
+        summary.press("Enter")
     opened = board_cards.evaluate_all("(rows) => rows.map(row => row.outerHTML)")
 
     terminal.locator(".full-timetable").click()
@@ -42,7 +42,7 @@ def check(page, base, scenario):
         == board
     )
     for i in range(3):
-        current.nth(i).locator("summary").click()
+        current.nth(i).locator("summary").press("Enter")
     assert (
         current.evaluate_all("(rows) => rows.slice(0, 3).map(row => row.outerHTML)")
         == opened
@@ -54,7 +54,7 @@ def check(page, base, scenario):
     expect(page.locator("#rows [data-live-space]")).to_have_count(0)
     page.locator(".dates button").nth(2).click()
     future = page.locator("#rows details").first
-    future.locator("summary").click()
+    future.locator("summary").press("Enter")
     labels = future.locator(".leg-timeline dt").all_text_contents()
     assert (
         len(labels) == 2
@@ -71,16 +71,16 @@ def check(page, base, scenario):
 
 def check_boat_at_opposite_terminal(page, base):
     page.goto(f"{base}/?replay=crossing")
-    for origin, vessel, dock, destination in [
-        (12, "Puyallup", "Edmonds", "Kingston"),
-        (7, "Spokane", "Bainbridge", "Seattle"),
+    for origin, vessel, dock, destination, docked_at in [
+        (12, "Puyallup", "Edmonds", "Kingston", "1:55 PM"),
+        (7, "Spokane", "Bainbridge", "Seattle", "1:45 PM"),
     ]:
         terminal = page.locator(f'.terminal-card[data-origin="{origin}"]')
         if not terminal.is_visible():
             page.locator(f'.reverse-direction[data-origin="{origin}"]:visible').click()
         card = terminal.locator(f'details[data-vessel="{vessel}"]').first
         clock = card.locator(".departure-clock strong").inner_text()
-        card.locator("summary").click()
+        card.locator("summary").press("Enter")
         timeline = card.locator(".leg-timeline")
         expect(timeline.locator("dt")).to_have_text(
             [
@@ -90,7 +90,7 @@ def check_boat_at_opposite_terminal(page, base):
                 f"Departs {destination}",
             ]
         )
-        assert timeline.locator(".observed dd").first.inner_text().strip()
+        expect(timeline.locator(".observed dd").first).to_have_text(docked_at)
         expect(timeline.locator(".departure-event dd")).to_have_text(
             "Scheduled " + clock
         )
@@ -171,7 +171,7 @@ def check_space_readings(page, base):
                     .filter(has=page.locator(".deck-signal"))
                     .first
                 )
-                card.locator("summary").click()
+                card.locator("summary").press("Enter")
                 reading = card.get_by_role("img", name="12 spaces left", exact=True)
                 last_report = card.get_by_text(
                     "Last report · 12 spaces at 2:00 PM", exact=True
@@ -202,8 +202,8 @@ def check_wenatchee_history(page, base):
         cards = root.locator('details[data-vessel="Wenatchee"]')
         for index, label in enumerate(
             [
-                "Spaces remaining, from 177 to 160",
-                "Spaces remaining, from 197 to 188",
+                "Reported spaces: 177 at 10:22 PM, 160 at 10:32 PM.",
+                "Reported spaces: 197 at 10:22 PM, 188 at 10:49 PM.",
             ]
         ):
             card = cards.nth(index)
@@ -215,13 +215,46 @@ def check_wenatchee_history(page, base):
         expect(cards.nth(2).locator("space-history .plot")).to_have_count(0)
 
 
+def check_schedule_reset(page, base):
+    page.goto(f"{base}/?replay=schedule-reset")
+    cards = page.locator('.terminal-card[data-origin="7"] details.sailing-item')
+    expect(cards).to_have_count(6)
+    expect(cards.locator(".departure-clock strong")).to_have_text(
+        [
+            "3:40 PM",
+            "4:25 PM",
+            "5:10 PM",
+            "Scheduled 12:00 PM",
+            "Scheduled 2:10 PM",
+            "Scheduled 2:55 PM",
+        ]
+    )
+    for index in range(6):
+        reminder = cards.nth(index).get_by_role("button", name="Remind me")
+        expect(reminder).to_have_count(int(index < 3))
+    expect(cards.get_by_text("Cancelled", exact=True)).to_have_count(3)
+
+
+def check_loading_projection(page, base):
+    page.goto(f"{base}/drive-on?origin=7&replay=filling")
+    card = (
+        page.locator('#rows details[data-vessel="Walla Walla"]')
+        .filter(has=page.locator("space-history .space-time-full"))
+        .first
+    )
+    card.locator("summary").press("Enter")
+    expect(card.locator("space-history .plot")).to_be_visible()
+    expect(card.locator(".space-time-departure dt")).to_have_text("Estimated departure")
+    expect(card.locator(".space-time-full dt")).to_have_text("Projected full")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", default="http://127.0.0.1:8765")
     args = parser.parse_args()
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel="chrome")
-        for width in (320, 1100):
+        for width in (320, 390, 1100):
             page = browser.new_page(
                 viewport={"width": width, "height": 850}, service_workers="block"
             )
@@ -232,6 +265,8 @@ def main():
             check_boat_at_opposite_terminal(page, args.base.rstrip("/"))
             check_map_timeline(page, args.base.rstrip("/"))
             check_space_readings(page, args.base.rstrip("/"))
+            check_schedule_reset(page, args.base.rstrip("/"))
+            check_loading_projection(page, args.base.rstrip("/"))
             page.close()
         browser.close()
     print(

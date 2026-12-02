@@ -30,11 +30,16 @@ from tests.scenarios import (
     scenario_just_departed,
     scenario_multi_route,
     scenario_null_fields,
+    scenario_schedule_reset,
     scenario_wenatchee_late_night,
 )
 
 CASES = {
     "overdue": ("At dock · 50 min late", scenario_at_dock_overdue),
+    "schedule-reset": (
+        "Schedule reset · three cancelled sailings",
+        scenario_schedule_reset,
+    ),
     "filling": ("Loading · filling quickly", scenario_multi_route),
     "crossing": ("Underway · delayed crossing", scenario_en_route_delayed),
     "departed": ("Just departed · on time", scenario_just_departed),

@@ -1,11 +1,16 @@
 from datetime import datetime, timedelta
 from typing import Literal, NotRequired, TypedDict
-from zoneinfo import ZoneInfo
 
 from .database import get_departed_sailing_space
 from .replay import PT, current_time
 from .serializers import EtaBoundedTrace, RouteSchedule
-from .utils import format_delay_text, format_time_until, string_format_time
+from .utils import (
+    add_elapsed,
+    as_utc,
+    format_delay_text,
+    format_time_until,
+    string_format_time,
+)
 
 
 class SailingEvent(TypedDict):
@@ -26,7 +31,7 @@ def _event(action, terminal, time, kind="") -> SailingEvent:
 def _observed(stamp):
     if stamp and stamp.tzinfo is None:
         stamp = stamp.replace(tzinfo=PT)
-    return stamp if stamp and stamp <= current_time() else None
+    return stamp if stamp and as_utc(stamp) <= as_utc(current_time()) else None
 
 
 def _sailing_events(sailing, schedule, info, departure) -> list[SailingEvent]:
@@ -51,8 +56,8 @@ def _sailing_events(sailing, schedule, info, departure) -> list[SailingEvent]:
             events.append(_event("Docked", prior_origin, dock_time, "observed"))
         if inbound and sailing.inbound_vessel_scheduled_departure:
             delay = sailing.inbound_vessel_delay_minutes or 0
-            stamp = sailing.inbound_vessel_scheduled_departure + timedelta(
-                minutes=delay
+            stamp = add_elapsed(
+                sailing.inbound_vessel_scheduled_departure, timedelta(minutes=delay)
             )
             prefix = "Est." if delay else "Scheduled"
             events.append(
@@ -78,8 +83,8 @@ def _sailing_events(sailing, schedule, info, departure) -> list[SailingEvent]:
         if (
             eta
             and (not at_dock or isinstance(trace, EtaBoundedTrace))
-            and (not left or eta > left)
-            and eta >= current_time()
+            and (not left or as_utc(eta) > as_utc(left))
+            and as_utc(eta) >= as_utc(current_time())
         ):
             arrival = _event(
                 "Arrives",
@@ -99,7 +104,7 @@ def _sailing_events(sailing, schedule, info, departure) -> list[SailingEvent]:
             and at_dock is None
             and not sailing.delay_in_minutes
             and sailing.scheduled_arrival
-            and sailing.scheduled_arrival > sailing.scheduled_departure
+            and as_utc(sailing.scheduled_arrival) > as_utc(sailing.scheduled_departure)
         ):
             events.append(
                 _event(
@@ -117,7 +122,7 @@ def _format_vessel_status(sailing) -> dict:
         return {}
 
     def fmt_time(dt):
-        return dt.strftime("%I:%M %p").lstrip("0") if dt else None
+        return string_format_time(dt) if dt else None
 
     if sailing.vessel_at_dock:
         # Vessel is at dock — boarding/unloading
@@ -130,9 +135,7 @@ def _format_vessel_status(sailing) -> dict:
         if dock_time:
             result["docked_at"] = fmt_time(dock_time)
             now = current_time()
-            if dock_time.tzinfo is None:
-                dock_time = dock_time.replace(tzinfo=ZoneInfo("America/Los_Angeles"))
-            minutes_docked = int((now - dock_time).total_seconds() / 60)
+            minutes_docked = int((as_utc(now) - as_utc(dock_time)).total_seconds() / 60)
             if minutes_docked >= 0:
                 if minutes_docked < 60:
                     result["docked_duration"] = f"{minutes_docked}m"
@@ -148,15 +151,15 @@ def _format_vessel_status(sailing) -> dict:
         if sailing.scheduled_departure:
             result["departure_time_label"] = "Est." if delay else "Scheduled"
             if delay:
-                predicted = sailing.scheduled_departure + timedelta(minutes=delay)
+                predicted = add_elapsed(
+                    sailing.scheduled_departure, timedelta(minutes=delay)
+                )
                 result["predicted_departure"] = fmt_time(predicted)
                 # Check if vessel is overdue (10+ min past predicted departure)
                 now = current_time()
-                if predicted.tzinfo is None:
-                    predicted = predicted.replace(
-                        tzinfo=ZoneInfo("America/Los_Angeles")
-                    )
-                minutes_overdue = int((now - predicted).total_seconds() / 60)
+                minutes_overdue = int(
+                    (as_utc(now) - as_utc(predicted)).total_seconds() / 60
+                )
                 if minutes_overdue >= 10:
                     result["overdue"] = True
                     result["minutes_overdue"] = minutes_overdue
@@ -235,8 +238,10 @@ def _space_outlook(row, delayed):
 def _departure_estimate(sailing):
     if sailing.scheduled_departure is None:
         return None
-    return sailing.scheduled_departure + timedelta(
-        minutes=sailing.delay_in_minutes or 0
+    if isinstance(sailing.prediction_trace, EtaBoundedTrace):
+        return sailing.prediction_trace.predicted_departure
+    return add_elapsed(
+        sailing.scheduled_departure, timedelta(minutes=sailing.delay_in_minutes or 0)
     )
 
 
@@ -244,7 +249,7 @@ def _departure_order(sailing):
     estimate = _departure_estimate(sailing)
     if estimate is None:
         return float("inf")
-    return (estimate if estimate.tzinfo else estimate.replace(tzinfo=PT)).timestamp()
+    return as_utc(estimate).timestamp()
 
 
 def process_routes_for_display(
@@ -262,14 +267,34 @@ def process_routes_for_display(
         for schedule in route.schedules:
             processed_sailings = []
 
-            # Show departed sailings + next 3 upcoming
-            departed = [s for s in schedule.times if s.departed]
+            departed = [(s, None) for s in schedule.times if s.departed]
+            operating, cancellations = [], []
             upcoming = sorted(
                 (s for s in schedule.times if not s.departed), key=_departure_order
-            )[:3]
-            visible_sailings = departed + upcoming
+            )
+            for index, sailing in enumerate(upcoming):
+                signal = (
+                    signals.get(
+                        (
+                            schedule.departing_terminal_id,
+                            schedule.arriving_terminal_id,
+                            int(as_utc(sailing.scheduled_departure).timestamp()),
+                            sailing.vessel_name,
+                        )
+                    )
+                    if sailing.scheduled_departure
+                    else None
+                )
+                if signal is not None and signal["state"] == "cancelled":
+                    # Keep notices the original three-row selection would show.
+                    if index < 3:
+                        cancellations.append((sailing, signal))
+                elif len(operating) < 3:
+                    operating.append((sailing, signal))
+                if index >= 2 and len(operating) == 3:
+                    break
 
-            for sailing in visible_sailings:
+            for sailing, signal in departed + operating + cancellations:
                 estimated_departure = _departure_estimate(sailing)
 
                 actual_departure = _observed(sailing.vessel_left_dock)
@@ -294,18 +319,6 @@ def process_routes_for_display(
                 # Final status prioritizes delay status if there is a delay
                 final_status = delay_status if sailing.delay_in_minutes else base_status
 
-                signal = (
-                    signals.get(
-                        (
-                            schedule.departing_terminal_id,
-                            schedule.arriving_terminal_id,
-                            int(sailing.scheduled_departure.timestamp()),
-                            sailing.vessel_name,
-                        )
-                    )
-                    if sailing.scheduled_departure and not sailing.departed
-                    else None
-                )
                 space_outlook = (
                     _space_outlook(signal, (sailing.delay_in_minutes or 0) > 0)
                     if signal
@@ -340,7 +353,7 @@ def process_routes_for_display(
                         (
                             schedule.departing_terminal_id,
                             schedule.arriving_terminal_id,
-                            int(sailing.scheduled_departure.timestamp()),
+                            int(as_utc(sailing.scheduled_departure).timestamp()),
                             sailing.vessel_name,
                         )
                     )
@@ -352,12 +365,12 @@ def process_routes_for_display(
 
                 # Build display_time: arrow notation for delays
                 scheduled_time_str = (
-                    sailing.scheduled_departure.strftime("%I:%M %p").lstrip("0")
+                    string_format_time(sailing.scheduled_departure)
                     if sailing.scheduled_departure
                     else "N/A"
                 )
                 estimated_time_str = (
-                    estimated_departure.strftime("%I:%M %p").lstrip("0")
+                    string_format_time(estimated_departure)
                     if estimated_departure
                     else "N/A"
                 )
@@ -417,7 +430,7 @@ def process_routes_for_display(
                     "events": events,
                     "inbound_arrival": inbound_arrival,
                     "alert_trip": (
-                        f"{schedule.departing_terminal_id}-{schedule.arriving_terminal_id}-{int(sailing.scheduled_departure.timestamp())}"
+                        f"{schedule.departing_terminal_id}-{schedule.arriving_terminal_id}-{int(as_utc(sailing.scheduled_departure).timestamp())}"
                         if sailing.scheduled_departure
                         else None
                     ),
@@ -433,7 +446,7 @@ def process_routes_for_display(
                     "actual_departure": int(actual_departure.timestamp())
                     if sailing.departed and actual_departure and not cancelled
                     else None,
-                    "alert_eta": int(sailing.inbound_vessel_eta.timestamp())
+                    "alert_eta": int(as_utc(sailing.inbound_vessel_eta).timestamp())
                     if inbound_arrival and sailing.inbound_vessel_eta
                     else None,
                     "cancelled": cancelled,
@@ -441,7 +454,11 @@ def process_routes_for_display(
                     "space_outlook": space_outlook,
                     "departing_terminal_name": schedule.departing_terminal_name,
                     "scheduled_departure_iso": (
-                        sailing.scheduled_departure.isoformat()
+                        (
+                            sailing.scheduled_departure
+                            if sailing.scheduled_departure.tzinfo is not None
+                            else sailing.scheduled_departure.replace(tzinfo=PT)
+                        ).isoformat()
                         if sailing.scheduled_departure
                         else ""
                     ),

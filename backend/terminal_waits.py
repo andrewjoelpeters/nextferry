@@ -90,8 +90,10 @@ def waits_at(db, now):
         reading = driver_wait_notice(title)
         if reading is not None:
             terminals = {reading["terminal"]}
-        elif re.search(r"\b(?:wait|queue)\b", title, re.IGNORECASE):
+        elif re.search(r"\b(?:waits?|queues?)\b", title, re.IGNORECASE):
             terminals = set(re.findall(r"\b(?:edmonds|kingston)\b", title.casefold()))
+            if re.search(r"\b(?:both|either) terminals?\b", title, re.IGNORECASE):
+                terminals.update(TERMINALS)
         else:
             continue
         if not terminals:

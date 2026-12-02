@@ -92,6 +92,11 @@ def test_unrecognized_clearance_or_bad_date_cannot_revive_old_wait(
     newer = notice(issue, CLEAR, bulletin=7)
     replacements = [
         dict(newer, AlertFullTitle="Edm/King - No extended vehicle wait at Kingston"),
+        dict(newer, AlertFullTitle="Edm/King - No extended waits at Kingston"),
+        dict(
+            newer, AlertFullTitle="Edm/King - Vehicle queues have cleared at Kingston"
+        ),
+        dict(newer, AlertFullTitle="Edm/King - No extended waits at either terminal"),
         dict(
             newer,
             AlertFullTitle="Edm/King - Kingston and Edmonds terminal status - no extended wait at either terminal",

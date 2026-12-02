@@ -2,7 +2,8 @@ from datetime import UTC, datetime
 
 import pytest
 
-from scripts.score_public_next_departure import paired_replays, score
+from scripts.score_public_next_departure import paired_replays, score, wsf_timetable
+from scripts.score_public_predictions import fleet_epoch, public_boards
 
 
 def stamp(value):
@@ -210,6 +211,10 @@ def test_replay_pair_joins_raw_wsf_clocks_and_rejects_different_receipts():
                     ms = int(datetime.fromisoformat(row[field]).timestamp() * 1000)
                     row[field] = f"/Date({ms}-0800)/"
         for poll in (left, right):
+            payload = poll["outlook"]["data"]
+            payload["now"] = int(receipt)
+            for row in payload["sailings"]:
+                row["observed"] = payload["now"]
             poll.update(
                 source="local-wsf-replay",
                 terminal_space=space,
@@ -223,6 +228,73 @@ def test_replay_pair_joins_raw_wsf_clocks_and_rejects_different_receipts():
     assert result["summary"]["paired_decisions"] == 1
     with pytest.raises(ValueError):
         paired_replays(reference, candidate[:-1], raw)
+    candidate[0]["outlook"]["data"]["now"] -= 1
+    with pytest.raises(ValueError, match="generation"):
+        paired_replays(reference, candidate, raw)
+    candidate[0]["outlook"]["data"]["now"] += 1
     candidate[-1]["terminal_space"] = dict(raw[-1]["terminal_space"], data=None)
     with pytest.raises(ValueError, match="do not match"):
         paired_replays(reference, candidate, raw)
+
+
+def test_replay_generation_can_round_up_to_receipt_precision():
+    raw_receipt = 1796235971.0991108
+    generated = 1796235971.099111
+    frame = poll(int(generated), raw_receipt, [], [])
+    frame["outlook"]["data"]["generated_at"] = stamp(generated)
+    assert list(public_boards([frame]))[0][:2] == (raw_receipt, generated)
+    frame["outlook"]["data"]["generated_at"] = stamp(generated + 0.000001)
+    assert not list(public_boards([frame]))
+
+
+def test_paired_truth_accounts_for_an_overdue_boat_first_seen_after_the_query():
+    reference = reversal(missing=True)
+    candidate = reversal(missing=True)
+    for frame in reference:
+        frame["fleet"]["data"] = [
+            row for row in frame["fleet"]["data"] if row["VesselName"] != "A"
+        ]
+    reference[2]["fleet"]["data"].append(vessel("A", 720, None, 977))
+    result = score(reference, candidate=candidate, timetable={(12, 8, 960)})
+    assert kingston(result)["truth"]["status"] == "possible_unobserved_competitor"
+
+    reference.insert(-1, poll(1020, 1025, [], [vessel("A", 720, None, 1015)]))
+    result = score(reference, candidate=candidate, timetable={(12, 8, 960)})
+    assert kingston(result)["truth"]["status"] == "observed_next"
+
+
+def test_raw_clocks_require_full_wsf_dates():
+    assert fleet_epoch("/Date(1100000-0800)/") == 1100
+    assert fleet_epoch("/Date(1100000-0800)/BAD") is None
+    assert fleet_epoch("/Date(1100000+2460)/") is None
+
+
+def test_paired_timetable_requires_current_pacific_service_day_coverage():
+    current = datetime(2026, 12, 2, 19, tzinfo=UTC).timestamp()
+    receipts = {
+        key: {
+            "started": current - 400,
+            "received": current - 300,
+            "data": {
+                "TerminalCombos": [
+                    {
+                        "DepartingTerminalID": origin,
+                        "ArrivingTerminalID": destination,
+                        "Times": [{"DepartingTime": stamp(current + 300)}],
+                    }
+                    for origin, destination in ((first, second), (second, first))
+                ]
+            },
+        }
+        for key, first, second in (("5", 3, 7), ("6", 8, 12))
+    }
+    assert len(wsf_timetable(receipts, current, current + 600)) == 4
+    with pytest.raises(ValueError, match="one Pacific service day"):
+        wsf_timetable(receipts, current, current + 86400)
+    times = receipts["5"]["data"]["TerminalCombos"][0]["Times"]
+    times[0]["DepartingTime"] = stamp(current - 86400)
+    with pytest.raises(ValueError, match="all tracked directions"):
+        wsf_timetable(receipts, current, current + 600)
+    times[0]["DepartingTime"] = "/Date(1100000-0800)/BAD"
+    with pytest.raises(ValueError, match="scheduled departure clock"):
+        wsf_timetable(receipts, current, current + 600)

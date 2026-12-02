@@ -4,12 +4,14 @@ import argparse
 import json
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
+from datetime import datetime, timedelta
 from math import ceil
 from pathlib import Path
 
 from backend.config import TRACKED_DIRECTIONS
-from backend.serializers import RawRouteSchedule
+from backend.replay import PT
 from backend.timetable_coverage import MAX_FORECAST_AGE
+from scripts.check_publication_timing import epoch
 from scripts.score_public_predictions import (
     MAX_POSITION_AGE,
     departure_clocks,
@@ -68,18 +70,26 @@ def competing_slots(direction, minute, rows, schedule, positions, *, waiting=Fal
         if slot[:2] != direction:
             continue
         for samples in vessels.values():
-            if waiting:
-                latest = max(
-                    ((stamp, docked) for stamp, docked in samples if stamp <= minute),
-                    default=None,
-                )
-                if latest and latest[1] and minute - latest[0] <= MAX_POSITION_AGE:
-                    rivals[slot] = min(rivals.get(slot, minute), minute)
             first_underway = min(
                 (stamp for stamp, docked in samples if not docked and stamp >= minute),
                 default=None,
             )
             if first_underway is None:
+                if waiting:
+                    last_docked = max(
+                        (
+                            stamp
+                            for stamp, docked in samples
+                            if docked
+                            and minute - MAX_POSITION_AGE
+                            <= stamp
+                            <= minute + OUTCOME_HORIZON
+                        ),
+                        default=None,
+                    )
+                    if last_docked is not None:
+                        earliest = max(minute, last_docked)
+                        rivals[slot] = min(rivals.get(slot, earliest), earliest)
                 continue
             # An underway observation gives an upper bound on when it left.
             last_docked = max(
@@ -294,6 +304,15 @@ def score(polls, history=(), *, candidate=None, timetable=None):
             )
     return {
         "decision_interval_seconds": STEP,
+        **(
+            {
+                "usable_outlook_reads": dict(
+                    zip(models, (len(boards), len(alternate)), strict=True)
+                )
+            }
+            if comparison
+            else {}
+        ),
         "summary": summarize(decisions, models),
         "directions": {
             f"{a}-{b}": summarize(
@@ -305,25 +324,39 @@ def score(polls, history=(), *, candidate=None, timetable=None):
     }
 
 
-def wsf_timetable(receipts, first_poll):
+def service_day(stamp):
+    return (datetime.fromtimestamp(stamp, PT) - timedelta(hours=3)).date()
+
+
+def wsf_timetable(receipts, first_poll, last_poll):
     if set(receipts) != {"5", "6"}:
         raise ValueError("Expected WSF schedule receipts for routes 5 and 6")
-    directions = set()
+    day = service_day(first_poll)
+    if service_day(last_poll) != day:
+        raise ValueError("Paired replay must stay within one Pacific service day")
     slots = set()
     for response in receipts.values():
-        if not 0 < response["started"] <= response["received"] <= first_poll:
-            raise ValueError("WSF timetable must be received before replay starts")
-        for combo in RawRouteSchedule.model_validate(response["data"]).terminal_combos:
-            direction = combo.departing_terminal_id, combo.arriving_terminal_id
-            if direction in TRACKED_DIRECTIONS:
-                directions.add(direction)
-                for departure in combo.times:
-                    clock = departure.scheduled_departure
-                    if clock is None or clock.utcoffset() is None or clock.microsecond:
-                        raise ValueError("Invalid WSF scheduled departure clock")
-                    slots.add((*direction, int(clock.timestamp())))
-    if directions != set(TRACKED_DIRECTIONS):
-        raise ValueError("WSF timetable does not cover all tracked directions")
+        started, received = response["started"], response["received"]
+        if not 0 < started <= received <= first_poll or service_day(started) != day:
+            raise ValueError(
+                "WSF timetable must be received before replay on its service day"
+            )
+        for combo in response["data"]["TerminalCombos"]:
+            direction = combo["DepartingTerminalID"], combo["ArrivingTerminalID"]
+            if any(type(terminal) is not int for terminal in direction):
+                raise ValueError("Invalid WSF timetable direction")
+            if direction not in TRACKED_DIRECTIONS:
+                continue
+            for row in combo["Times"]:
+                clock = fleet_epoch(row["DepartingTime"])
+                if clock is None or not clock.is_integer():
+                    raise ValueError("Invalid WSF scheduled departure clock")
+                if service_day(clock) == day:
+                    slots.add((*direction, int(clock)))
+    if {slot[:2] for slot in slots} != set(TRACKED_DIRECTIONS):
+        raise ValueError(
+            "WSF timetable does not cover all tracked directions on the replay day"
+        )
     return slots
 
 
@@ -353,6 +386,17 @@ def paired_replays(reference, candidate, raw_polls):
                 or poll["terminal_space"] != space
             ):
                 raise ValueError("Replay receipts do not match the shared WSF capture")
+            payload = outlook["data"]
+            if payload is not None and (
+                not isinstance(payload, dict)
+                or type(payload.get("now")) is not int
+                or payload["now"] != int(last)
+                or (
+                    "generated_at" in payload
+                    and epoch(payload["generated_at"]) != round(last, 6)
+                )
+            ):
+                raise ValueError("Outlook generation does not match the replay receipt")
             stream.append(dict(outlook=outlook, fleet=fleet))
     return streams
 
@@ -389,7 +433,9 @@ def main():
                 polls, read_ndjson(args.candidate), inputs[1:]
             )
             timetable = wsf_timetable(
-                inputs[0]["schedule_receipts"], polls[0]["fleet"]["started"]
+                inputs[0]["schedule_receipts"],
+                polls[0]["fleet"]["started"],
+                polls[-1]["outlook"]["received"],
             )
         except (KeyError, TypeError, ValueError) as error:
             parser.error(str(error))

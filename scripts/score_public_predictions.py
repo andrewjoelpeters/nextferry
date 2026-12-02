@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import re
 from bisect import bisect_right
 from collections import Counter, defaultdict
 from datetime import datetime
@@ -44,7 +45,13 @@ def public_boards(polls):
         generated = issue
         if "generated_at" in payload:
             generated = epoch(payload["generated_at"])
-            if generated is None or int(generated) != issue or generated > received:
+            # ISO generation clocks have microsecond precision. A replay
+            # generation at the raw receipt may round up on serialization.
+            if (
+                generated is None
+                or int(generated) != issue
+                or generated > round(received, 6)
+            ):
                 continue
         schedule = payload.get("today")
         slots = (
@@ -64,11 +71,17 @@ def fleet_epoch(value):
     """Read clocks from both raw WSF and the public NextFerry fleet JSON."""
     if not isinstance(value, str):
         return None
+    if not value.startswith("/Date("):
+        return epoch(value)
+    if not re.fullmatch(
+        r"/Date\([0-9]+(?:[+-](?:[01][0-9]|2[0-3])[0-5][0-9])?\)/", value
+    ):
+        return None
     try:
         parsed = parse_ms_date(value)
     except (ValueError, OverflowError, OSError):
         return None
-    return parsed.timestamp() if isinstance(parsed, datetime) else epoch(value)
+    return parsed.timestamp() if isinstance(parsed, datetime) else None
 
 
 def departure_clocks(polls, history=()):

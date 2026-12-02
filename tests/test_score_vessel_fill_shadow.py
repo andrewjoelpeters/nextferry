@@ -119,7 +119,9 @@ def test_fixed_policies_share_outcomes_and_expose_unpaired_rider_room_calls(db):
     bounds = report["unresolved_outcome_sensitivity"]
     assert bounds["saved_room_without_pair"] == 1
     assert bounds["target_margin_bounds"] == [-0.1, -0.1]
-    assert bounds["result"] == "meets_target_under_all_label_assignments"
+    assert (
+        bounds["paired_rate_only_result"] == "within_target_under_all_label_assignments"
+    )
     assert result["policies"]["saved"]["false_room"] == 1
     assert result["policies"]["vessel_risk"]["false_room"] == 0
     assert (
@@ -277,7 +279,7 @@ def test_competing_vessel_is_an_assignment_conflict_even_without_its_clock(
     ("extra_candidate_calls", "expected"),
     [
         (0, "depends_on_unresolved_outcomes"),
-        (40, "meets_target_under_all_label_assignments"),
+        (40, "within_target_under_all_label_assignments"),
     ],
 )
 def test_unresolved_bounds_match_every_possible_completion(
@@ -311,7 +313,7 @@ def test_unresolved_bounds_match_every_possible_completion(
     assert result["target_margin_bounds"] == pytest.approx([min(margins), max(margins)])
     assert result["unresolved_room_calls"] == dict(both=1, saved_only=1, vessel_only=1)
     assert result["candidate_has_at_least_baseline_paired_room_calls"]
-    assert result["result"] == expected
+    assert result["paired_rate_only_result"] == expected
 
 
 def test_missing_baseline_room_calls_or_errors_cannot_establish_a_reduction():
@@ -319,16 +321,36 @@ def test_missing_baseline_room_calls_or_errors_cannot_establish_a_reduction():
     tally(group, {"saved": False, "vessel_risk": True}, (0, 0, 0), "observed_space")
     result = unresolved_sensitivity(group)
     assert result["target_margin_bounds"] is None
-    assert result["result"] == "no_room_calls_for_one_or_both_policies"
+    assert result["paired_rate_only_result"] == "no_room_calls_for_one_or_both_policies"
 
     tally(group, {"saved": True, "vessel_risk": True}, (0, 0, 0), "observed_space")
     group["counts"]["all_saved_room_calls"] += 1
     result = unresolved_sensitivity(group)
     assert result["target_margin_bounds"] == [0, 0]
-    assert result["result"] == "no_observed_baseline_error"
+    assert result["paired_rate_only_result"] == "no_observed_baseline_error"
 
     tally(group, {"saved": True, "vessel_risk": True}, (0, 0, 0), "reported_zero")
     group["counts"]["all_saved_room_calls"] += 1
     result = unresolved_sensitivity(group)
     assert result["target_margin_bounds"][0] > 0
-    assert result["result"] == "misses_target_under_all_label_assignments"
+    assert (
+        result["paired_rate_only_result"] == "above_target_under_all_label_assignments"
+    )
+
+
+def test_a_lower_paired_rate_does_not_imply_retained_room_coverage():
+    group = new_group()
+    group["counts"]["all_saved_room_calls"] = 100
+    for index in range(100):
+        tally(
+            group,
+            {"saved": True, "vessel_risk": index == 1},
+            (0, 0, 0),
+            "reported_zero" if index == 0 else "observed_space",
+        )
+    result = unresolved_sensitivity(group)
+    assert result["target_margin_bounds"] == [-0.001, -0.001]
+    assert (
+        result["paired_rate_only_result"] == "within_target_under_all_label_assignments"
+    )
+    assert result["candidate_has_at_least_baseline_paired_room_calls"] is False

@@ -399,7 +399,7 @@ def unresolved_sensitivity(group):
             both=shared, saved_only=saved_only, vessel_only=candidate_only
         ),
         target_margin_bounds=None,
-        result="no_room_calls_for_one_or_both_policies",
+        paired_rate_only_result="no_room_calls_for_one_or_both_policies",
     )
     if not baseline_calls or not candidate_calls:
         return comparison
@@ -418,13 +418,17 @@ def unresolved_sensitivity(group):
     scale = 10 * baseline_calls * candidate_calls
     comparison["target_margin_bounds"] = [low / scale, high / scale]
     if high <= 0 and saved["false_room"]:
-        comparison["result"] = "meets_target_under_all_label_assignments"
+        comparison["paired_rate_only_result"] = (
+            "within_target_under_all_label_assignments"
+        )
     elif low > 0:
-        comparison["result"] = "misses_target_under_all_label_assignments"
+        comparison["paired_rate_only_result"] = (
+            "above_target_under_all_label_assignments"
+        )
     elif not saved["false_room"]:
-        comparison["result"] = "no_observed_baseline_error"
+        comparison["paired_rate_only_result"] = "no_observed_baseline_error"
     else:
-        comparison["result"] = "depends_on_unresolved_outcomes"
+        comparison["paired_rate_only_result"] = "depends_on_unresolved_outcomes"
     return comparison
 
 

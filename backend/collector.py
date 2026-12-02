@@ -45,7 +45,7 @@ from .queue_cameras import archive_cameras
 from .replay import PT, activate_replay, current_time, get_replay_time
 from .sailing_space import build_sailing_space_lookup
 from .timetable import build_week, timetable_rows
-from .wsdot_client import get_sailing_space, get_schedule_today
+from .wsdot_client import get_sailing_space, get_schedule_today, get_vessel_positions
 
 logger = logging.getLogger(__name__)
 
@@ -124,8 +124,9 @@ def _collect_cycle(persist_history, interval_override=None):
     Raises if vessel or sailing data cannot be fetched so the caller can keep
     serving the previous R2 objects instead of publishing a broken snapshot.
     """
-    vessels = get_vessels_with_delays()
+    positions = get_vessel_positions()
     vessel_received_at = current_time()
+    vessels = get_vessels_with_delays(positions)
 
     try:
         terminals = get_sailing_space()

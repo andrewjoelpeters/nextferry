@@ -107,10 +107,16 @@ def test_vessel_history_keeps_feed_clock_and_receipt_before_schedule_fetch(
     received = replay.current_time()
     reported = received - timedelta(seconds=47, milliseconds=500)
     first, second = replay.get_scenario_data()["vessels"]
-    first["TimeStamp"] = f"/Date({int(reported.timestamp() * 1000)}-0800)/"
+    first["TimeStamp"] = f"/Date({int(reported.timestamp() * 1000)}{reported:%z})/"
     second["TimeStamp"] = None
     clock = received
     fetch_schedule = collector.get_schedule_today
+    enrich_positions = collector.get_vessels_with_delays
+
+    def delayed_enrichment(positions):
+        nonlocal clock
+        clock += timedelta(seconds=100)
+        return enrich_positions(positions)
 
     def delayed_schedule(route):
         nonlocal clock
@@ -118,6 +124,7 @@ def test_vessel_history_keeps_feed_clock_and_receipt_before_schedule_fetch(
         return fetch_schedule(route)
 
     monkeypatch.setattr(collector, "current_time", lambda: clock)
+    monkeypatch.setattr(collector, "get_vessels_with_delays", delayed_enrichment)
     monkeypatch.setattr(collector, "get_schedule_today", delayed_schedule)
     artifacts = collect_once()
     assert artifacts["meta.json"]["generated_at"] == clock.isoformat()
@@ -150,10 +157,37 @@ def test_position_clock_migration_preserves_existing_history(tmp_path, monkeypat
         db.commit()
     database.init_db()
     database.init_db()
+    database.insert_vessel_snapshots_batch(
+        [
+            (
+                "2026-11-28T22:01:00-08:00",
+                2,
+                "Tacoma",
+                None,
+                3,
+                "Bainbridge",
+                7,
+                "Seattle",
+                47.6,
+                -122.5,
+                0,
+                None,
+                1,
+                1,
+                None,
+                None,
+                None,
+                None,
+            )
+        ]
+    )
     with closing(database.get_connection()) as db:
-        row = db.execute("""SELECT vessel_name,latitude,position_reported_at,position_received_at
-                            FROM vessel_snapshots""").fetchone()
-    assert tuple(row) == ("Spokane", 47.8, None, None)
+        rows = db.execute("""SELECT vessel_name,latitude,position_reported_at,position_received_at
+                             FROM vessel_snapshots ORDER BY vessel_id""").fetchall()
+    assert list(map(tuple, rows)) == [
+        ("Spokane", 47.8, None, None),
+        ("Tacoma", 47.6, None, None),
+    ]
 
 
 def test_poll_interval_follows_service_across_midnight():

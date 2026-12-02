@@ -233,7 +233,7 @@ def insert_vessel_snapshot(
 
 
 def insert_vessel_snapshots_batch(snapshots: list):
-    """Insert multiple vessel snapshots in one transaction."""
+    """Insert snapshots, with null clocks for legacy 18-column tuples."""
     conn = get_connection()
     try:
         conn.executemany(
@@ -248,7 +248,7 @@ def insert_vessel_snapshots_batch(snapshots: list):
                 position_received_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            snapshots,
+            ((*row, None, None) if len(row) == 18 else row for row in snapshots),
         )
         conn.commit()
         logger.info(f"Inserted {conn.total_changes} vessel snapshots")

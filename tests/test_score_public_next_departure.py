@@ -92,6 +92,35 @@ def test_an_earlier_plausible_sailing_without_a_clock_leaves_order_unresolved():
     assert result["summary"]["paired_decisions"] == 0
 
 
+def test_a_timetable_competitor_missing_from_outlook_cannot_be_scored_away():
+    polls = reversal(missing=True)
+    first = polls[0]["outlook"]["data"]
+    first["sailings"] = first["sailings"][1:]
+    first["today"] = [{"origin": 12, "destination": 8, "scheduled": 920}]
+
+    assert kingston(score(polls))["truth"]["status"] == "possible_unobserved_competitor"
+
+
+def test_an_unknown_underway_competitor_blocks_an_omitted_earlier_sailing():
+    polls = reversal(missing=True)
+    first = polls[0]["outlook"]["data"]
+    first["sailings"] = first["sailings"][1:]
+    polls[2]["fleet"]["data"].append(dict(vessel("A", 720, None, 975), AtDock=False))
+
+    assert kingston(score(polls))["truth"]["status"] == "possible_unobserved_competitor"
+
+
+def test_explicitly_cancelled_timetable_slot_does_not_require_a_departure_clock():
+    polls = reversal(missing=True)
+    first = polls[0]["outlook"]["data"]
+    first["sailings"][0].update(scheduled=920, state="cancelled")
+    first["today"] = [{"origin": 12, "destination": 8, "scheduled": 920}]
+
+    decision = kingston(score(polls))
+    assert decision["truth"]["status"] == "observed_next"
+    assert decision["forecasts"]["outlook"]["vessel"] == "B"
+
+
 def test_no_order_is_certified_across_a_fleet_outage():
     polls = reversal(gap=True)
     off_route = dict(

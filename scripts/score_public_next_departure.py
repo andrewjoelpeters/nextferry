@@ -52,7 +52,27 @@ def first_forecast(rows, clock):
     }
 
 
-def observed_next(direction, minute, rows, departures, operations, conflicts, fleet):
+def competing_slots(direction, minute, rows, schedule, underway):
+    rivals = {
+        slot: slot[2]
+        for slot in schedule
+        if slot[:2] == direction and slot[2] >= minute
+    }
+    for row in rows:
+        slot = *direction, row["scheduled"]
+        estimate = row.get("departure")
+        rankable = min(row["scheduled"], estimate) if type(estimate) is int else minute
+        rivals[slot] = min(rivals.get(slot, rankable), rankable)
+    for slot, stamps in underway.items():
+        if slot[:2] == direction:
+            first = min((stamp for stamp in stamps if stamp >= minute), default=None)
+            if first is not None:
+                rankable = max(first, slot[2])
+                rivals[slot] = min(rivals.get(slot, rankable), rankable)
+    return rivals
+
+
+def observed_next(direction, minute, rivals, departures, operations, conflicts, fleet):
     candidates, clocks = departures.get(direction, ([], []))
     index = bisect_right(clocks, minute)
     if index == len(clocks) or clocks[index] - minute > OUTCOME_HORIZON:
@@ -77,13 +97,12 @@ def observed_next(direction, minute, rows, departures, operations, conflicts, fl
         )
     ):
         return {"status": "fleet_coverage_gap"}
-    for row in rows:
-        estimate = row.get("departure")
-        rival = *direction, row["scheduled"]
-        if min(
-            row["scheduled"], estimate if type(estimate) is int else float("-inf")
-        ) <= actual and (rival in conflicts or len(operations.get(rival, ())) != 1):
-            return {"status": "possible_unobserved_competitor"}
+    if any(
+        earliest <= actual
+        and (rival in conflicts or len(operations.get(rival, ())) != 1)
+        for rival, earliest in rivals.items()
+    ):
+        return {"status": "possible_unobserved_competitor"}
     return {
         "status": "observed_next",
         "actual": actual,
@@ -144,7 +163,7 @@ def summarize(rows):
                 wrong_vessel=model["vessel"] != truth["vessel"],
                 estimate_over_10_minutes_after_actual=error > 600,
                 estimate_over_10_minutes_before_actual=error < -600,
-                absolute_error_seconds=abs(error),
+                sum_absolute_error_seconds=abs(error),
             )
         counts[name] = selected
     return counts
@@ -153,7 +172,7 @@ def summarize(rows):
 def score(polls):
     boards = list(public_boards(polls))
     times = [board[0] for board in boards]
-    operations, conflicts = departure_clocks(polls)
+    operations, conflicts, underway = departure_clocks(polls)
     by_direction = defaultdict(list)
     for slot, events in operations.items():
         by_direction[slot[:2]].extend(
@@ -171,10 +190,21 @@ def score(polls):
         index = bisect_right(times, minute) - 1
         for direction in sorted(TRACKED_DIRECTIONS):
             rows = []
+            schedule = ()
             board_received = None
             if index >= 0 and minute - boards[index][1] <= MAX_FORECAST_AGE:
-                board_received = boards[index][0]
-                rows = active_rows(boards[index], direction)
+                board = boards[index]
+                board_received, _, issue, timetable, forecast_rows = board
+                cancelled = {
+                    slot
+                    for slot, candidates in forecast_rows.items()
+                    if all(
+                        row.get("state") == "cancelled" and row.get("observed") == issue
+                        for row in candidates
+                    )
+                }
+                schedule = timetable - cancelled
+                rows = active_rows(board, direction)
                 forecasts = {
                     "outlook": first_forecast(rows, "departure"),
                     "schedule_order": first_forecast(rows, "scheduled"),
@@ -192,7 +222,7 @@ def score(polls):
                     "truth": observed_next(
                         direction,
                         minute,
-                        rows,
+                        competing_slots(direction, minute, rows, schedule, underway),
                         departures,
                         operations,
                         conflicts,

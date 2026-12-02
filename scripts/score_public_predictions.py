@@ -60,6 +60,7 @@ def public_boards(polls):
 def departure_clocks(polls):
     events = defaultdict(set)
     owners = defaultdict(set)
+    underway = defaultdict(set)
     slots_by_departure = defaultdict(set)
     for poll in polls:
         fleet = poll["fleet"]
@@ -85,18 +86,19 @@ def departure_clocks(polls):
             actual = epoch(row.get("LeftDock"))
             observed = epoch(row.get("TimeStamp"))
             if (
-                actual is not None
-                and observed is not None
-                and actual <= observed
-                and 0 <= fleet["received"] - observed <= MAX_POSITION_AGE
+                observed is None
+                or not 0 <= fleet["received"] - observed <= MAX_POSITION_AGE
             ):
+                continue
+            underway[slot].add(observed)
+            if actual is not None and actual <= observed:
                 events[slot].add((row["VesselName"], actual))
                 slots_by_departure[row["VesselID"], actual].add(slot)
     conflicts = {slot for slot, identities in owners.items() if len(identities) > 1}
     for slots in slots_by_departure.values():
         if len(slots) > 1:
             conflicts.update(slots)
-    return events, conflicts
+    return events, conflicts, underway
 
 
 def reported_count(row):
@@ -146,7 +148,7 @@ def fill_observation(boards, times, slot, forecast, cutoff, actual):
 def score(polls, lead):
     boards = list(public_boards(polls))
     times = [board[0] for board in boards]
-    events, conflicting_slots = departure_clocks(polls)
+    events, conflicting_slots, _ = departure_clocks(polls)
     results = []
     counts = Counter()
     start = min((poll["outlook"]["started"] for poll in polls), default=0)

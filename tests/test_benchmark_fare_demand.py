@@ -60,6 +60,29 @@ def test_passenger_only_competitor_disqualifies_a_vehicle_observation():
     assert audit["ambiguous_slots"] == 2
 
 
+def test_incomplete_vehicle_day_is_excluded_and_other_days_are_retained():
+    rows = list(csv.reader(StringIO(crosstab().decode("utf-16")), delimiter="\t"))
+    missing = rows[2].index("Veh 50+ ft", 8)
+    for row in rows:
+        row.pop(missing)
+    # This earlier day stays usable while the incomplete later day has a count.
+    rows[3][10] = rows[-1][10] = "8"
+    source = StringIO()
+    csv.writer(source, delimiter="\t").writerows(rows)
+
+    eligible, audit = read_crosstab(source.getvalue().encode("utf-16"))
+    assert eligible == [(date(2026, 7, 1), "05:30", 7), (date(2026, 7, 1), "05:45", 0)]
+    assert audit["date_groups"] == 2
+    assert audit["dates_with_vehicle_cells"] == 1
+    assert audit["incomplete_vehicle_dates"] == ["2026-07-02"]
+
+    rows[3][10] = "10"
+    source = StringIO()
+    csv.writer(source, delimiter="\t").writerows(rows)
+    with pytest.raises(ValueError, match="do not reconcile"):
+        read_crosstab(source.getvalue().encode("utf-16"))
+
+
 def test_fit_uses_the_training_dates_and_records_support_for_fallbacks():
     training = [(date(2026, 7, day), "05:30", 10) for day in (1, 2, 3, 6)]
     testing = [(date(2026, 8, 3), "05:30", 80), (date(2026, 8, 4), "07:30", 15)]

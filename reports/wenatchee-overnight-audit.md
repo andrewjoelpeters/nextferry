@@ -13,6 +13,18 @@ The source clock was 1:03:24 a.m. for the November 14 receipt at 1:03:30, and 3:
 
 Treat the two cases as stale-assignment tests in the long-delay suite. A recent vessel position can belong to a new physical visit while still naming a prior sailing. A future shadow should detect a completed outbound-and-return sequence before interpreting a fresh docked poll as evidence that the old departure is still pending. Keep genuine multi-hour holds and conflicting telemetry as separate unresolved cases. Exact public bulletins and the dated timetable can help resolve service status. An overnight position trace alone cannot justify suppressing a published trip.
 
+## Replaying a warning with WSF receipts alone
+
+The exploratory rule flagged two of 1,666 vessel assignments ever observed at the stated origin, docked and at least 15 minutes overdue with a fresh source clock. Both were the Wenatchee cases above. It first flagged them at 10:43:11 p.m. November 13 and 2:09:24 a.m. November 26, about 20 and 50 minutes before the first poll reporting those assignments more than two hours overdue. The replay uses only past WSF receipts for the warning. AIS supplies the retrospective corroboration.
+
+Within the previous 90 minutes, the rule requires the same vessel docked at the opposite terminal and then seen underway on a later reverse assignment with a plausible position and a departure time after the dock observation. The current docked report must place the vessel back near the original terminal, using an old schedule older than the reverse assignment. The same vessel remaining docked through a long hold supplies no reverse-crossing evidence. The archive reader uses explicit source offsets, removes conflicting vessel rows, and ignores reports with source age over three minutes.
+
+The rule was developed from the same two cases. Neither has a resolved indexed departure and the replay gives no held-out estimate of precision. In particular, zero observed later departures among the flagged records cannot justify hiding a sailing. Use the flag as a candidate warning that the vessel's assignment needs confirmation, with prospective comparison against a dated schedule and official notices.
+
+```sh
+uv run python -m scripts.replay_stale_assignments /path/to/captures /path/to/seasonal.db
+```
+
 ## Reproduce
 
 Use the [seasonal WSF receipt index](seasonal-archive-validation.md). Stream the NOAA daily files and retain only Wenatchee's historical rows. The NOAA index uses UTC dates, so the evening of November 13 Pacific is in the November 14 file. Use Bash with pipeline failure propagation enabled.

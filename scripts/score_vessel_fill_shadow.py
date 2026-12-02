@@ -11,7 +11,13 @@ from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 from backend.config import TRACKED_DIRECTIONS
-from backend.delay_fill_shadow import LEAD_SECONDS, VERSION
+from backend.delay_fill_shadow import (
+    EARLY_WARNING_VERSION,
+    LEAD_SECONDS,
+    VERSION,
+    early_fill_warning,
+    shadow_points,
+)
 from backend.replay import PT
 from backend.timetable_coverage import MAX_FORECAST_AGE
 
@@ -347,8 +353,10 @@ def score(db, start, end):
                 vessel,
                 row["capacity"],
             )
+        early_counts = early_warning_counts(inputs, row, receipt, label)
         for group in groups:
             tally(group, calls, probabilities, label)
+            group["early_fill_warning"].update(early_counts)
     return dict(
         version=VERSION,
         lead_minutes=LEAD_SECONDS // 60,
@@ -371,12 +379,43 @@ def new_group():
         policies={name: Counter() for name in POLICIES},
         disagreement=Counter(),
         unresolved_room_overlap=Counter(),
+        early_fill_warning=Counter(),
     )
 
 
 def count(groups, name):
     for group in groups:
         group["counts"][name] += 1
+
+
+def early_warning_counts(inputs, row, receipt, label):
+    early = inputs.get("early_fill_warning")
+    if early is None:
+        return {}
+    departure = row.get("departure")
+    if not isinstance(early, dict) or (
+        early.get("version") != EARLY_WARNING_VERSION
+        or "warning" not in early
+        or type(departure) is not int
+        or "points" not in row
+        or "breaks" not in row
+    ):
+        return {"lineage_mismatch": 1}
+    points = shadow_points(row, int(receipt))
+    warning = None
+    if row["state"] == "unknown":
+        warning = early_fill_warning(
+            points, int(receipt), departure, row.get("evidence", {}).get("reason")
+        )
+    if (
+        inputs.get("points") != [list(point) for point in points]
+        or early["warning"] != warning
+    ):
+        return {"lineage_mismatch": 1}
+    if warning is None:
+        return {"evaluated": 1}
+    outcome = label if label in ("reported_zero", "observed_space") else "unresolved"
+    return {"evaluated": 1, "added": 1, outcome: 1}
 
 
 def tally(group, calls, probabilities, label):
@@ -485,6 +524,7 @@ def finish(group):
             for name in MODELS
         },
         disagreement=group["disagreement"],
+        early_fill_warning=group["early_fill_warning"],
         saved_room_without_pair=counts["all_saved_room_calls"]
         - policies["saved"]["room_calls"],
     )

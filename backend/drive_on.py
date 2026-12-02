@@ -97,6 +97,8 @@ def build_outlook(conn, routes, terminals, now):
                     sailing.vessel_name,
                 )
                 predicted = dep + 60 * (sailing.delay_in_minutes or 0)
+                trace = getattr(sailing, "prediction_trace", None)
+                rejected_eta = getattr(trace, "rejected_wsdot_eta", None)
                 count, capacity, cancelled = None, None, False
                 slot = key[:3]
                 report = current.get(slot)
@@ -144,6 +146,14 @@ def build_outlook(conn, routes, terminals, now):
                 if cancelled:
                     state, fill, count, points = "cancelled", None, None, []
                     evidence = {"reason": "cancelled"}
+                position_shadow = getattr(trace, "position_eta_shadow", None)
+                # An outlook's issue clock is recorded at whole-second precision.
+                if position_shadow and (
+                    cancelled
+                    or availability in ("ambiguous", "reassigned")
+                    or not -1 < now - position_shadow.reported_at.timestamp() <= 180
+                ):
+                    position_shadow = None
                 # Evaluate the overdue-clock challenger only when the published
                 # estimate is in the current minute and the live assignment is docked.
                 shadow = None
@@ -157,16 +167,6 @@ def build_outlook(conn, routes, terminals, now):
                     extra = {(3, 7): 2, (7, 3): 2, (8, 12): 5, (12, 8): 5}.get(key[:2])
                     if extra is not None:
                         shadow = predicted + extra * 60
-                trace = getattr(sailing, "prediction_trace", None)
-                rejected_eta = getattr(trace, "rejected_wsdot_eta", None)
-                position_shadow = getattr(trace, "position_eta_shadow", None)
-                # An outlook's issue clock is recorded at whole-second precision.
-                if position_shadow and (
-                    cancelled
-                    or availability in ("ambiguous", "reassigned")
-                    or not -1 < now - position_shadow.reported_at.timestamp() <= 180
-                ):
-                    position_shadow = None
                 result.append(
                     dict(
                         origin=key[0],
@@ -175,25 +175,6 @@ def build_outlook(conn, routes, terminals, now):
                         vessel=key[3],
                         observed=now,
                         departure=predicted,
-                        **(
-                            {"rejected_wsdot_eta": int(rejected_eta.timestamp())}
-                            if rejected_eta is not None
-                            else {}
-                        ),
-                        **(
-                            {
-                                "position_eta_shadow": {
-                                    "reported_at": position_shadow.reported_at.timestamp(),
-                                    "arrival": position_shadow.arrival.timestamp(),
-                                    "departure": int(
-                                        position_shadow.departure.timestamp()
-                                    ),
-                                    "version": POSITION_SHADOW_VERSION,
-                                }
-                            }
-                            if position_shadow is not None
-                            else {}
-                        ),
                         **({"dock_candidate": shadow} if shadow is not None else {}),
                         **(
                             {"dock_vessel_id": sailing.live_vessel_id}
@@ -215,6 +196,25 @@ def build_outlook(conn, routes, terminals, now):
                         .isoformat(),
                         points=points[-30:],
                         breaks=breaks,
+                        **(
+                            {"rejected_wsdot_eta": int(rejected_eta.timestamp())}
+                            if rejected_eta is not None
+                            else {}
+                        ),
+                        **(
+                            {
+                                "position_eta_shadow": {
+                                    "reported_at": position_shadow.reported_at.timestamp(),
+                                    "arrival": position_shadow.arrival.timestamp(),
+                                    "departure": int(
+                                        position_shadow.departure.timestamp()
+                                    ),
+                                    "version": POSITION_SHADOW_VERSION,
+                                }
+                            }
+                            if position_shadow is not None
+                            else {}
+                        ),
                     )
                 )
     return result

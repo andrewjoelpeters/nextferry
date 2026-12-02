@@ -41,6 +41,16 @@ def test_monitor_compares_costly_errors_only_at_matching_lead(tmp_path):
     assert len(alerts) == 1 and "15-minute false room rate 10.0%" in alerts[0]
     for leads in days.values():
         for row in leads.values():
+            row.update(departure_issued=14, departure_late_over_2=0)
+    days[last][15]["departure_late_over_2"] = 2
+    with_departure, warnings = render(days)
+    assert "<td>10 / 14</td><td>2 / 10</td><td>0 / 10</td>" in with_departure
+    assert any("15-minute departure misses (>2 min) rate 20.0%" in w for w in warnings)
+    assert not any(
+        w.startswith("5-minute departure misses (>2 min) rate") for w in warnings
+    )
+    for leads in days.values():
+        for row in leads.values():
             row.update(
                 source="published",
                 timetable_slots=2,

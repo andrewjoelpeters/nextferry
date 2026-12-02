@@ -254,6 +254,14 @@ def test_published_backtest_leaves_missing_outcomes_unscored(tmp_path, monkeypat
         and stats["unresolved"] == 1
     )
     assert stats["departure_mae_minutes"] == 1
+    assert stats["departure_issued"] == stats["departure_samples"] == 2
+    for seconds, expected in [(120, 0), (121, 2)]:
+        conn.execute(
+            "UPDATE drive_on_history SET departure=scheduled+360+?", (seconds,)
+        )
+        assert score(conn)["departure_late_over_2"] == expected
+    conn.execute("UPDATE drive_on_history SET departure=scheduled+300")
+
     conn.execute(
         "UPDATE drive_on_history SET state='tight',fill=departure+60 WHERE state='space'"
     )
@@ -289,6 +297,7 @@ def test_published_backtest_leaves_missing_outcomes_unscored(tmp_path, monkeypat
         )
         conflicted = score(conn)
         assert conflicted["eligible"] == 2 and conflicted["unresolved"] == 2
+        assert conflicted["departure_issued"] == 2
         assert conflicted["departure_samples"] == 1
         conn.execute("DELETE FROM sailing_events WHERE vessel_id=99")
     conn.execute("PRAGMA reverse_unordered_selects=OFF")
@@ -303,6 +312,9 @@ def test_published_backtest_leaves_missing_outcomes_unscored(tmp_path, monkeypat
     )
     early = score(conn)
     assert early["departed_by_cutoff"] == 1 and early["eligible"] == 2
+    conn.execute("UPDATE drive_on_history SET state='cancelled'")
+    cancelled = score(conn)
+    assert cancelled["departure_issued"] == cancelled["departure_samples"] == 0
     assert early["issued_fraction"] == 0.5
     conn.close()
 

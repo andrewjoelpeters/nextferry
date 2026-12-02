@@ -314,7 +314,16 @@ def render(days, shadow=None, public_feeds=None):
         # Compare within lead only. This is a triage signal, not a significance test.
         for numerator, denominator, label in [
             ("false_reassurance", "predicted_space", "false room"),
-            ("departure_late_over_10", "departure_samples", "late departure misses"),
+            (
+                "departure_late_over_2",
+                "departure_samples",
+                "departure misses (>2 min)",
+            ),
+            (
+                "departure_late_over_10",
+                "departure_samples",
+                "departure misses (>10 min)",
+            ),
         ]:
             prior_rates = []
             for day, leads in days.items():
@@ -354,6 +363,8 @@ def render(days, shadow=None, public_feeds=None):
                 cell("scored"),
                 f"{cell('conditional_scored')} / {cell('conditional_issued')}",
                 f"{cell('false_reassurance')} / {cell('predicted_space')}",
+                f"{cell('departure_samples')} / {cell('departure_issued')}",
+                f"{cell('departure_late_over_2')} / {cell('departure_samples')}",
                 f"{cell('departure_late_over_10')} / {cell('departure_samples')}",
                 cell("departure_mae_minutes"),
                 f"{cell('fill_time_bracketed')} / {cell('fill_time_issued')}",
@@ -371,8 +382,8 @@ def render(days, shadow=None, public_feeds=None):
     {("<details><summary>Comparisons with insufficient data</summary><ul>" + "".join(f"<li>{v}</li>" for v in unassessed) + "</ul></details>") if unassessed else ""}
     {shadow_section(shadow)}
     {public_feeds_section(public_feeds)}
-    <h2>Outcomes by lead time</h2><p>Timetable coverage counts a direction-minute when a dated schedule available at the cutoff listed service in that direction for the day. Gaps can hide sailings. Outlook calls use the collector generation clock. Late misses are predictions over ten minutes after actual departure. Dashes indicate missing measurements.</p>
-    <main><table><thead><tr>{"".join(f"<th>{v}</th>" for v in ["Service day", "Lead (min)", "Calls / timetable slots", "Timetable direction-minutes covered / possible", "Slots without recent outlook", "Slots absent from latest outlook", "Eligible", "Fill scored", "Conditional warnings resolved / issued", "False room / room", "Late misses / departures", "Departure MAE (min)", "Fill times bracketed / issued", "Median minimum fill error (min)", "Median observation interval (min)", "Fill estimates early / late"])}</tr></thead>
+    <h2>Outcomes by lead time</h2><p>Timetable coverage counts a direction-minute when a dated schedule available at the cutoff listed service in that direction for the day. Gaps can hide sailings. Outlook calls use the collector generation clock. Departure misses count outlook estimates more than two or ten minutes after recorded departure. Resolved estimates have a matching departure outcome. Dashes indicate missing measurements.</p>
+    <main><table><thead><tr>{"".join(f"<th>{v}</th>" for v in ["Service day", "Lead (min)", "Calls / timetable slots", "Timetable direction-minutes covered / possible", "Slots without recent outlook", "Slots absent from latest outlook", "Eligible", "Fill scored", "Conditional warnings resolved / issued", "False room / room", "Departure outcomes / estimates", "Over 2 min late / outcomes", "Over 10 min late / outcomes", "Departure MAE (min)", "Fill times bracketed / issued", "Median minimum fill error (min)", "Median observation interval (min)", "Fill estimates early / late"])}</tr></thead>
     <tbody>{"".join(rows)}</tbody></table></main></html>""",
         alerts,
     )

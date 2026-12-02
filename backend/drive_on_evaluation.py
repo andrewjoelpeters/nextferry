@@ -100,6 +100,7 @@ def score(db, lead=15, since=None, source="published", until=None):
                 "sailings",
                 "eligible",
                 "departed_by_cutoff",
+                "departure_issued",
                 "no_timely_snapshot",
                 "abstained",
                 "already_full",
@@ -160,8 +161,10 @@ def score(db, lead=15, since=None, source="published", until=None):
         resolved_departure = actual and not any(
             t < stamp <= actual for stamp in barriers
         )
-        if resolved_departure and p is not None:
-            eta_errors.append((p - actual) / 60)
+        if p is not None and state != "cancelled":
+            counts["departure_issued"] += 1
+            if resolved_departure:
+                eta_errors.append((p - actual) / 60)
         if source in ("archive", "candidate"):
             points, _, segment = observation_segments((row[:3] for row in past), c)
             state, fill = (
@@ -233,6 +236,7 @@ def score(db, lead=15, since=None, source="published", until=None):
             counts["false_reassurance"], counts["predicted_space"]
         ),
         false_full_fraction=rate(counts["false_full"], counts["predicted_full"]),
+        departure_late_over_2=sum(error > 2 for error in eta_errors),
         departure_late_over_10=sum(error > 10 for error in eta_errors),
         departure_early_over_10=sum(error < -10 for error in eta_errors),
         departure_bias_minutes=round(mean(eta_errors), 1) if eta_errors else None,

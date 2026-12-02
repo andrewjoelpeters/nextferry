@@ -153,7 +153,7 @@ def score(db, start, end):
         if len(assignment) == 1:
             _, actual = next(iter(assignment))
             end_at = max(cutoff, actual) if actual is not None else cutoff
-        receipts = terminal_receipts[origin]
+        receipts = terminal_receipts.get(origin, ())
         start_index = bisect_left(receipts, cutoff - 90 - 1800)
         end_index = bisect_right(receipts, end_at)
         # The archive omits empty slot rows. A sibling received from the same

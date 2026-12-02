@@ -90,6 +90,13 @@ def test_archive_keeps_subsecond_cutoff_and_departure_order():
         assert narrow == wide
         assert narrow["unresolved"] == 1
 
+        db.execute("DELETE FROM sailing_space_snapshots")
+        db.execute(
+            "INSERT INTO sailing_space_snapshots VALUES (12,8,?,?,'A',20,100)",
+            (stamp(1380), stamp(-10000)),
+        )
+        assert not score(db, 1300, 1400)[1]
+
 
 def test_missing_count_breaks_positive_coverage_but_preserves_a_zero():
     assignment = {("A", 1260)}

@@ -13,8 +13,7 @@ MAX_TIMETABLE_AGE = 24 * 3600
 MAX_FORECAST_AGE = 360
 
 
-def load_outlooks(conn, start, end, *, verify_issue_clock=False):
-    outlooks = {}
+def iter_outlooks(conn, start, end, *, verify_issue_clock=False):
     for stamp, payload in conn.execute(
         """SELECT observed,payload FROM drive_on_replays WHERE artifact='outlook'
            AND observed BETWEEN ? AND ? ORDER BY observed""",
@@ -25,8 +24,11 @@ def load_outlooks(conn, start, end, *, verify_issue_clock=False):
             raise ValueError(
                 f"Outlook payload clock differs from its issue key at {stamp}"
             )
-        outlooks[stamp] = outlook["sailings"]
-    return outlooks
+        yield stamp, outlook["sailings"]
+
+
+def load_outlooks(conn, start, end, *, verify_issue_clock=False):
+    return dict(iter_outlooks(conn, start, end, verify_issue_clock=verify_issue_clock))
 
 
 def latest_outlook(publications, cutoff):

@@ -199,7 +199,7 @@ def summarize(pairs):
     )
 
 
-def compare(db, start, end):
+def compare(db, start, end, *, departures=None):
     required = {"departure_positions", "vessel_snapshots"}
     tables = {
         table
@@ -229,9 +229,9 @@ def compare(db, start, end):
     cohort = Counter()
     events = defaultdict(set)
     in_range = set()
-    for vessel, a, b, slot, actual in db.execute(
+    for vessel, name, a, b, slot, actual in db.execute(
         """
-        SELECT vessel_id, departing_terminal_id, arriving_terminal_id,
+        SELECT vessel_id, vessel_name, departing_terminal_id, arriving_terminal_id,
                scheduled_departure, actual_departure
         FROM sailing_events
         """
@@ -245,26 +245,29 @@ def compare(db, start, end):
         )
         for scheduled in slots:
             key = (vessel, a, b, scheduled)
-            events[key].add(clock)
+            events[key].add((name, clock))
             if actual_in_range:
                 in_range.add(key)
     for (vessel, a, b, slot), clocks in events.items():
         if (vessel, a, b, slot) not in in_range:
             continue
         cohort["indexed_assignments"] += 1
-        if len(clocks) != 1 or None in clocks:
+        if len(clocks) != 1:
             cohort["conflicting_or_unplaced_clock"] += 1
             continue
-        actual = next(iter(clocks))
+        name, actual = next(iter(clocks))
+        if not name or actual is None:
+            cohort["conflicting_or_unplaced_clock"] += 1
+            continue
         if not overlap_start <= actual <= overlap_end:
             cohort["outside_shared_window"] += 1
             continue
-        groups[a, b].append(
-            (
-                movement_at(minute.get(vessel, ((), ())), (a, b, slot), actual),
-                movement_at(sparse.get(vessel, ((), ())), (a, b, slot), actual),
-            )
-        )
+        assignment = (a, b, slot)
+        fast = movement_at(minute.get(vessel, ((), ())), assignment, actual)
+        slow = movement_at(sparse.get(vessel, ((), ())), assignment, actual)
+        groups[a, b].append((fast, slow))
+        if departures is not None:
+            departures.append((assignment, name, fast[1], slow[1]))
     return dict(
         cohort=cohort,
         shared_receipt_window=[max(start, overlap_start), min(end, overlap_end)],

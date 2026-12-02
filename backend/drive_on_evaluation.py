@@ -76,18 +76,32 @@ def score(
     *,
     outlooks=None,
     fill_cases=None,
+    fill_rate_cases=None,
     archive_received_before=None,
 ):
+    if fill_rate_cases is not None and source != "archive":
+        raise ValueError("Fill-rate cases require the original observation archive")
     events = {}
     conflicting_events = set()
+    event_owners, departure_slots = defaultdict(set), defaultdict(set)
     for a, b, d, v, actual in departure_records(
-        db, since, until, archive_received_before
+        db,
+        since if fill_rate_cases is None else None,
+        until if fill_rate_cases is None else None,
+        archive_received_before,
     ):
         if (a, b) in PAIRS:
             key = (a, b, d, v)
             if key in events and events[key] != actual:
                 conflicting_events.add(key)
             events[key] = actual
+            if fill_rate_cases is not None:
+                event_owners[a, b, d].add(v)
+                departure_slots[v, actual].add((a, b, d))
+    uncertain_slots = {slot for slot, owners in event_owners.items() if len(owners) > 1}
+    for slots in departure_slots.values():
+        if len(slots) > 1:
+            uncertain_slots.update(slots)
 
     invalid_archive = defaultdict(set)
     groups = defaultdict(list)
@@ -194,7 +208,11 @@ def score(
         counts["sailings"] += 1
         rows.sort(key=lambda row: row[0])
         cutoff = key[2] - lead * 60
-        actual = None if key in conflicting_events else events.get(key)
+        actual = (
+            None
+            if key in conflicting_events or key[:3] in uncertain_slots
+            else events.get(key)
+        )
         if actual is not None and actual <= cutoff:
             counts["departed_by_cutoff"] += 1
             continue
@@ -216,7 +234,8 @@ def score(
                     barriers.add(stamp)
             rows = unique
         last_barrier = max((stamp for stamp in barriers if stamp <= cutoff), default=-1)
-        past = [row for row in rows if last_barrier < row[0] <= cutoff]
+        latest = cutoff if fill_rate_cases is None else cutoff - 1
+        past = [row for row in rows if last_barrier < row[0] <= latest]
         if outlooks is not None:
             publication = latest_outlook(publications, cutoff)
             if publication is None:
@@ -295,6 +314,10 @@ def score(
                 positive, zero = bracket
                 if fill_cases is not None:
                     fill_cases.append((key, t, fill, positive, zero))
+                if fill_rate_cases is not None and when < actual:
+                    fill_rate_cases.append(
+                        (key, t, fill, positive, zero, p or key[2], points[segment:])
+                    )
                 counts["fill_time_bracketed"] += 1
                 counts["fill_time_forecast_early"] += int(fill <= positive)
                 counts["fill_time_forecast_late"] += int(fill > zero)

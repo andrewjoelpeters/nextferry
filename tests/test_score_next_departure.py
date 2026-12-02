@@ -158,3 +158,45 @@ def test_forecast_conflict_does_not_fall_through_to_another_boat(other):
         assert counts["reference"]["ambiguous_order"] == 2
         assert counts["candidate"]["scored"] == 1
         assert counts["shared_scored"] == 0
+
+
+@pytest.mark.parametrize(
+    "invalid", [None, "split", "future", "no_dock", "stale_dock", "both_loading"]
+)
+def test_shadow_ranks_recent_loading_on_the_same_issue(invalid):
+    issue, decision = 12265, 12300
+    points = [(START + issue - 303, 87), (START + issue, 64)]
+    first = dict(row(9000, 12240, "Overdue"), dock_observed=START + issue - 60)
+    second = dict(
+        row(decision, decision, "Loading"),
+        dock_observed=START + issue - 60,
+        availability="reported",
+        remaining=64,
+        capacity=186,
+        points=points,
+    )
+    if invalid == "split":
+        second["breaks"] = [START + issue]
+    elif invalid == "future":
+        second["points"] = [points[0], (START + issue + 1, 64)]
+    elif invalid == "no_dock":
+        second.pop("dock_observed")
+    elif invalid == "stale_dock":
+        second["dock_observed"] = START + issue - 181
+    elif invalid == "both_loading":
+        first.update(availability="reported", remaining=64, capacity=186, points=points)
+    with closing(archive()) as ref:
+        event(ref, 9000, 12663, "Overdue")
+        event(ref, decision, 12517, "Loading")
+        outlook(ref, issue, [first, second])
+        report = score(ref, ref, DAY, DAY, loading_shadow=True)
+    eligible = report["groups"]["loading_order_eligible"]
+    assert eligible["paired_issues"] == (
+        0 if invalid in ("no_dock", "stale_dock") else 1
+    )
+    changed = report["groups"]["loading_order_changed"]
+    assert changed["shared_scored"] == (1 if invalid is None else 0)
+    if invalid is None:
+        assert changed["shared_reference"]["wrong_next_vessel"] == 1
+        assert changed["shared_candidate"]["wrong_next_vessel"] == 0
+        assert changed["shared_candidate"]["absolute_error_seconds"] == 217

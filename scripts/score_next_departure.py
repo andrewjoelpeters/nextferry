@@ -20,6 +20,8 @@ METRICS = (
     "issued",
     "no_rankable_forecast",
     "ambiguous_order",
+    "loading_order_eligible",
+    "loading_order_changed",
     "estimate_before_decision",
     "already_departed",
     "scored",
@@ -71,30 +73,75 @@ def departure_history(db, start, end):
     }
 
 
-def first_forecast(rows, direction):
-    active = [
-        row
-        for row in rows
-        if (row["origin"], row["destination"]) == direction
-        and row["state"] != "cancelled"
-        and row["departure"] is not None
-    ]
+def unambiguous(row, active):
+    return (
+        row["vessel"]
+        and row["availability"] not in ("ambiguous", "reassigned")
+        and sum(other["departure"] == row["departure"] for other in active) == 1
+        and sum(other["scheduled"] == row["scheduled"] for other in active) == 1
+    )
+
+
+def observed_depletion(row, issue):
+    points = row.get("points", ())
+    if row["availability"] != "reported" or len(points) < 2:
+        return False
+    (previous, count), (last, remaining) = points[-2:]
+    capacity = row.get("capacity")
+    return (
+        last == issue
+        and 0 < last - previous <= 420
+        and last not in row.get("breaks", ())
+        and remaining == row.get("remaining")
+        and capacity
+        and 0 <= remaining < count <= capacity
+    )
+
+
+def loading_order(first, second, active, issue):
+    return (
+        all(
+            0 <= issue - row.get("dock_observed", issue + 1) <= 180
+            for row in (first, second)
+        )
+        and first["vessel"] != second["vessel"]
+        and unambiguous(second, active)
+        and min(first["scheduled"], second["scheduled"]) < issue
+        and max(first["scheduled"], second["scheduled"]) <= issue + 1200
+        and second["departure"] - first["departure"] <= 300
+    )
+
+
+def first_forecast(rows, direction, *, loading_issue=None):
+    active = sorted(
+        (
+            row
+            for row in rows
+            if (row["origin"], row["destination"]) == direction
+            and row["state"] != "cancelled"
+            and row["departure"] is not None
+        ),
+        key=lambda row: row["departure"],
+    )
     if not active:
-        return None, "no_rankable_forecast"
-    first = min(active, key=lambda row: row["departure"])
-    if (
-        not first["vessel"]
-        or first["availability"] in ("ambiguous", "reassigned")
-        or sum(row["departure"] == first["departure"] for row in active) != 1
-        or sum(row["scheduled"] == first["scheduled"] for row in active) != 1
-    ):
-        return None, "ambiguous_order"
-    return (first["departure"], first["scheduled"], first["vessel"]), "issued"
+        return None, Counter(no_rankable_forecast=1)
+    first = active[0]
+    if not unambiguous(first, active):
+        return None, Counter(ambiguous_order=1)
+    counts = Counter(issued=1)
+    if loading_issue is not None and len(active) >= 2:
+        second = active[1]
+        if loading_order(first, second, active, loading_issue):
+            counts["loading_order_eligible"] += 1
+            if observed_depletion(second, loading_issue) and not observed_depletion(
+                first, loading_issue
+            ):
+                first = second
+                counts["loading_order_changed"] += 1
+    return (first["departure"], first["scheduled"], first["vessel"]), counts
 
 
-def model_counts(forecast, forecast_status, truth, minute, operated):
-    counts = Counter()
-    counts[forecast_status] += 1
+def model_counts(forecast, counts, truth, minute, operated):
     if forecast is None:
         return counts
     estimate, scheduled, vessel = forecast
@@ -158,7 +205,7 @@ def service_start(day):
     return int(datetime.combine(day, time(3), PT).timestamp())
 
 
-def score(reference, candidate, first, last):
+def score(reference, candidate, first, last, *, loading_shadow=False):
     start = service_start(first)
     end = service_start(last + timedelta(days=1))
     groups = {
@@ -168,6 +215,8 @@ def score(reference, candidate, first, last):
             *(f"{a}-{b}" for a, b in sorted(TRACKED_DIRECTIONS)),
             *(label for _, label in DELAY_BANDS),
             "next_two_within_15m",
+            "loading_order_eligible",
+            "loading_order_changed",
         )
     }
     operations, departures = departure_history(reference, start, end)
@@ -231,8 +280,14 @@ def score(reference, candidate, first, last):
                 results = {}
                 if paired:
                     for name, frames in archives.items():
-                        forecast, forecast_status = first_forecast(
-                            frames[issue], direction
+                        forecast, counts = first_forecast(
+                            frames[issue],
+                            direction,
+                            loading_issue=issue
+                            if loading_shadow
+                            and name == "candidate"
+                            and minute - issue <= 90
+                            else None,
                         )
                         operated = (
                             operations.get((*direction, forecast[1]), ())
@@ -240,8 +295,11 @@ def score(reference, candidate, first, last):
                             else ()
                         )
                         results[name] = model_counts(
-                            forecast, forecast_status, truth, minute, operated
+                            forecast, counts, truth, minute, operated
                         )
+                    for label in ("loading_order_eligible", "loading_order_changed"):
+                        if results["candidate"][label]:
+                            buckets.append(groups[label])
                 tally(buckets, paired, status, results, (direction, truth))
     for counts in (*groups.values(), *daily.values()):
         counts["shared_sailings"] = len(counts["shared_sailings"])
@@ -249,6 +307,7 @@ def score(reference, candidate, first, last):
         "decision_interval_seconds": STEP,
         "outcome_horizon_seconds": HORIZON,
         "truth": "next_recorded_departure",
+        "loading_order_shadow": loading_shadow,
         "groups": groups,
         "daily": daily,
     }
@@ -260,6 +319,7 @@ def main():
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--start", type=date.fromisoformat, required=True)
     parser.add_argument("--through", type=date.fromisoformat, required=True)
+    parser.add_argument("--loading-order-shadow", action="store_true")
     args = parser.parse_args()
     if args.through < args.start:
         parser.error("--through must be on or after --start")
@@ -273,7 +333,13 @@ def main():
     ):
         reference.execute("BEGIN")
         candidate.execute("BEGIN")
-        result = score(reference, candidate, args.start, args.through)
+        result = score(
+            reference,
+            candidate,
+            args.start,
+            args.through,
+            loading_shadow=args.loading_order_shadow,
+        )
     print(json.dumps(result, indent=2))
 
 

@@ -59,6 +59,14 @@ def test_collect_once_builds_live_artifacts(artifacts, replay_collector):
     assert (
         meta["generated_at"] == json.loads(replay_collector.read_text())["captured_at"]
     )
+    outlook = artifacts["outlook.json"]
+    docked = {row["vessel"] for row in outlook["sailings"] if "dock_observed" in row}
+    assert docked == {"Spokane", "Walla Walla"}
+    assert all(
+        row["dock_observed"] == outlook["now"]
+        for row in outlook["sailings"]
+        if "dock_observed" in row
+    )
 
 
 def test_write_local_writes_all_objects(artifacts, tmp_path):

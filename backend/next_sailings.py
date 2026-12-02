@@ -370,6 +370,7 @@ def _predict_assigned_sailings(sailings, vessel):
     trips = [trip.model_copy() for trip in sailings[current_index:]]
     current = trips[0]
     current.live_vessel_id = vessel.vessel_id
+    current.vessel_observed_at = vessel.timestamp
     current.departed = not vessel.at_dock
     current.vessel_at_dock = vessel.at_dock
     current.vessel_left_dock = (

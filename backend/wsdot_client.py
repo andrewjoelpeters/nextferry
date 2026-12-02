@@ -61,16 +61,35 @@ def get_schedule_today(route_id) -> list[RawDirectionalSchedule]:
 def get_sailing_space():
     if get_replay_time():
         data = get_scenario_data().get("sailing_space", [])
-    else:
-        url = f"https://www.wsdot.wa.gov/ferries/api/terminals/rest/terminalsailingspace?apiaccesscode={APIAccessCode}"
-        response = requests.get(url)
+        return [TerminalSpace(**terminal) for terminal in data]
 
-        if not response.ok:
-            raise Exception(f"HTTP error! status: {response.status_code}")
-
-        data = response.json()
-
-    return [TerminalSpace(**terminal) for terminal in data]
+    url = "https://www.wsdot.wa.gov/ferries/api/terminals/rest/terminalsailingspace"
+    for attempt in range(2):
+        try:
+            response = requests.get(
+                url, params={"apiaccesscode": APIAccessCode}, timeout=(3, 8)
+            )
+            response.raise_for_status()
+            data = response.json()
+            if not isinstance(data, list):
+                raise ValueError("Unexpected terminal-space response")
+            terminals = [TerminalSpace(**terminal) for terminal in data]
+        except requests.HTTPError as exc:
+            status = exc.response.status_code if exc.response is not None else None
+            reason = f"HTTP {status}" if status is not None else "HTTP error"
+            if status is None or not 500 <= status < 600:
+                raise RuntimeError(
+                    f"WSF terminal-space poll failed ({reason})"
+                ) from None
+        except (requests.RequestException, ValueError, TypeError) as exc:
+            reason = type(exc).__name__
+        else:
+            if attempt:
+                logger.info("WSF terminal-space poll recovered on retry")
+            return terminals
+        if not attempt:
+            logger.warning("Retrying WSF terminal-space poll (%s)", reason)
+    raise RuntimeError(f"WSF terminal-space poll failed ({reason})")
 
 
 def get_schedule_for_date(route_id, day):

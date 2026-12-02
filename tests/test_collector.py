@@ -62,8 +62,9 @@ def test_collect_once_builds_live_artifacts(artifacts, replay_collector):
 
 
 @pytest.mark.parametrize("missing_field", [False, True])
+@pytest.mark.parametrize("recover_poll", [False, True])
 def test_missing_drive_up_count_keeps_other_reports_available(
-    replay_collector, missing_field
+    replay_collector, missing_field, recover_poll, monkeypatch
 ):
     from contextlib import closing
     from datetime import UTC, datetime
@@ -105,11 +106,30 @@ def test_missing_drive_up_count_keeps_other_reports_available(
             ],
         }
 
-    replay._scenario_data["sailing_space"] = [
+    terminal_data = [
         terminal(first, None),
         terminal(second, 0),
     ]
+    if recover_poll:
+        from unittest.mock import Mock, patch
+
+        from backend import collector, wsdot_client
+
+        response = Mock()
+        response.json.return_value = terminal_data
+        fetch = Mock(side_effect=[wsdot_client.requests.Timeout(), response])
+        monkeypatch.setattr(wsdot_client.requests, "get", fetch)
+
+        def request_space():
+            with patch.object(wsdot_client, "get_replay_time", return_value=None):
+                return wsdot_client.get_sailing_space()
+
+        monkeypatch.setattr(collector, "get_sailing_space", request_space)
+    else:
+        replay._scenario_data["sailing_space"] = terminal_data
     published = collect_once()["outlook.json"]["sailings"]
+    if recover_poll:
+        assert fetch.call_count == 2
     by_slot = {(row["origin"], row["scheduled"]): row for row in published}
     unknown = by_slot[first["origin"], first["scheduled"]]
     full = by_slot[second["origin"], second["scheduled"]]

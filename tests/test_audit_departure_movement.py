@@ -1,6 +1,11 @@
 import json
+import sqlite3
+from contextlib import closing
+from datetime import UTC, datetime
 
-from scripts.audit_departure_movement import Position, crosscheck, positions
+import pytest
+
+from scripts.audit_departure_movement import Position, audit, crosscheck, positions
 from scripts.audit_docked_departures import TERMINALS
 
 ASSIGNMENT = (7, 3, 100)
@@ -102,3 +107,70 @@ def test_loader_uses_fresh_source_clocks_and_marks_conflicts(tmp_path):
     assert streams[1][0].stamp % 1 == 0.5
     assert streams[2][0].assignment == ()
     assert streams[4][0].assignment == ()
+
+
+def test_audit_reads_saved_source_and_receipt_clocks_without_counting_old_history(
+    tmp_path,
+):
+    path = tmp_path / "collector.db"
+
+    def stamp(seconds):
+        return datetime.fromtimestamp(seconds, UTC).isoformat()
+
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript("""
+            CREATE TABLE vessel_snapshots (
+                position_received_at, position_reported_at, vessel_id,
+                departing_terminal_id, arriving_terminal_id, scheduled_departure,
+                in_service, at_dock, latitude, longitude
+            );
+            CREATE TABLE sailing_events (
+                vessel_id, vessel_name, departing_terminal_id, arriving_terminal_id,
+                scheduled_departure, actual_departure
+            );
+        """)
+        db.executemany(
+            "INSERT INTO sailing_events VALUES (1,'Spokane',7,3,?,?)",
+            [
+                (stamp(10), stamp(50)),
+                (stamp(100), stamp(200.5)),
+                (stamp(900), stamp(950)),
+            ],
+        )
+        rows = [
+            (None, None, 0, True, 7),
+            (100.25, 125, 0, True, 7),
+            (400, 420, 0.015, False, 7),
+            (450, 631, 0, True, 7),  # stale dock report
+            (500.75, 500.5, 0, True, 7),  # future even within this second
+            (650, 680, 0.030, False, 7),
+        ]
+        db.executemany(
+            "INSERT INTO vessel_snapshots VALUES (?,?,1,?,3,?,1,?,?,?)",
+            [
+                (
+                    stamp(receipt) if receipt else None,
+                    stamp(source) if source else None,
+                    origin,
+                    stamp(100),
+                    docked,
+                    LATITUDE,
+                    LONGITUDE - west,
+                )
+                for source, receipt, west, docked, origin in rows
+            ],
+        )
+        db.commit()
+
+    (result,) = audit(path)
+    assert result["actual"] == 200.5
+    assert result["status"] == "supported_clock"
+    assert result["position_clocks"] == (100.25, 400, 650)
+
+
+def test_legacy_database_requests_raw_captures(tmp_path):
+    path = tmp_path / "legacy.db"
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("CREATE TABLE vessel_snapshots (collected_at)")
+    with pytest.raises(ValueError, match="Supply raw captures"):
+        list(audit(path))

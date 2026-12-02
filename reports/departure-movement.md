@@ -31,4 +31,13 @@ uv run python -m scripts.score_next_departure reference.db candidate.db \
   --departure-movement /tmp/departure-movement.jsonl
 ```
 
-The report keeps the existing recorded order and shared totals. It adds slices for decisions before a supported departure interval, decisions inside that interval, nearby clocks, disputed clocks, and missing position evidence. The sidecar joins on direction, schedule, vessel and the exact recorded departure. The app still serves the existing rider forecasts. To repeat this audit prospectively, the collector needs to preserve the position source clock alongside its receipt and coordinates.
+The report keeps the existing recorded order and shared totals. It adds slices for decisions before a supported departure interval, decisions inside that interval, nearby clocks, disputed clocks, and missing position evidence. The sidecar joins on direction, schedule, vessel and the exact recorded departure.
+
+For new collector databases, omit the capture directory. This uses the timestamp and receipt columns added by the [position clock collector PR](https://github.com/andrewjoelpeters/nextferry/pull/152).
+
+```sh
+uv run python -m scripts.audit_departure_movement /path/to/collector.db \
+  --rows /tmp/collected-departure-movement.jsonl
+```
+
+Use the resulting sidecar with `--departure-movement` when scoring the same collector archive. The audit considers recorded departures between the earliest and latest usable position clocks across the tracked routes. Reports without either timestamp supply no position evidence. The collector normally keeps vessel history about every five minutes, subject to service polling. It records in-service positions, so a missing row cannot establish why a vessel stopped reporting or whether it left service.

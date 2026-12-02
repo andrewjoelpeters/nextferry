@@ -923,3 +923,76 @@ def test_same_second_replacement_never_inherits_old_vessel_score(
         assert [tuple(row) for row in scores] == (
             [("tight", when + 0.6)] if replacement == "new_count" else []
         )
+
+
+@pytest.mark.parametrize("clocks", ("wsdot", "naive_space", "naive_schedule"))
+@pytest.mark.parametrize("cancelled_count", (0, 1, 2, 3, 4, 6))
+def test_schedule_reset_keeps_the_next_operating_ferry_on_the_board(
+    replay_collector, cancelled_count, clocks
+):
+    import re
+
+    from backend.utils import parse_ms_date
+    from tests.scenarios import scenario_schedule_reset
+
+    raw = scenario_schedule_reset(cancelled_count)
+    replay.get_scenario_data().update(raw)
+    trips = raw["schedules"]["5"]["TerminalCombos"][0]["Times"]
+    departures = [parse_ms_date(trip["DepartingTime"]) for trip in trips]
+    if clocks == "naive_space":
+        for report, departure in zip(
+            raw["sailing_space"][0]["DepartingSpaces"], departures, strict=True
+        ):
+            report["Departure"] = departure.replace(tzinfo=None).isoformat()
+    if clocks == "naive_schedule":
+        for trip, departure in zip(trips, departures, strict=True):
+            trip["DepartingTime"] = departure.replace(tzinfo=None).isoformat()
+
+    def key(stamp):
+        return f"7-3-{int(stamp.timestamp())}"
+
+    artifacts = collect_once(persist_history=False)
+    alert_states = artifacts["meta.json"]["alert_trips"]
+    expected_operating = departures[cancelled_count : cancelled_count + 3]
+    old_notices = departures[: min(cancelled_count, 3)]
+    assert list(alert_states) == [
+        key(stamp) for stamp in expected_operating + old_notices
+    ]
+    assert all(
+        alert_states[key(stamp)]["state"] != "ended" for stamp in expected_operating
+    )
+    assert all(alert_states[key(stamp)]["state"] == "ended" for stamp in old_notices)
+    html = artifacts["next-sailings.html"]
+    assert html.count("openAlertPicker(this)") == len(expected_operating)
+    assert html.count(">Cancelled</span>") == len(old_notices)
+    assert re.findall(r'data-trip="([^"]+)"', html) == list(alert_states)
+    assert re.findall(r'data-departure="([^"]+)"', html) == [
+        stamp.isoformat() for stamp in expected_operating + old_notices
+    ]
+    assert [row["scheduled"] for row in artifacts["outlook.json"]["today"]] == [
+        int(stamp.timestamp()) for stamp in departures
+    ]
+    if cancelled_count == 3:
+        # A new report clears the cancellation for the 2:55 p.m. sailing.
+        raw["sailing_space"][0]["DepartingSpaces"][2]["IsCancelled"] = False
+        restored = collect_once(persist_history=False)
+        assert next(iter(restored["meta.json"]["alert_trips"])) == key(departures[2])
+        assert (
+            restored["meta.json"]["alert_trips"][key(departures[2])]["state"] != "ended"
+        )
+
+        # Conflicting feed rows leave the older assignment unresolved.
+        records = raw["sailing_space"][0]["DepartingSpaces"]
+        records.append(dict(records[0], IsCancelled=False))
+        conflict = collect_once(persist_history=False)
+        assert (
+            conflict["meta.json"]["alert_trips"][key(departures[0])]["state"]
+            == "docked"
+        )
+    if cancelled_count == 6:
+        # A confirmed cancellation can still matter beyond the fill horizon.
+        statuses = {
+            row["scheduled"]: row["state"]
+            for row in artifacts["outlook.json"]["sailings"]
+        }
+        assert statuses[int(departures[-1].timestamp())] == "cancelled"

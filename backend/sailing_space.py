@@ -3,6 +3,7 @@
 import logging
 
 from .serializers import TerminalSpace
+from .utils import as_utc
 from .wsdot_client import get_sailing_space
 
 logger = logging.getLogger(__name__)
@@ -22,7 +23,7 @@ def space_reports(terminals):
                 key = (
                     terminal.terminal_id,
                     arrival.terminal_id,
-                    int(boat.departure.timestamp()),
+                    int(as_utc(boat.departure).timestamp()),
                 )
                 signature = (
                     boat.vessel_name,

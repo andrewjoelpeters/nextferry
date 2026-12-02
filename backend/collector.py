@@ -48,6 +48,7 @@ from .replay import PT, activate_replay, current_time, get_replay_time
 from .sailing_space import build_sailing_space_lookup
 from .service_post_history import archive_service_posts
 from .timetable import build_week, timetable_rows
+from .utils import as_utc
 from .wsdot_client import get_sailing_space, get_schedule_today, get_vessel_positions
 
 logger = logging.getLogger(__name__)
@@ -92,7 +93,7 @@ def poll_interval(now, vessels, schedules_by_route, schedule_requested_at):
             if vessel.scheduled_departure and not vessel.left_dock:
                 # An overdue boat still waiting to leave is also active.
                 next_departure = min(
-                    next_departure, vessel.scheduled_departure.timestamp()
+                    next_departure, as_utc(vessel.scheduled_departure).timestamp()
                 )
 
         directions = schedules_by_route[route["route_id"]]
@@ -104,9 +105,9 @@ def poll_interval(now, vessels, schedules_by_route, schedule_requested_at):
                 departure = sailing.scheduled_departure
                 if departure is None:
                     return ACTIVE_SECONDS
-                seconds = departure.timestamp() - now.timestamp()
+                seconds = as_utc(departure).timestamp() - now.timestamp()
                 if seconds >= -60 * CROSSING_TIME_MINUTES[route_name]:
-                    next_departure = min(next_departure, departure.timestamp())
+                    next_departure = min(next_departure, as_utc(departure).timestamp())
 
     until_warmup = next_departure - now.timestamp() - PRE_DEPARTURE_SECONDS
     if until_warmup <= 0:

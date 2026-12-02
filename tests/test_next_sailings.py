@@ -781,7 +781,7 @@ def test_archived_walla_walla_eta_outlier_uses_the_crossing_estimate(
     assert rows[0]["rejected_wsdot_eta"] == int(vessel.eta.timestamp())
 
 
-def test_inbound_eta_guard_respects_estimates_and_crossings_already_running_long():
+def test_inbound_eta_guard_respects_plausible_remaining_crossing_time():
     from backend.next_sailings import _inbound_eta_fallback
 
     left = datetime(2026, 7, 2, 14, tzinfo=PT)
@@ -795,6 +795,83 @@ def test_inbound_eta_guard_respects_estimates_and_crossings_already_running_long
     )
     assert (
         _inbound_eta_fallback(eta, left, now + timedelta(seconds=1), "sea-bi") is None
+    )
+
+
+def test_extreme_eta_stays_rejected_as_spokane_passes_its_usual_crossing_time(
+    monkeypatch,
+):
+    from backend import next_sailings
+
+    first = datetime(2025, 12, 16, 16, 20, 18, tzinfo=PT)
+    monkeypatch.setattr(next_sailings, "current_time", lambda: _now)
+    vessel = _make_vessel(
+        at_dock=False,
+        route="ed-king",
+        name="Spokane",
+        scheduled_departure=first.replace(hour=15, minute=55, second=0),
+    )
+    vessel.departing_terminal_id, vessel.arriving_terminal_id = 8, 12
+    vessel.left_dock = first.replace(hour=15, minute=57, second=5)
+    vessel.delay = vessel.left_dock - vessel.scheduled_departure
+    current = _make_directional_sailing(0, vessel="Spokane").model_copy(
+        update={
+            "scheduled_departure": vessel.scheduled_departure,
+            "departing_terminal_id": 8,
+            "arriving_terminal_id": 12,
+        }
+    )
+    returning = current.model_copy(
+        update={
+            "departing_terminal_id": 12,
+            "arriving_terminal_id": 8,
+            "scheduled_departure": first.replace(minute=40, second=0),
+        }
+    )
+    for _now, raw, expected in (
+        (first, first.replace(hour=17, minute=53, second=0), 43),
+        (
+            first.replace(minute=25),
+            first.replace(hour=18, minute=0, second=0),
+            47,
+        ),
+    ):
+        vessel.eta = raw
+        _, following = get_next_sailings_by_boat({1: [current, returning]}, [vessel])[1]
+        trace = following.inbound_prediction_trace
+        assert trace.rejected_wsdot_eta == raw
+        assert trace.predicted_departure == first.replace(minute=expected, second=0)
+        assert following.inbound_vessel_eta is None
+
+
+def test_guard_and_board_use_elapsed_time_across_the_pacific_fold(monkeypatch):
+    from backend import next_sailings
+    from backend.display_processing import _departure_estimate
+
+    now = datetime(2026, 11, 1, 1, 50, tzinfo=PT)
+    monkeypatch.setattr(next_sailings, "current_time", lambda: now)
+    vessel = _make_vessel(at_dock=False, scheduled_departure=now.replace(minute=10))
+    vessel.left_dock = now.replace(minute=25)
+    vessel.eta = now.replace(minute=40, fold=1)
+    vessel.delay = timedelta(minutes=15)
+    current = _make_directional_sailing(0).model_copy(
+        update={"scheduled_departure": vessel.scheduled_departure}
+    )
+    returning = current.model_copy(
+        update={
+            "departing_terminal_id": 7,
+            "arriving_terminal_id": 3,
+            "scheduled_departure": now.replace(minute=55),
+        }
+    )
+    _, following = get_next_sailings_by_boat({1: [current, returning]}, [vessel])[1]
+    trace = following.inbound_prediction_trace
+    assert trace.rejected_wsdot_eta == vessel.eta
+    assert trace.predicted_arrival.isoformat() == "2026-11-01T01:06:00-08:00"
+    assert trace.predicted_departure.isoformat() == "2026-11-01T01:16:00-08:00"
+    assert (
+        _departure_estimate(following).isoformat()
+        == trace.predicted_departure.isoformat()
     )
 
 

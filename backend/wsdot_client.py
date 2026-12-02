@@ -75,9 +75,14 @@ def get_sailing_space():
                 raise ValueError("Unexpected terminal-space response")
             terminals = [TerminalSpace(**terminal) for terminal in data]
         except requests.HTTPError as exc:
-            status = exc.response.status_code if exc.response is not None else None
+            response = exc.response
+            status = response.status_code if response is not None else None
             reason = f"HTTP {status}" if status is not None else "HTTP error"
-            if status is None or not 500 <= status < 600:
+            if (
+                status is None
+                or not 500 <= status < 600
+                or "Retry-After" in response.headers
+            ):
                 raise RuntimeError(
                     f"WSF terminal-space poll failed ({reason})"
                 ) from None

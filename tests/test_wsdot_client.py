@@ -63,3 +63,12 @@ def test_terminal_space_accepts_an_empty_response_without_retrying(fetch):
     fetch.return_value = response(200)
     assert wsdot_client.get_sailing_space() == []
     assert fetch.call_count == 1
+
+
+def test_terminal_space_respects_a_server_requested_retry_delay(fetch):
+    unavailable = response(503)
+    unavailable.headers["Retry-After"] = "60"
+    fetch.return_value = unavailable
+    with pytest.raises(RuntimeError, match="HTTP 503"):
+        wsdot_client.get_sailing_space()
+    assert fetch.call_count == 1

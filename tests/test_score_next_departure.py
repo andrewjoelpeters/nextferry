@@ -161,7 +161,19 @@ def test_forecast_conflict_does_not_fall_through_to_another_boat(other):
 
 
 @pytest.mark.parametrize(
-    "invalid", [None, "split", "future", "no_dock", "stale_dock", "both_loading"]
+    "invalid",
+    [
+        None,
+        "split",
+        "future",
+        "no_dock",
+        "stale_dock",
+        "both_loading",
+        "slow_schedule",
+        "missing_prior",
+        "prior_count_changed",
+        "long_receipt_gap",
+    ],
 )
 def test_shadow_ranks_recent_loading_on_the_same_issue(invalid):
     issue, decision = 12265, 12300
@@ -174,7 +186,13 @@ def test_shadow_ranks_recent_loading_on_the_same_issue(invalid):
         remaining=64,
         capacity=186,
         points=points,
+        observed=START + issue,
+        space_received_at=START + issue - 3,
     )
+    prior = dict(
+        second, remaining=87, observed=points[0][0], space_received_at=points[0][0] - 3
+    )
+    prior_rows = [prior]
     if invalid == "split":
         second["breaks"] = [START + issue]
     elif invalid == "future":
@@ -184,10 +202,35 @@ def test_shadow_ranks_recent_loading_on_the_same_issue(invalid):
     elif invalid == "stale_dock":
         second["dock_observed"] = START + issue - 181
     elif invalid == "both_loading":
-        first.update(availability="reported", remaining=64, capacity=186, points=points)
+        first.update(
+            availability="reported",
+            remaining=64,
+            capacity=186,
+            points=points,
+            observed=second["observed"],
+            space_received_at=second["space_received_at"],
+        )
+        prior_rows.append(
+            dict(prior, scheduled=first["scheduled"], vessel=first["vessel"])
+        )
+    elif invalid == "slow_schedule":
+        second["space_received_at"] = START + issue - 100
+    elif invalid == "missing_prior":
+        prior.pop("space_received_at")
+    elif invalid == "prior_count_changed":
+        prior["remaining"] = 88
+    elif invalid == "long_receipt_gap":
+        # Both receipts are fresh at their respective issues, but the receipt
+        # gap exceeds seven minutes despite bounded generation skew.
+        earlier_issue = issue - 350
+        second["points"] = [(START + earlier_issue, 87), points[1]]
+        prior.update(
+            observed=START + earlier_issue, space_received_at=START + earlier_issue - 90
+        )
     with closing(archive()) as ref:
         event(ref, 9000, 12663, "Overdue")
         event(ref, decision, 12517, "Loading")
+        outlook(ref, prior["observed"] - START, prior_rows)
         outlook(ref, issue, [first, second])
         report = score(ref, ref, DAY, DAY, loading_shadow=True)
     eligible = report["groups"]["loading_order_eligible"]

@@ -23,7 +23,7 @@ June 22 provides a real example of a reversed order. WSDOT recorded Walla Walla'
 
 ## Prospective loading-order comparison
 
-The collector adds the WSDOT vessel report time to outlook rows with an exact docked assignment and a source report at most three minutes old. The shadow uses the space history already recorded in those outlooks. It requires a forecast issue within 90 seconds of the decision, the two leading estimates within five minutes, two distinct vessels reported docked, exact unambiguous slots, at least one overdue slot, and neither schedule more than 20 minutes ahead. It ranks the second boat first only when two contiguous reported counts for that assignment show decreasing spaces and the first boat lacks the same evidence. It keeps the selected boat's original ETA. The current rider order and time remain in place.
+The collector adds the WSDOT vessel report time to outlook rows with an exact docked assignment and a source report at most three minutes old. It also records when the terminal-space response arrived. The shadow requires a forecast issue within 90 seconds of the decision, the two leading estimates within five minutes, two distinct vessels reported docked, exact unambiguous slots, at least one overdue slot, and neither schedule more than 20 minutes ahead. It ranks the second boat first only when two contiguous, exactly matched archived counts show decreasing spaces and the first boat lacks the same evidence. The last count must have arrived within 90 seconds of the decision and the two receipts can be at most seven minutes apart. It keeps the selected boat's original ETA. The current rider order and time remain in place.
 
 ```sh
 uv run python -m scripts.score_next_departure data/ferry.db data/ferry.db \
@@ -32,4 +32,4 @@ uv run python -m scripts.score_next_departure data/ferry.db data/ferry.db \
 
 Read `loading_order_eligible` for opportunities and `loading_order_changed` for actual reorders. Compare the two models' `shared_*` counters and the distinct resolved sailings. Check sustained benefit across independent service days and review wrong-boat calls alongside stale-departure and early/late errors. Older outlooks lack the source timestamp so they contribute no prospective loading-order opportunities.
 
-An exploratory pass on June 19 to July 3 found four eligible polls, all from the June 22 incident. One improved with the loading signal. The purpose of collecting fresh dock timestamps is to measure independent incidents.
+The June 22 vessel and space polls establish the motivating case. Its historical dock snapshots did not retain vessel source clocks alongside exact outlooks, so it does not populate these prospective counters.

@@ -80,7 +80,7 @@ def observation_segments(readings, capacity):
     return points, breaks, segment
 
 
-def build_outlook(conn, routes, terminals, now):
+def build_outlook(conn, routes, terminals, now, *, space_received_at=None):
     current = space_reports(terminals)
     result = []
     for route in routes:
@@ -188,6 +188,11 @@ def build_outlook(conn, routes, terminals, now):
                         ),
                         remaining=count,
                         capacity=capacity,
+                        **(
+                            {"space_received_at": space_received_at}
+                            if count is not None and space_received_at is not None
+                            else {}
+                        ),
                         state=state,
                         fill=fill,
                         version=VERSION,

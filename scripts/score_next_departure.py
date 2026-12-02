@@ -82,19 +82,43 @@ def unambiguous(row, active):
     )
 
 
-def observed_depletion(row, issue):
+def observed_depletion(row, frames, issue, decision):
     points = row.get("points", ())
     if row["availability"] != "reported" or len(points) < 2:
         return False
     (previous, count), (last, remaining) = points[-2:]
     capacity = row.get("capacity")
+    receipt = row.get("space_received_at", decision + 1)
+    if (
+        last != issue
+        or row.get("observed") != issue
+        or previous >= last
+        or last in row.get("breaks", ())
+        or remaining != row.get("remaining")
+        or not capacity
+        or not 0 <= remaining < count <= capacity
+        or not 0 <= decision - receipt <= 90
+        or receipt > issue
+    ):
+        return False
+    earlier = [
+        candidate
+        for candidate in frames.get(previous, ())
+        if all(candidate[k] == row[k] for k in ("origin", "destination", "scheduled"))
+    ]
+    if len(earlier) != 1:
+        return False
+    prior = earlier[0]
+    prior_receipt = prior.get("space_received_at", previous + 1)
     return (
-        last == issue
-        and 0 < last - previous <= 420
-        and last not in row.get("breaks", ())
-        and remaining == row.get("remaining")
-        and capacity
-        and 0 <= remaining < count <= capacity
+        prior["vessel"] == row["vessel"]
+        and prior["state"] != "cancelled"
+        and prior["availability"] == "reported"
+        and prior.get("observed") == previous
+        and prior.get("remaining") == count
+        and prior.get("capacity") == capacity
+        and 0 <= previous - prior_receipt <= 90
+        and 0 < receipt - prior_receipt <= 420
     )
 
 
@@ -112,11 +136,11 @@ def loading_order(first, second, active, issue):
     )
 
 
-def first_forecast(rows, direction, *, loading_issue=None):
+def first_forecast(frames, issue, direction, *, loading_decision=None):
     active = sorted(
         (
             row
-            for row in rows
+            for row in frames[issue]
             if (row["origin"], row["destination"]) == direction
             and row["state"] != "cancelled"
             and row["departure"] is not None
@@ -129,13 +153,13 @@ def first_forecast(rows, direction, *, loading_issue=None):
     if not unambiguous(first, active):
         return None, Counter(ambiguous_order=1)
     counts = Counter(issued=1)
-    if loading_issue is not None and len(active) >= 2:
+    if loading_decision is not None and len(active) >= 2:
         second = active[1]
-        if loading_order(first, second, active, loading_issue):
+        if loading_order(first, second, active, issue):
             counts["loading_order_eligible"] += 1
-            if observed_depletion(second, loading_issue) and not observed_depletion(
-                first, loading_issue
-            ):
+            if observed_depletion(
+                second, frames, issue, loading_decision
+            ) and not observed_depletion(first, frames, issue, loading_decision):
                 first = second
                 counts["loading_order_changed"] += 1
     return (first["departure"], first["scheduled"], first["vessel"]), counts
@@ -224,12 +248,13 @@ def score(reference, candidate, first, last, *, loading_shadow=False):
     for offset in range((last - first).days + 1):
         day = first + timedelta(days=offset)
         begin, finish = service_start(day), service_start(day + timedelta(days=1))
+        history_start = begin - 420 if loading_shadow else begin
         archives = {
             "reference": load_outlooks(
-                reference, begin, finish, verify_issue_clock=True
+                reference, history_start, finish, verify_issue_clock=True
             ),
             "candidate": load_outlooks(
-                candidate, begin, finish, verify_issue_clock=True
+                candidate, history_start, finish, verify_issue_clock=True
             ),
         }
         issues = {name: list(rows) for name, rows in archives.items()}
@@ -281,9 +306,10 @@ def score(reference, candidate, first, last, *, loading_shadow=False):
                 if paired:
                     for name, frames in archives.items():
                         forecast, counts = first_forecast(
-                            frames[issue],
+                            frames,
+                            issue,
                             direction,
-                            loading_issue=issue
+                            loading_decision=minute
                             if loading_shadow
                             and name == "candidate"
                             and minute - issue <= 90

@@ -19,6 +19,39 @@ Take the 21-minute window plus a low-risk check into prospective evaluation. At 
 
 Five minutes before schedule, the 5% filter would have reduced misses from 25 to 0 in winter and from 5 to 1 in summer. The resolved room-call counts also fell, from 1,238 to 1,084 and from 156 to 137. The number of known-open sailings without a room call rose from 47 to 176 in winter and from 10 to 25 in summer. Keeping five-minute room coverage means leaving that policy in place and testing the earlier call separately.
 
+## Test the exact public board at 15 minutes
+
+The December 2 public pilot covered four 7:55 a.m. Pacific sailings. The selected 7:39:47 board was received before the 7:40 decision. A missing space issue had reset all four loading histories to less than five minutes. The frozen earlier-room candidate added no calls on those published inputs. The first public board offering room on all four arrived at 7:41:17. [Public pilot evidence](https://github.com/andrewjoelpeters/nextferry/pull/201)
+
+| Replay at the 15-minute cutoff | Room calls |
+| --- | ---: |
+| Published forecast | 0 of 4 |
+| Earlier-room candidate using the published history | 0 of 4 |
+| Restore the two missing reports and keep the published room window | 0 of 4 |
+| Restore the reports and apply the frozen earlier-room candidate | 2 of 4 |
+
+The diagnostic replay used raw WSF counts received before the missing issues at 7:19 and 7:34. It required the same direction, scheduled time, vessel and deck. It preserved the exact published departure estimate and allowed the 21-minute window only when the existing guarded candidate permitted room. The resulting additions were Seattle toward Bainbridge and Edmonds toward Kingston. This assumes those two collector gaps could have been recovered. [Space-feed retry experiment](https://github.com/andrewjoelpeters/nextferry/pull/202)
+
+All four boats still had positive WSF space reports close to departure. This pilot measures coverage and the interaction between input continuity and the forecast window. It supplies no observed fills to test the reliability of the two additional calls.
+
+## Collect live cases with a chance of reaching zero
+
+Rank prospective capture windows by how often eligible sailings later showed a zero across two historical periods. Here an eligible sailing had a usable positive report at the 15-minute cutoff. The counts retain unresolved outcomes in the denominator. Use these windows to deliberately seek fill events and track those results separately from a representative service-day sample.
+
+| Departure origin and scheduled time (Pacific) | Jan 5–Mar 13 observed zero / eligible | Jun 19–Jul 3 observed zero / eligible | Unresolved across both |
+| --- | ---: | ---: | ---: |
+| Edmonds, weekdays 3–6 p.m. | 23 / 186 on 16 days | 9 / 33 on 6 days | 158 |
+| Kingston, weekends 9 a.m.–noon | 16 / 68 on 10 days | 7 / 14 on 3 days | 46 |
+| Seattle, weekdays 3–6 p.m. | 17 / 177 on 11 days | 6 / 35 on 3 days | 150 |
+| Kingston, weekends 3–6 p.m. | 14 / 65 on 9 days | 6 / 16 on 3 days | 51 |
+
+Start with weekday afternoons at Edmonds for repeat observations across service days and weekend mornings at Kingston for a complementary direction and demand pattern. Begin the board and terminal-space [capture](https://github.com/andrewjoelpeters/nextferry/pull/201) before the first 30-minute cutoff and follow each selected sailing through its recorded departure. Reproduce the historical windows with either index and its matching start date.
+
+```sh
+uv run python -m scripts.summarize_fill_capture_windows /path/to/seasonal.db --start 2026-01-05
+uv run python -m scripts.summarize_fill_capture_windows /path/to/june-july.db --start 2026-06-19
+```
+
 ## Reproduce and validate
 
 The archive selects one positive count per directional scheduled slot, at the last receipt no later than the forecast cutoff and at most six minutes earlier. The trend sees the same counts and the departure estimate is replaced with schedule. The experiment extends the room and timing-sensitivity windows from 15 to 21 minutes, retaining the five-minute delay buffer. It calls room only if the slope rule agrees and the frozen probability estimate is at or below the selected limit. The probability uses direction, remaining capacity, weekday/weekend, time of day, and the earlier sailing’s reported count when known.

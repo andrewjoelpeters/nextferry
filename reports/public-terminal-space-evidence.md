@@ -14,6 +14,7 @@ The report compares the public board at 5, 15 or 30 minutes before schedule to s
 | --- | --- |
 | Positive raw receipt followed by zero | An observed transition interval. A public fill point can fall before, within, or after it. |
 | Zero without a preceding usable positive | A zero was visible before departure. The left end of the transition is unknown. |
+| Selected public board already shows zero | The zero was already visible at the rider cutoff. |
 | Positive counts across the capture, including a read near departure | WSF still reported room close to departure. The latest positive count and receipt are retained. |
 | Gaps, inconsistent assignment, or no eligible departure | Unresolved coverage, retained in the denominator. |
 

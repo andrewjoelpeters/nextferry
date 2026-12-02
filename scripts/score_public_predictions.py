@@ -78,7 +78,7 @@ def departure_clocks(polls):
             ):
                 continue
             scheduled = epoch(row.get("ScheduledDeparture"))
-            if scheduled is None:
+            if scheduled is None or not scheduled.is_integer():
                 continue
             slot = *direction, int(scheduled)
             owners[slot].add((row["VesselID"], row["VesselName"]))

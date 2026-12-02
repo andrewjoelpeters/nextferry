@@ -30,7 +30,7 @@ def terminal_reports(response):
             continue
         try:
             terminal = TerminalSpace.model_validate(raw, strict=True)
-        except (ValidationError, OverflowError, OSError):
+        except (ValidationError, TypeError, OverflowError, OSError):
             return None
         if any(
             boat.departure is not None
@@ -60,7 +60,16 @@ def terminal_frames(polls):
         started, received = response.get("started"), response.get("received")
         if clock(started) and clock(received) and started <= received:
             frames.append((received, started, terminal_reports(response)))
-    return sorted(frames, key=lambda frame: frame[:2])
+    frames.sort(key=lambda frame: frame[1])
+    marked = []
+    latest_receipt = float("-inf")
+    for index, (received, started, reports) in enumerate(frames):
+        overlaps = started <= latest_receipt or (
+            index + 1 < len(frames) and frames[index + 1][1] <= received
+        )
+        marked.append((received, started, reports, overlaps))
+        latest_receipt = max(latest_receipt, received)
+    return sorted(marked, key=lambda frame: frame[:2])
 
 
 def observed_space(sailing, frames):
@@ -69,20 +78,20 @@ def observed_space(sailing, frames):
     if sailing["fill_observation"] == "assignment_conflict":
         return dict(status="assignment_conflict")
     if sailing["remaining"] == 0:
-        return dict(status="already_zero_at_cutoff")
+        return dict(status="board_already_zero_at_cutoff")
 
     slot = sailing["origin"], sailing["destination"], sailing["scheduled"]
     cutoff, actual = sailing["cutoff"], sailing["actual_departure"]
-    previous_started = previous_received = cutoff
+    previous_started = cutoff
     continuous = True
     last_positive = first_zero = interval = None
     reopened = False
-    for received, started, reports in frames:
+    for received, started, reports, overlaps in frames:
         if started < cutoff or received >= actual:
             continue
-        if started < previous_received or received - previous_started > MAX_GAP_SECONDS:
+        if overlaps or received - previous_started > MAX_GAP_SECONDS:
             continuous, last_positive = False, None
-        previous_started, previous_received = started, received
+        previous_started = started
         if reports is None or slot not in reports:
             continuous, last_positive = False, None
             continue
@@ -101,10 +110,10 @@ def observed_space(sailing, frames):
         if count is None:
             continuous, last_positive = False, None
             continue
-        if count:
+        if count and not overlaps:
             last_positive = received, count
-            reopened |= first_zero is not None
-        elif first_zero is None:
+            reopened |= first_zero is not None and started > first_zero
+        elif count == 0 and first_zero is None:
             first_zero = received
             if last_positive is not None:
                 interval = [last_positive[0], received]
@@ -167,9 +176,7 @@ def score_terminal_space(polls, lead):
     return dict(
         result,
         terminal_space_polls=len(frames),
-        usable_terminal_space_polls=sum(
-            reports is not None for _, _, reports in frames
-        ),
+        usable_terminal_space_polls=sum(frame[2] is not None for frame in frames),
         terminal_space_coverage=coverage,
         fill_points_vs_observed_transitions=timing,
         room_calls_with_terminal_zero=room_calls_with_zero,

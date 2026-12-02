@@ -43,6 +43,8 @@ def captured_frames(captures, receipt):
     from scripts.backtest_wsf_delay_notices import epoch
 
     when = datetime.fromtimestamp(receipt, PT)
+    if when.utcoffset() != when.replace(fold=1 - when.fold).utcoffset():
+        return {}
     path = captures / f"vessels_{when:%Y%m%d_%H%M%S}.jsonl"
     if not path.is_file():
         return {}
@@ -84,6 +86,14 @@ def plausible_hop(older, newer):
     return metres <= TERMINAL_RADIUS + SPEED_LIMIT * (newer.source - older.source)
 
 
+def comparable(older, newer):
+    return (
+        older is not None
+        and older.assignment == newer.assignment
+        and 0 < newer.source - older.source <= 420
+    )
+
+
 def candidate_departure(case, prior_frames, latest):
     """Estimate from two compatible past positions when the latest one jumps."""
     _, _, origin, destination, assigned, left, _ = case.poll
@@ -94,6 +104,8 @@ def candidate_departure(case, prior_frames, latest):
     ):
         return None
     evidence = prior_frames[-1]
+    if evidence is None:
+        return None
     gap = latest.source - evidence.source
     if (
         latest.assignment != (origin, destination, assigned)
@@ -105,20 +117,25 @@ def candidate_departure(case, prior_frames, latest):
     remaining = distance(evidence.lat, evidence.lon, destination)
     if remaining > 3000:
         return None
-    for older in prior_frames[:-1]:
+    older = prior_frames[-2]
+    if not comparable(older, evidence):
+        return None
+    if not plausible_hop(older, evidence):
+        # Discard one isolated impossible spike only when both neighbouring
+        # hops fail and the observations on either side agree.
+        earlier = prior_frames[-3] if len(prior_frames) >= 3 else None
         if (
-            older.assignment != evidence.assignment
-            or not 150 <= evidence.source - older.source <= 1200
-            or not plausible_hop(older, evidence)
+            not comparable(earlier, older)
+            or plausible_hop(earlier, older)
+            or not plausible_hop(earlier, evidence)
         ):
-            continue
-        previous_distance = distance(older.lat, older.lon, destination)
-        if (
-            previous_distance > remaining + 500
-            or max(previous_distance, remaining) <= TERMINAL_RADIUS
-        ):
-            break
-    else:
+            return None
+        older = earlier
+    previous_distance = distance(older.lat, older.lon, destination)
+    if not (
+        previous_distance > remaining + 500
+        or max(previous_distance, remaining) <= TERMINAL_RADIUS
+    ):
         return None
 
     # A docked observation can bound arrival directly. Otherwise allow five
@@ -183,11 +200,7 @@ def compare(db, captures, lead, windows):
         history = receipts[
             bisect_left(receipts, receipt - 1440) : bisect_left(receipts, receipt)
         ]
-        prior = [
-            pos
-            for seen in history
-            if (pos := captured_frames(captures, seen).get(case.vessel)) is not None
-        ]
+        prior = [captured_frames(captures, seen).get(case.vessel) for seen in history]
         candidate = candidate_departure(case, prior, latest)
         if candidate is None:
             continue

@@ -3,7 +3,9 @@
 import argparse
 import csv
 import json
+import sqlite3
 from collections import defaultdict
+from contextlib import closing
 from datetime import UTC, datetime
 from itertools import pairwise
 from pathlib import Path
@@ -12,39 +14,56 @@ from backend.inbound_position import TERMINALS, distance
 from backend.replay import PT
 from scripts.replay_position_disagreement import TERMINAL_RADIUS
 
+# Public NOAA vessel identities for the ferries in the case audit.
+FERRIES = {
+    "366759130": "PUYALLUP",
+    "366709780": "SPOKANE",
+    "366772760": "TACOMA",
+    "366772780": "WALLA WALLA",
+    "366749710": "WENATCHEE",
+}
+
 
 def read_tracks(paths):
-    tracks = defaultdict(lambda: defaultdict(lambda: defaultdict(set)))
+    tracks = defaultdict(lambda: defaultdict(set))
     for path in paths:
         with path.open(newline="") as stream:
             for row in csv.DictReader(stream):
-                if (
-                    not row["vessel_name"]
-                    or not row["latitude"]
-                    or not row["longitude"]
-                ):
+                name = FERRIES.get(row["mmsi"])
+                if not name or not row["latitude"] or not row["longitude"]:
                     continue
                 stamp = datetime.fromisoformat(row["base_date_time"]).replace(
                     tzinfo=UTC
                 )
-                name = row["vessel_name"].strip().upper().removeprefix("WSF ")
                 lat, lon = float(row["latitude"]), float(row["longitude"])
                 terminal = next(
                     (t for t in TERMINALS if distance(lat, lon, t) <= TERMINAL_RADIUS),
                     None,
                 )
-                tracks[name][row["mmsi"]][stamp.timestamp()].add(terminal)
+                tracks[name][stamp.timestamp()].add(terminal)
 
-    # Restrict to a unique AIS identity for each ferry name. A conflicting fix
-    # interrupts the track, including when this creates a gap in the crossing.
+    # Conflicting positions at an instant interrupt the track.
     return {
         name: [
             (stamp, next(iter(areas)) if len(areas) == 1 else "conflict")
-            for stamp, areas in sorted(next(iter(identities.values())).items())
+            for stamp, areas in sorted(positions.items())
         ]
-        for name, identities in tracks.items()
-        if len(identities) == 1
+        for name, positions in tracks.items()
     }
+
+
+def reference_slots(db):
+    slots = defaultdict(set)
+    for name, origin, destination, scheduled in db.execute("""
+        SELECT vessel_name, departing_terminal_id, arriving_terminal_id, unixepoch(scheduled_departure)
+        FROM sailing_events
+        UNION
+        SELECT vessel_name, departing_terminal_id, arriving_terminal_id, unixepoch(departure_time)
+        FROM sailing_space_snapshots
+    """):
+        if scheduled is not None:
+            slots[name.upper(), origin, destination].add(scheduled)
+    return slots
 
 
 def exit_windows(track, origin, destination, earliest, latest):
@@ -68,7 +87,12 @@ def exit_windows(track, origin, destination, earliest, latest):
     return windows
 
 
-def audit(changes, tracks):
+def audit(changes, tracks, slots):
+    # Include changed slots even when their assignment came from vessel
+    # observations rather than the outcome or space archives.
+    candidates = defaultdict(set, {key: set(times) for key, times in slots.items()})
+    for item in changes:
+        candidates[item["vessel"].upper(), *item["direction"]].add(item["scheduled"])
     for item in changes:
         track = tracks.get(item["vessel"].upper(), [])
         if not track:
@@ -83,6 +107,12 @@ def audit(changes, tracks):
         if len(matches) != 1:
             continue
         lower, upper, destination = matches[0]
+        key = (item["vessel"].upper(), *item["direction"])
+        if any(
+            other != scheduled and other - 300 <= lower and upper <= other + 2700
+            for other in candidates[key]
+        ):
+            continue
         yield dict(
             vessel=item["vessel"],
             origin=item["direction"][0],
@@ -103,6 +133,7 @@ def local(stamp):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("replay_results", type=Path)
+    parser.add_argument("--index", type=Path, required=True)
     parser.add_argument("ais_csv", type=Path, nargs="+")
     parser.add_argument("--lead", type=int, default=15)
     args = parser.parse_args()
@@ -112,7 +143,11 @@ def main():
     )
     if changes is None:
         parser.error("lead is absent from replay results")
-    print(json.dumps(list(audit(changes, read_tracks(args.ais_csv))), indent=2))
+    with closing(
+        sqlite3.connect(args.index.resolve().as_uri() + "?mode=ro", uri=True)
+    ) as db:
+        slots = reference_slots(db)
+    print(json.dumps(list(audit(changes, read_tracks(args.ais_csv), slots)), indent=2))
 
 
 if __name__ == "__main__":

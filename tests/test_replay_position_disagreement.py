@@ -13,6 +13,9 @@ from scripts.replay_position_disagreement import Frame, candidate_departure
         ("other_assignment", False),
         ("no_matching_approach", False),
         ("too_long_between_fixes", False),
+        ("isolated_spike", True),
+        ("unavailable_middle_poll", False),
+        ("reassignment_between_matching_frames", False),
     ],
 )
 def test_position_disagreement_requires_recent_coherent_inbound_progress(
@@ -33,7 +36,14 @@ def test_position_disagreement_requires_recent_coherent_inbound_progress(
         poll,
     )
     assignment = (12, 8, assigned)
-    approach = Frame(1700, 47.8125, -122.399, 12, assignment, False)
+    approach = Frame(
+        1680 if change == "isolated_spike" else 1980,
+        47.8125,
+        -122.399,
+        12,
+        assignment,
+        False,
+    )
     dock = Frame(2280, 47.81323, -122.38505, 0, assignment, True)
     newest = Frame(2580, 47.79512, -122.4949, 14, assignment, False)
     if change == "confirmed_hold":
@@ -46,9 +56,14 @@ def test_position_disagreement_requires_recent_coherent_inbound_progress(
         approach = approach._replace(assignment=(12, 8, None))
     if change == "too_long_between_fixes":
         dock = dock._replace(source=2100)
-    assert candidate_departure(case, [approach, dock], newest) == (
-        scheduled if eligible else None
-    )
+    prior = [approach, dock]
+    if change == "isolated_spike":
+        prior.insert(1, newest._replace(source=1980))
+    if change == "unavailable_middle_poll":
+        prior.insert(1, None)
+    if change == "reassignment_between_matching_frames":
+        prior.insert(1, approach._replace(source=2120, assignment=(8, 12, 1800)))
+    assert candidate_departure(case, prior, newest) == (scheduled if eligible else None)
 
 
 @pytest.mark.parametrize(
@@ -65,3 +80,23 @@ def test_ais_window_needs_a_tight_exit_and_a_confirmed_crossing(track, expected)
     from scripts.audit_position_disagreement_ais import exit_windows
 
     assert exit_windows(track, 8, 12, earliest=30, latest=500) == expected
+
+
+def test_ais_audit_rejects_a_crossing_when_an_unchanged_slot_can_claim_it():
+    from scripts.audit_position_disagreement_ais import audit
+
+    candidate = dict(
+        vessel="Spokane",
+        direction=(8, 12),
+        scheduled=800,
+        issue=300,
+        baseline=1800,
+        candidate=950,
+        actual=1020,
+    )
+    tracks = {
+        "SPOKANE": [(1000, 8), (1060, None), (1450, None), (1550, None), (1700, 12)]
+    }
+    assert len(list(audit([candidate], tracks, {}))) == 1
+    slots = {("SPOKANE", 8, 12): {800, 1200}}
+    assert list(audit([candidate], tracks, slots)) == []

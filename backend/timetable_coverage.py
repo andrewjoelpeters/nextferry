@@ -13,6 +13,24 @@ MAX_TIMETABLE_AGE = 24 * 3600
 MAX_FORECAST_AGE = 360
 
 
+def outlook_receipts(conn, start, end):
+    return [
+        row[0]
+        for row in conn.execute(
+            """SELECT observed FROM drive_on_replays WHERE artifact='outlook'
+               AND observed BETWEEN ? AND ? ORDER BY observed""",
+            (start - MAX_FORECAST_AGE, end),
+        )
+    ]
+
+
+def latest_outlook(publications, cutoff):
+    i = bisect_right(publications, cutoff) - 1
+    if i >= 0 and cutoff - publications[i] <= MAX_FORECAST_AGE:
+        return publications[i]
+    return None
+
+
 def coverage(conn, start, end, leads=(5, 15, 30)):
     day = datetime.fromtimestamp(start, PT).date().isoformat()
     receipts = []
@@ -43,13 +61,7 @@ def coverage(conn, start, end, leads=(5, 15, 30)):
             return i
         return None
 
-    publications = [
-        r[0]
-        for r in conn.execute(
-            "SELECT observed FROM drive_on_replays WHERE artifact='outlook' AND observed BETWEEN ? AND ? ORDER BY observed",
-            (start - 60 * max(leads) - MAX_FORECAST_AGE, end),
-        )
-    ]
+    publications = outlook_receipts(conn, start - 60 * max(leads), end)
     reports = defaultdict(list)
     for (
         origin,
@@ -87,12 +99,7 @@ def coverage(conn, start, end, leads=(5, 15, 30)):
                 continue
             counts["timetable_slots"] += 1
             vessels = roster[key]
-            j = bisect_right(publications, cutoff) - 1
-            publication = (
-                publications[j]
-                if j >= 0 and cutoff - publications[j] <= MAX_FORECAST_AGE
-                else None
-            )
+            publication = latest_outlook(publications, cutoff)
             latest = [row for row in reports[key] if row[0] == publication]
             if len(vessels) != 1 or not all(vessels):
                 category = "assignment_uncertain"

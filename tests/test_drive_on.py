@@ -717,3 +717,60 @@ def test_inbound_dwell_records_only_an_asof_return_and_scores_the_saved_pair(
     conn.execute("DROP TABLE inbound_dwell_shadow")
     assert len(prospective(conn)) == 1
     conn.close()
+
+
+def test_daily_score_uses_the_latest_complete_outlook_at_each_cutoff(
+    tmp_path, monkeypatch
+):
+    import json
+    from contextlib import closing
+    from datetime import timedelta
+
+    from backend.drive_on import save_replay
+    from backend.drive_on_evaluation import daily_report, score
+    from backend.replay import PT
+
+    monkeypatch.setattr("backend.database.get_db_path", lambda: tmp_path / "scores.db")
+    init_db()
+    scheduled = datetime(2026, 11, 29, 15, tzinfo=PT)
+    dep = int(scheduled.timestamp())
+    earlier, latest = dep - 960, dep - 900
+    base = dict(
+        origin=3,
+        destination=7,
+        vessel="Wenatchee",
+        scheduled=dep,
+        remaining=15,
+        capacity=197,
+        departure=dep,
+        state="space",
+        fill=None,
+        version="test",
+        availability="reported",
+    )
+    first = dict(base, observed=earlier)
+    with closing(get_connection()) as db:
+        record_outlook(db, [first])
+        save_replay(db, "outlook", earlier, {"now": earlier, "sailings": [first]})
+        # A replaced replay in the same second can leave a history row behind.
+        record_outlook(db, [dict(base, observed=latest)])
+        save_replay(db, "outlook", latest, {"now": latest, "sailings": []})
+        # This restoration arrived after the requested 15-minute cutoff.
+        restored = dict(base, observed=latest + 1)
+        record_outlook(db, [restored])
+        save_replay(
+            db, "outlook", latest + 1, {"now": latest + 1, "sailings": [restored]}
+        )
+        assert score(db)["departure_issued"] == 1
+        assert score(db, lead=16, publications=[earlier])["departure_issued"] == 1
+
+        daily_report(db, scheduled + timedelta(days=1), tmp_path)
+        rows = {
+            r["lead_minutes"]: r
+            for r in json.loads((tmp_path / "2026-11-29.json").read_text())
+        }
+        assert rows[15]["score_scope"] == "latest_outlook"
+        assert rows[15]["assignment_absent_from_outlook"] == 1
+        assert rows[15]["departure_issued"] == 0
+        assert rows[30]["outlook_missing_at_cutoff"] == 1
+        assert rows[30]["departure_issued"] == 0

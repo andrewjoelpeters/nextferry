@@ -41,7 +41,12 @@ def chart(days, key):
     path = []
     dots = []
     move = True
+    previous_scope = None
     for i, (day, value) in enumerate(zip(days, values, strict=True)):
+        scope = days[day].get(15, {}).get("score_scope", "assignment_history")
+        if scope != previous_scope:
+            move = True
+        previous_scope = scope
         if value is None:
             move = True
             continue
@@ -334,6 +339,8 @@ def render(days, shadow=None, public_feeds=None):
                     day < last
                     and past.get(denominator, 0) >= 10
                     and past.get(numerator) is not None
+                    and past.get("score_scope", "assignment_history")
+                    == row.get("score_scope", "assignment_history")
                 ):
                     prior_rates.append(past[numerator] / past[denominator])
             if (
@@ -369,6 +376,15 @@ def render(days, shadow=None, public_feeds=None):
                 cell("scored"),
                 f"{cell('conditional_scored')} / {cell('conditional_issued')}",
                 f"{cell('false_reassurance')} / {cell('predicted_space')}",
+                (
+                    "Latest outlook"
+                    if row.get("score_scope") == "latest_outlook"
+                    else "Assignment history"
+                    if row
+                    else "—"
+                ),
+                cell("outlook_missing_at_cutoff"),
+                cell("assignment_absent_from_outlook"),
                 f"{cell('departure_samples')} / {cell('departure_issued')}",
                 f"{cell('departure_late_over_2')} / {cell('departure_samples')}",
                 f"{cell('departure_late_over_10')} / {cell('departure_samples')}",
@@ -388,8 +404,8 @@ def render(days, shadow=None, public_feeds=None):
     {("<details><summary>Comparisons with insufficient data</summary><ul>" + "".join(f"<li>{v}</li>" for v in unassessed) + "</ul></details>") if unassessed else ""}
     {shadow_section(shadow)}
     {public_feeds_section(public_feeds)}
-    <h2>Outcomes by lead time</h2><p>Timetable coverage counts a direction-minute when a dated schedule available at the cutoff listed service in that direction for the day. Gaps can hide sailings. Outlook calls use the collector generation clock. Departure misses count outlook estimates more than two or ten minutes after recorded departure. The ETA sample uses the latest assignment estimate saved within six minutes of the cutoff, including timetable-based estimates. Resolved estimates have a matching departure outcome. Dashes indicate missing measurements.</p>
-    <main><table><thead><tr>{"".join(f"<th>{v}</th>" for v in ["Service day", "Lead (min)", "Calls / timetable slots", "Timetable direction-minutes covered / possible", "Slots without recent outlook", "Slots absent from latest outlook", "Eligible", "Fill scored", "Conditional warnings resolved / issued", "False room / room", "Departure outcomes / estimates", "Over 2 min late / outcomes", "Over 10 min late / outcomes", "Departure MAE (min)", "Fill times bracketed / issued", "Median minimum fill error (min)", "Median observation interval (min)", "Fill estimates early / late"])}</tr></thead>
+    <h2>Outcomes by lead time</h2><p>Timetable coverage counts a direction-minute when a dated schedule available at the cutoff listed service in that direction for the day. Gaps can hide sailings. Outlook calls use the collector generation clock. Departure misses count outlook estimates more than two or ten minutes after recorded departure. New daily reports score the latest complete outlook within six minutes of the cutoff, including timetable-based estimates. Earlier reports may use the latest row for an assignment. Resolved estimates have a matching departure outcome. Dashes indicate missing measurements.</p>
+    <main><table><thead><tr>{"".join(f"<th>{v}</th>" for v in ["Service day", "Lead (min)", "Calls / timetable slots", "Timetable direction-minutes covered / possible", "Slots without recent outlook", "Slots absent from latest outlook", "Eligible", "Fill scored", "Conditional warnings resolved / issued", "False room / room", "Scoring sample", "Assignments without a recent outlook", "Assignments absent from latest outlook", "Departure outcomes / estimates", "Over 2 min late / outcomes", "Over 10 min late / outcomes", "Departure MAE (min)", "Fill times bracketed / issued", "Median minimum fill error (min)", "Median observation interval (min)", "Fill estimates early / late"])}</tr></thead>
     <tbody>{"".join(rows)}</tbody></table></main></html>""",
         alerts,
     )

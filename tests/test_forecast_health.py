@@ -49,6 +49,16 @@ def test_monitor_compares_costly_errors_only_at_matching_lead(tmp_path):
     assert not any(
         w.startswith("5-minute departure misses (>2 min) rate") for w in warnings
     )
+    days[last][15].update(
+        score_scope="latest_outlook",
+        outlook_missing_at_cutoff=3,
+        assignment_absent_from_outlook=4,
+    )
+    scoped, warnings = render(days)
+    assert "<td>Latest outlook</td><td>3</td><td>4</td>" in scoped
+    assert not any(
+        w.startswith("15-minute departure misses (>2 min) rate") for w in warnings
+    )
     for leads in days.values():
         for row in leads.values():
             row.update(

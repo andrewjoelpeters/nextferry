@@ -3,13 +3,19 @@
 import json
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
+from functools import cache
 from itertools import groupby
 from statistics import mean, median
 
 from .config import TRACKED_DIRECTIONS as PAIRS
-from .drive_on import forecast, observation_segments, outcome
+from .drive_on import forecast, observation_segments, outcome, read_replay_artifact
 from .replay import PT
-from .timetable_coverage import coverage
+from .timetable_coverage import (
+    MAX_FORECAST_AGE,
+    coverage,
+    latest_outlook,
+    outlook_receipts,
+)
 
 
 def epoch(text):
@@ -40,7 +46,9 @@ def fill_bracket(rows, issue, first_zero, capacity):
     return None
 
 
-def score(db, lead=15, since=None, source="published", until=None):
+def score(
+    db, lead=15, since=None, source="published", until=None, *, publications=None
+):
     events = {}
     conflicting_events = set()
     for a, b, d, v, t in db.execute(
@@ -102,6 +110,8 @@ def score(db, lead=15, since=None, source="published", until=None):
                 "departed_by_cutoff",
                 "departure_issued",
                 "no_timely_snapshot",
+                "outlook_missing_at_cutoff",
+                "assignment_absent_from_outlook",
                 "abstained",
                 "already_full",
                 "abstain_or_already_full",
@@ -123,6 +133,24 @@ def score(db, lead=15, since=None, source="published", until=None):
             0,
         )
     )
+
+    @cache
+    def published_rows(stamp):
+        outlook = read_replay_artifact(db, "outlook", stamp)
+        if outlook is None or outlook["now"] != stamp:
+            return {}
+        return {
+            (row["origin"], row["destination"], row["scheduled"], row["vessel"]): (
+                row["observed"],
+                row["remaining"],
+                row["capacity"],
+                row["departure"],
+                row["state"],
+                row["fill"],
+            )
+            for row in outlook["sailings"]
+        }
+
     eta_errors = []
     fill_errors = []
     bracket_errors = []
@@ -154,7 +182,19 @@ def score(db, lead=15, since=None, source="published", until=None):
             rows = unique
         last_barrier = max((stamp for stamp in barriers if stamp <= cutoff), default=-1)
         past = [row for row in rows if last_barrier < row[0] <= cutoff]
-        if not past or cutoff - past[-1][0] > 360:
+        if publications is not None:
+            publication = latest_outlook(publications, cutoff)
+            if publication is None:
+                counts["outlook_missing_at_cutoff"] += 1
+                continue
+            row = published_rows(publication).get(key)
+            if row is None:
+                counts["assignment_absent_from_outlook"] += 1
+                continue
+            if not past or past[-1] != row:
+                counts["no_timely_snapshot"] += 1
+                continue
+        if not past or cutoff - past[-1][0] > MAX_FORECAST_AGE:
             counts["no_timely_snapshot"] += 1
             continue
         t, n, c, p, state, fill = past[-1]
@@ -226,6 +266,9 @@ def score(db, lead=15, since=None, source="published", until=None):
                 bracket_widths.append((zero - positive) / 60)
     return dict(
         source=source,
+        score_scope="latest_outlook"
+        if publications is not None
+        else "assignment_history",
         lead_minutes=lead,
         **counts,
         scored_fraction=rate(counts["scored"], counts["eligible"]),
@@ -266,11 +309,15 @@ def daily_report(conn, now, directory):
     if path.exists():
         return
     end = start + timedelta(days=1)
+    start_epoch, end_epoch = int(start.timestamp()), int(end.timestamp())
+    publications = outlook_receipts(conn, start_epoch - 30 * 60, end_epoch)
     results = [
-        score(conn, lead, int(start.timestamp()), "published", int(end.timestamp()))
+        score(
+            conn, lead, start_epoch, "published", end_epoch, publications=publications
+        )
         for lead in (5, 15, 30)
     ]
-    roster = coverage(conn, int(start.timestamp()), int(end.timestamp()))
+    roster = coverage(conn, start_epoch, end_epoch)
     for row in results:
         row.update(roster[row["lead_minutes"]])
     tmp = path.with_suffix(".tmp")

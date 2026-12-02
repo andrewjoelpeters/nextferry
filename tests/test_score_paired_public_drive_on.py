@@ -7,8 +7,8 @@ from tests.test_score_public_terminal_space import report, sample, trace
 SLOT_KEY = SLOT["origin"], SLOT["destination"], SLOT["scheduled"]
 
 
-def paired(*samples, candidate=None, opening=40):
-    reference = trace(*samples)
+def paired(*samples, candidate=None, opening=40, actual=1100):
+    reference = trace(*samples, actual=actual)
     if candidate is None:
         candidate = deepcopy(reference)
     raw = [row for row in samples if "terminal_space" in row]
@@ -50,7 +50,10 @@ def test_zero_already_seen_before_cutoff_counts_against_room():
     [case] = result["sailings"]
     assert case["truth"]["status"] == "zero_at_cutoff"
     assert case["truth"]["positive_seen_after_zero"]
-    assert result["summary"]["reference"]["room_calls_with_observed_zero"] == 1
+    reference = result["summary"]["reference"]
+    assert reference["room_calls_with_observed_zero"] == 1
+    assert reference["room_calls_with_zero_at_cutoff"] == 1
+    assert reference["room_calls_followed_by_zero"] == 0
 
 
 def test_positive_through_near_departure_requires_a_cutoff_read():
@@ -92,3 +95,52 @@ def test_malformed_terminal_departure_clock_cannot_supply_zero():
     bad["Departure"] += "invalid"
     result = paired(sample(1010, bad))
     assert result["summary"]["outcomes"] == {"insufficient_terminal_space_coverage": 1}
+
+
+def test_opening_deck_is_retained_even_on_a_withheld_count():
+    opening = sample(990, report(None, capacity=120))
+    result = paired(opening, sample(1010, report(0)), opening=None)
+    assert result["summary"]["outcomes"] == {"assignment_conflict": 1}
+    unknown_deck = sample(990, report(None, capacity=0))
+    result = paired(unknown_deck, sample(1010, report(0)), opening=None)
+    assert result["summary"]["outcomes"] == {"zero_seen_before_departure": 1}
+
+
+def test_positive_before_cutoff_alone_cannot_resolve_forward_room():
+    result = paired(sample(990, report(12)), opening=None)
+    assert result["summary"]["outcomes"] == {"insufficient_terminal_space_coverage": 1}
+    assert result["summary"]["reference"]["room_calls_issued"] == 1
+
+
+def test_missing_board_capacity_keeps_room_call_issued_and_unverified():
+    zero = sample(1010, report(0))
+    candidate = trace(zero)
+    candidate[0]["outlook"]["data"]["sailings"][0]["capacity"] = None
+    report_candidate = paired(zero, candidate=candidate)["summary"]["candidate"]
+    assert report_candidate["room_calls_issued"] == 1
+    assert report_candidate["unverified_forecast_deck"] == 1
+    assert "room_calls_resolved" not in report_candidate
+
+
+def test_a_public_row_without_a_board_timetable_still_counts_as_issued():
+    zero = sample(1010, report(0))
+    candidate = trace(zero)
+    candidate[0]["outlook"]["data"]["today"] = []
+    report_candidate = paired(zero, candidate=candidate)["summary"]["candidate"]
+    assert report_candidate["issued_without_board_timetable"] == 1
+    assert report_candidate["room_calls_with_observed_zero"] == 1
+
+
+def test_a_zero_at_cutoff_and_another_later_count_once_in_the_union():
+    result = paired(sample(1010, report(9)), sample(1030, report(0)), opening=0)
+    reference = result["summary"]["reference"]
+    assert reference["room_calls_with_zero_at_cutoff"] == 1
+    assert reference["room_calls_followed_by_zero"] == 1
+    assert reference["room_calls_with_observed_zero"] == 1
+
+
+def test_room_call_after_departure_is_counted_as_issued_without_a_space_label():
+    result = paired(actual=995)["summary"]
+    assert result["outcomes"] == {"departed_by_cutoff": 1}
+    assert result["reference"]["room_calls_issued"] == 1
+    assert result["reference"]["call_after_departure"] == 1

@@ -45,9 +45,9 @@ def drive_on_call(board, slot, truth):
     if board is None:
         return {"status": "no_recent_outlook"}
     received, _, issue, roster, rows = board
-    if slot not in roster:
-        return {"status": "slot_absent_at_cutoff"}
     matches = rows.get(slot, ())
+    if not matches and slot not in roster:
+        return {"status": "slot_absent_at_cutoff"}
     if len(matches) != 1 or matches[0].get("observed") != issue:
         return {"status": "no_unique_forecast"}
     row = matches[0]
@@ -59,13 +59,22 @@ def drive_on_call(board, slot, truth):
     ):
         return dict(status="no_drive_on_call", state=state, vessel=vessel)
     call = dict(
-        status="issued", state=state, vessel=vessel, issued=received, fill=point
+        status="issued",
+        state=state,
+        vessel=vessel,
+        issued=received,
+        fill=point,
+        on_board_timetable=slot in roster,
     )
+    if truth.get("vessel") is not None and vessel != truth["vessel"]:
+        return dict(call, status="assignment_conflict")
+    if truth["status"] == "departed_by_cutoff":
+        return dict(call, status="call_after_departure")
     if truth["status"] not in (*ZERO, POSITIVE):
         return call
-    if vessel != truth["vessel"] or (
-        row.get("capacity") is not None and row["capacity"] != truth["capacity"]
-    ):
+    if type(row.get("capacity")) is not int or row["capacity"] <= 0:
+        return dict(call, status="unverified_forecast_deck")
+    if row["capacity"] != truth["capacity"]:
         return dict(call, status="assignment_conflict")
     comparison = point_vs_transition(state, point, truth)
     return dict(call, status="resolved", point_vs_observed_transition=comparison)
@@ -93,14 +102,23 @@ def summarize(cases):
             call, truth = case["forecasts"][name], case["truth"]
             status = call["status"]
             calls[status] += 1
-            if status in ("issued", "resolved", "assignment_conflict"):
+            if "issued" in call:
                 calls["all_calls_issued"] += 1
                 calls["room_calls_issued"] += call["state"] == "space"
+                calls["issued_without_board_timetable"] += not call[
+                    "on_board_timetable"
+                ]
             if status == "resolved":
                 room = call["state"] == "space"
                 calls["room_calls_resolved"] += room
                 calls["room_calls_with_observed_zero"] += (
                     room and truth["status"] in ZERO
+                )
+                calls["room_calls_with_zero_at_cutoff"] += (
+                    room and truth["status"] == "zero_at_cutoff"
+                )
+                calls["room_calls_followed_by_zero"] += (
+                    room and "zero_after_cutoff_received" in truth
                 )
                 calls["full_calls_with_positive_near_departure"] += (
                     call["state"] in ("full", "filling") and truth["status"] == POSITIVE

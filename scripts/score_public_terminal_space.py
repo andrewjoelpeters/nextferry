@@ -125,7 +125,7 @@ def raw_space_evidence(
     """Use observed deck identity and counts to establish the terminal-space outcome."""
     previous_started = cutoff
     continuous = not opening
-    last_positive = first_zero = interval = None
+    last_positive = first_zero = later_zero = interval = None
     zero_at_cutoff = reopened = False
     prior = (
         next((frame for frame in reversed(frames) if frame[0] <= cutoff), None)
@@ -153,26 +153,33 @@ def raw_space_evidence(
         _, boat, arrival = report
         if (
             (boat.vessel_id, boat.vessel_name) != identity
-            or (capacity is not None and arrival.max_space_count != capacity)
+            or (
+                capacity is not None
+                and arrival.max_space_count > 0
+                and arrival.max_space_count != capacity
+            )
             or boat.is_cancelled
         ):
             return dict(status="assignment_conflict"), None
+        if capacity is None and arrival.max_space_count > 0:
+            capacity = arrival.max_space_count
         count = terminal_count(boat, arrival)
         if count is None:
             continuous, last_positive = False, None
             continue
-        if capacity is None:
-            capacity = arrival.max_space_count
         if at_cutoff:
             continuous = True
             zero_at_cutoff = count == 0
         if count and not overlaps:
             last_positive = received, count
             reopened |= first_zero is not None and started > first_zero
-        elif count == 0 and first_zero is None:
-            first_zero = received
-            if last_positive is not None:
-                interval = [last_positive[0], received]
+        elif count == 0:
+            if received > cutoff and later_zero is None:
+                later_zero = received
+            if first_zero is None:
+                first_zero = received
+                if last_positive is not None:
+                    interval = [last_positive[0], received]
 
     if first_zero is not None:
         evidence = dict(
@@ -180,12 +187,15 @@ def raw_space_evidence(
             first_zero_received=first_zero,
             positive_seen_after_zero=reopened,
         )
+        if opening and later_zero is not None:
+            evidence["zero_after_cutoff_received"] = later_zero
         if interval is not None:
             evidence["observed_transition"] = interval
         return evidence, capacity
     if (
         continuous
         and last_positive is not None
+        and (not opening or last_positive[0] > cutoff)
         and actual - previous_started <= MAX_GAP_SECONDS
     ):
         return dict(

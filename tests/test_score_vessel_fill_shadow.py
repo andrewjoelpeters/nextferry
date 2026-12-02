@@ -1,0 +1,261 @@
+import json
+from contextlib import closing
+from datetime import UTC, datetime
+
+import pytest
+
+from backend.database import get_connection, init_db
+from backend.delay_fill_shadow import VERSION
+from backend.drive_on import save_replay
+from scripts.score_vessel_fill_shadow import fill_evidence, score
+
+BASE = 1796191200
+A, B = 12, 8
+VESSEL = "Spokane"
+
+
+def iso(stamp):
+    return datetime.fromtimestamp(stamp, UTC).isoformat()
+
+
+def row(stamp, scheduled, remaining, state="space", vessel=VESSEL, capacity=100):
+    return dict(
+        origin=A,
+        destination=B,
+        scheduled=scheduled,
+        vessel=vessel,
+        observed=stamp,
+        capacity=capacity,
+        remaining=remaining,
+        state=state,
+        availability="reported",
+    )
+
+
+def archive(db, generated, rows=(), *, received=None, record_clock=True, today=()):
+    stamp = int(generated)
+    save_replay(db, "outlook", stamp, {"now": stamp, "sailings": rows, "today": today})
+    if record_clock:
+        db.execute(
+            "INSERT INTO outlook_clocks VALUES (?,?,?)", (stamp, generated, received)
+        )
+
+
+def shadow(db, generated, receipt, outlook, vessel_risk):
+    db.execute(
+        """INSERT INTO delay_fill_shadow VALUES(
+            ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
+        )""",
+        (
+            int(generated),
+            A,
+            B,
+            outlook["scheduled"],
+            VESSEL,
+            VERSION,
+            generated,
+            receipt,
+            receipt - 1,
+            outlook["state"],
+            "space",
+            0.03,
+            0.04,
+            vessel_risk,
+            "target_dock",
+            None,
+            json.dumps({key: outlook[key] for key in ("remaining", "capacity")}),
+        ),
+    )
+
+
+def departure(db, scheduled, actual):
+    db.execute(
+        """INSERT INTO sailing_events (
+            vessel_id,vessel_name,departing_terminal_id,arriving_terminal_id,
+            scheduled_departure,actual_departure,delay_minutes,day_of_week,hour_of_day
+        ) VALUES(1,?,?,?,?,?,0,0,0)""",
+        (VESSEL, A, B, iso(scheduled), iso(actual)),
+    )
+
+
+@pytest.fixture
+def db(tmp_path, monkeypatch):
+    monkeypatch.setattr("backend.database.get_db_path", lambda: tmp_path / "history.db")
+    init_db()
+    with closing(get_connection()) as conn:
+        yield conn
+
+
+def test_fixed_policies_share_outcomes_and_expose_unpaired_rider_room_calls(db):
+    for offset, final, saved_state, risk in (
+        (1800, 0, "space", 0.20),
+        (3600, 7, "unknown", 0.01),
+    ):
+        scheduled = BASE + offset
+        issued = scheduled - 960
+        initial = row(issued, scheduled, 60, saved_state)
+        archive(db, issued + 0.5, [initial], received=issued - 2)
+        shadow(db, issued + 0.5, issued - 2, initial, risk)
+        for interval, count in ((300, 30), (600, 15), (900, final)):
+            t = issued + interval
+            archive(db, t + 0.25, [row(t, scheduled, count)], received=t - 3)
+        departure(db, scheduled, issued + 945.5)
+    unpaired = BASE + 5400
+    issued = unpaired - 940
+    archive(db, issued + 0.1, [row(issued, unpaired, 20)], received=issued - 1)
+
+    result = score(db, BASE, BASE + 7200)["total"]
+    assert result["coverage"]["paired"] == result["resolved"] == 2
+    assert result["coverage"]["all_saved_room_calls"] == 2
+    assert result["saved_room_without_pair"] == 1
+    assert result["policies"]["saved"]["false_room"] == 1
+    assert result["policies"]["vessel_risk"]["false_room"] == 0
+    assert (
+        result["policies"]["vessel_risk"]["room_calls"]
+        == result["policies"]["saved"]["room_calls"]
+        == 1
+    )
+    assert result["disagreement"]["saved_only_false_room"] == 1
+    assert result["disagreement"]["vessel_only_room"] == 1
+    assert result["brier"]["vessel_risk"] == pytest.approx(0.32005)
+
+
+def test_proven_future_issue_does_not_replace_valid_earlier_outlook(db):
+    scheduled = BASE + 1800
+    cutoff = scheduled - 900
+    issued = cutoff - 30
+    initial = row(issued, scheduled, 32)
+    archive(db, issued + 0.2, [initial], received=issued - 1)
+    shadow(db, issued + 0.2, issued - 1, initial, 0.03)
+    archive(db, cutoff + 0.7, [], received=cutoff + 0.2)
+    departure(db, scheduled, scheduled + 50)
+    report = score(db, BASE, BASE + 7200)["total"]
+    assert report["coverage"]["paired"] == 1
+
+
+def test_unknown_cutoff_second_and_manifest_absence_are_audited_separately(db):
+    scheduled = BASE + 1800
+    cutoff = scheduled - 900
+    initial = row(cutoff - 30, scheduled, 32)
+    archive(db, cutoff - 29.8, [initial], received=cutoff - 31)
+    shadow(db, cutoff - 29.8, cutoff - 31, initial, 0.03)
+    roster = {"origin": A, "destination": B, "scheduled": scheduled + 120}
+    archive(
+        db, cutoff, [row(cutoff, scheduled, 20)], record_clock=False, today=[roster]
+    )
+
+    report = score(db, BASE, BASE + 7200)["total"]
+    assert report["coverage"]["ambiguous_issue_second"] == 1
+    assert report["coverage"]["no_exact_outlook_row"] == 1
+    assert report["coverage"]["slots"] == 2
+    assert report["resolved"] == 0
+
+
+def test_initial_receipt_conflict_is_not_a_pair(db):
+    scheduled = BASE + 1800
+    issued = scheduled - 960
+    archive(db, issued - 3 + 0.1, [row(issued - 3, scheduled, 0)], received=issued - 6)
+    initial = row(issued, scheduled, 30)
+    archive(db, issued + 0.1, [initial], received=issued - 6)
+    shadow(db, issued + 0.1, issued - 6, initial, 0.1)
+
+    report = score(db, BASE, BASE + 3600)["total"]
+    assert report["coverage"]["conflicting_starting_receipt"] == 1
+    assert report["saved_room_without_pair"] == 1
+
+
+def evidence(items, actual):
+    timeline = list(items)
+    clocks = {key: value[0] for key, value in items.items()}
+    series = {
+        key: [row(key, 600, value[1])]
+        for key, value in items.items()
+        if value[1] is not None
+    }
+    return fill_evidence(
+        series, timeline, clocks, timeline[0], timeline[0], actual, VESSEL, 100
+    )
+
+
+def test_exact_fraction_later_than_actual_is_not_a_fill():
+    future = {100: ((100.3, 99.2), 40), 200: ((200.9, 200.8), 0)}
+    assert evidence(future, 200.5) == "insufficient_space_evidence"
+    assert evidence(future, 200.95) == "reported_zero"
+
+
+def test_receipt_repeats_never_refresh_open_and_missing_can_still_allow_zero():
+    items = {
+        100: ((100.3, 99.2), 40),
+        160: ((160.4, 159.2), 20),
+        246: ((246.1, 159.2), 20),
+    }
+    assert evidence(items, 250) == "insufficient_space_evidence"
+    assert evidence(items, 248) == "observed_space"
+    items[246] = ((246.1, None), None)
+    items[250] = ((250.1, 250.0), 0)
+    assert evidence(items, 251) == "reported_zero"
+    items[251] = ((251.2, 250.0), 3)
+    assert evidence(items, 252) == "receipt_conflict"
+
+
+def test_bad_copy_of_a_zero_receipt_does_not_leave_the_zero_certified():
+    initial = row(100, 600, 40)
+    zero = row(200, 600, 0)
+    withheld = dict(row(205, 600, None), availability="withheld")
+    frames = {100: [initial], 200: [zero], 205: [withheld]}
+    clocks = {100: (100.2, 97), 200: (200.2, 198), 205: (205.2, 198)}
+    assert (
+        fill_evidence(frames, sorted(frames), clocks, 100, 100, 210, VESSEL, 100)
+        == "receipt_conflict"
+    )
+
+
+@pytest.mark.parametrize(
+    ("receipt", "expected"),
+    [
+        (98, "zero_received_by_cutoff"),
+        (110, "zero_received_by_cutoff"),
+        (111, "reported_zero"),
+    ],
+)
+def test_later_generation_is_not_enough_to_place_zero_after_cutoff(receipt, expected):
+    frames = {100: [row(100, 600, 40)], 112: [row(112, 600, 0)]}
+    clocks = {100: (100.5, 95), 112: (112.5, receipt)}
+    assert (
+        fill_evidence(frames, sorted(frames), clocks, 100, 110, 300, VESSEL, 100)
+        == expected
+    )
+
+
+@pytest.mark.parametrize("bare_schedule", (False, True))
+def test_competing_vessel_is_an_assignment_conflict_even_without_its_clock(
+    db, bare_schedule
+):
+    from backend.replay import PT
+
+    scheduled = BASE + 1800
+    issued = scheduled - 960
+    initial = row(issued, scheduled, 32)
+    archive(db, issued + 0.2, [initial], received=issued - 1)
+    shadow(db, issued + 0.2, issued - 1, initial, 0.03)
+    archive(
+        db,
+        scheduled - 10 + 0.5,
+        [row(scheduled - 10, scheduled, 0)],
+        received=scheduled - 11,
+    )
+    departure(db, scheduled, scheduled + 50)
+    rival = datetime.fromtimestamp(scheduled, PT)
+    if bare_schedule:
+        rival = rival.replace(tzinfo=None)
+    db.execute(
+        """INSERT INTO sailing_events (
+            vessel_id,vessel_name,departing_terminal_id,arriving_terminal_id,
+            scheduled_departure,actual_departure,delay_minutes,day_of_week,hour_of_day
+        ) VALUES(2,'Relief',?,?,?,?,0,0,0)""",
+        (A, B, rival.isoformat(), "2026-12-01T23:00:00"),
+    )
+
+    report = score(db, BASE, BASE + 7200)["total"]
+    assert report["coverage"]["paired"] == 1
+    assert report["labels"] == {"no_unique_departure": 1}

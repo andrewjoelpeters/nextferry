@@ -478,7 +478,22 @@ def main(argv: list[str] | None = None) -> None:
                         "DELETE FROM delay_fill_shadow WHERE observed=?",
                         (outlook["now"],),
                     )
-                    if not scenario_path:
+                    if scenario_path:
+                        conn.execute(
+                            "DELETE FROM outlook_clocks WHERE observed=?",
+                            (outlook["now"],),
+                        )
+                    else:
+                        _, _, space_received, generated = delay_inputs
+                        conn.execute(
+                            "INSERT OR REPLACE INTO outlook_clocks VALUES (?,?,?)",
+                            (outlook["now"], generated, space_received),
+                        )
+                        conn.execute(
+                            """DELETE FROM outlook_clocks WHERE observed < (
+                                SELECT MIN(observed) FROM drive_on_replays WHERE artifact='outlook'
+                            )""",
+                        )
                         conn.execute("SAVEPOINT delay_fill")
                         try:
                             record_delay_fill(conn, outlook["sailings"], *delay_inputs)

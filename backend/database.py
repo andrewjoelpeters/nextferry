@@ -58,6 +58,12 @@ def init_db():
                 PRIMARY KEY(origin,destination,scheduled,vessel,observed,version)
             ) WITHOUT ROWID;
 
+            CREATE TABLE IF NOT EXISTS outlook_clocks (
+                observed INTEGER PRIMARY KEY,
+                generated REAL NOT NULL,
+                space_received REAL
+            ) WITHOUT ROWID;
+
             CREATE TABLE IF NOT EXISTS delay_fill_shadow (
                 observed INTEGER NOT NULL,
                 origin INTEGER NOT NULL, destination INTEGER NOT NULL,

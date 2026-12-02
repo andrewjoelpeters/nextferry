@@ -12,7 +12,11 @@ from math import ceil
 from pathlib import Path
 
 from backend.config import CROSSING_TIME_MINUTES
-from backend.next_sailings import _TURNAROUND_FLOOR, predict_eta_bounded_delay
+from backend.next_sailings import (
+    _TURNAROUND_FLOOR,
+    _delay_service_day,
+    predict_eta_bounded_delay,
+)
 from backend.replay import PT
 from backend.service_post_history import POST_PREFIX, indexed_millis, linked_bulletin
 
@@ -91,8 +95,14 @@ def horizon_forecast(direction, scheduled, issue, poll):
         return baseline, baseline
     if (origin, destination) != direction[::-1] or not 0 < scheduled - assigned <= 7200:
         return None
+    if _delay_service_day(datetime.fromtimestamp(assigned, UTC)) != _delay_service_day(
+        datetime.fromtimestamp(scheduled, UTC)
+    ):
+        return None
     if at_dock:
         ready = eta + turnaround if eta and eta <= issue else issue
+        if ready > issue:
+            ready = assigned + 60 * ceil((ready - assigned) / 60)
         departed = max(issue, assigned, ready)
         arrival = departed + CROSSING_TIME_MINUTES[route] * 60
     elif left is not None and assigned - 300 <= left <= received:
@@ -115,21 +125,25 @@ def horizon_forecast(direction, scheduled, issue, poll):
 
 
 def read_history(db):
-    telemetry = defaultdict(dict)
-    dock_assignments = defaultdict(lambda: defaultdict(set))
-    for vessel, received, docked, a, b, assigned, left, eta in db.execute(
+    fleet = defaultdict(dict)
+    spaces = defaultdict(lambda: defaultdict(set))
+    slots = set()
+    for vessel, received, docked, a, b, assigned, left, eta, active in db.execute(
         """SELECT vessel_name,collected_at,at_dock,departing_terminal_id,arriving_terminal_id,
-                  scheduled_departure,left_dock,eta FROM vessel_snapshots WHERE in_service"""
+                  scheduled_departure,left_dock,eta,in_service FROM vessel_snapshots"""
     ):
-        if (a, b) not in DIRECTIONS or (clock := epoch(received)) is None:
+        if (clock := epoch(received)) is None:
             continue
-        row = clock, docked, a, b, epoch(assigned), epoch(left), epoch(eta)
-        polls = telemetry[vessel]
-        if polls.setdefault(clock, row) != row:
-            polls[clock] = None
-        if docked and row[4] is not None:
-            dock_assignments[a, b, row[4]][clock].add(vessel)
-    space = defaultdict(lambda: defaultdict(set))
+        row = (
+            (clock, docked, a, b, epoch(assigned), epoch(left), epoch(eta))
+            if active and (a, b) in DIRECTIONS
+            else None
+        )
+        poll = fleet[clock]
+        if poll.setdefault(vessel, row) != row:
+            poll[vessel] = None
+        if row and docked and row[4] is not None:
+            slots.add((a, b, row[4]))
     for a, b, scheduled, vessel, receipt in db.execute(
         """SELECT departing_terminal_id,arriving_terminal_id,departure_time,vessel_name,
                   collected_at FROM sailing_space_snapshots"""
@@ -139,15 +153,28 @@ def read_history(db):
             and (slot := epoch(scheduled)) is not None
             and (clock := epoch(receipt)) is not None
         ):
-            space[a, b, slot][clock].add(vessel)
+            spaces[clock][a, b, slot].add(vessel)
+            slots.add((a, b, slot))
     actuals = defaultdict(set)
+    movements = defaultdict(list)
     for a, b, scheduled, vessel, actual in db.execute(
         """SELECT departing_terminal_id,arriving_terminal_id,scheduled_departure,
                   vessel_name,actual_departure FROM sailing_events"""
     ):
-        if (a, b) in DIRECTIONS and (slot := epoch(scheduled)) is not None:
-            actuals[a, b, slot].add((vessel, epoch(actual)))
-    return telemetry, dock_assignments, space, actuals
+        if not scheduled:
+            continue
+        clock = datetime.fromisoformat(scheduled)
+        if clock.utcoffset() is None:
+            for fold in (0, 1):
+                slot = clock.replace(tzinfo=PT, fold=fold).timestamp()
+                actuals[a, b, slot].add((vessel, None))
+            continue
+        slot = a, b, clock.timestamp()
+        departure = epoch(actual)
+        actuals[slot].add((vessel, departure))
+        if departure is not None:
+            movements[vessel].append((departure, slot))
+    return slots, fleet, spaces, actuals, movements
 
 
 def latest(clocks, cutoff):
@@ -156,8 +183,9 @@ def latest(clocks, cutoff):
 
 
 def compare(db, alerts):
-    telemetry, dock_assignments, space, actuals = read_history(db)
-    receipts = {vessel: sorted(polls) for vessel, polls in telemetry.items()}
+    slots, fleet, spaces, actuals, movements = read_history(db)
+    fleet_times = sorted(fleet)
+    space_times = sorted(spaces)
     alert_clocks = {route: [row[0] for row in rows] for route, rows in alerts.items()}
     groups = {
         name: {model: Counter() for model in MODELS}
@@ -166,7 +194,7 @@ def compare(db, alerts):
     eligibility = Counter()
     disagreement = defaultdict(Counter)
     service_days, bulletins = set(), set()
-    for (a, b, scheduled), outcomes in actuals.items():
+    for a, b, scheduled in sorted(slots):
         cutoff = scheduled - 15 * 60
         route = DIRECTIONS[a, b]
         index = bisect_right(alert_clocks.get(route, ()), cutoff * 1000)
@@ -180,38 +208,57 @@ def compare(db, alerts):
         ):
             continue
         eligibility["slots_near_scoped_notice"] += 1
-        if len(outcomes) != 1:
+        slot = a, b, scheduled
+        stamp = latest(fleet_times, cutoff)
+        if stamp is None or cutoff - stamp > 360:
             continue
-        vessel, actual = next(iter(outcomes))
-        if not vessel or actual is None or actual <= cutoff:
+        fleet_poll = fleet[stamp]
+        space_stamp = latest(space_times, cutoff)
+        space_poll = (
+            spaces[space_stamp]
+            if space_stamp is not None and cutoff - space_stamp <= 600
+            else {}
+        )
+        assignments = set(space_poll.get(slot, ()))
+        assignments.update(
+            name
+            for name, poll in fleet_poll.items()
+            if poll and poll[1] and poll[2:5] == slot
+        )
+        if len(assignments) != 1:
             continue
-        if subject != "route" and subject != vessel.casefold():
+        vessel = next(iter(assignments))
+        if not vessel or (subject != "route" and subject != vessel.casefold()):
             continue
-        eligibility["matching_resolved_notice"] += 1
-        stamp = latest(receipts.get(vessel, ()), cutoff)
-        poll = telemetry[vessel].get(stamp)
+        eligibility["known_matching_assignment"] += 1
+        poll = fleet_poll.get(vessel)
         if not poll:
-            continue
-        space_polls = space[a, b, scheduled]
-        space_stamp = latest(sorted(space_polls), cutoff)
-        dock_polls = dock_assignments[a, b, scheduled]
-        if poll[1] and poll[2:5] == (a, b, scheduled):
-            if dock_polls[stamp] != {vessel}:
-                continue
-        elif (
-            space_stamp is None
-            or cutoff - space_stamp > 600
-            or space_polls[space_stamp] != {vessel}
-        ):
-            continue
-        if (
-            space_stamp is not None
-            and cutoff - space_stamp <= 600
-            and space_polls[space_stamp] != {vessel}
-        ):
             continue
         predicted = horizon_forecast((a, b), scheduled, cutoff, poll)
         if predicted is None:
+            continue
+        inbound = poll[2:4] == (b, a)
+        if inbound and any(
+            poll[4] < other[2] < scheduled and names == {vessel}
+            for other, names in space_poll.items()
+        ):
+            eligibility["intervening_assignment"] += 1
+            continue
+        eligibility["telemetry_estimate_issued"] += 1
+        outcomes = actuals.get(slot, ())
+        if len(outcomes) != 1:
+            eligibility["unresolved_or_reassigned"] += 1
+            continue
+        operated, actual = next(iter(outcomes))
+        if vessel != operated or actual is None or actual <= cutoff:
+            eligibility["unresolved_or_reassigned"] += 1
+            continue
+        if inbound and any(
+            (poll[5] or stamp) < when < actual
+            and movement not in (slot, (b, a, poll[4]))
+            for when, movement in movements[vessel]
+        ):
+            eligibility["intervening_departure"] += 1
             continue
         baseline, floor = predicted
         low, high = bounds

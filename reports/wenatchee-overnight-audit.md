@@ -2,7 +2,7 @@
 
 The seasonal WSF receipt archive contained two distinct assignments reported at dock in the ten minutes after becoming two hours overdue. Both were Wenatchee on Bainbridge → Seattle. Neither slot had a departure in the WSF-derived event index. The independent U.S. Coast Guard AIS tracks show a completed trip to Seattle and return to Bainbridge between the scheduled time and the apparently overdue reports. The public WSF position source clock was fresh in sampled late reports. The assignment field still showed the earlier slot. [NOAA AIS archive](https://www.fisheries.noaa.gov/inport/item/77594) · [WSF vessel-location fields](https://www.wsdot.wa.gov/ferries/api/vessels/documentation/rest.html)
 
-| Scheduled Bainbridge slot, Pacific | AIS first exits Bainbridge area afterward | Enters Seattle area | Returns to Bainbridge area | WSF still associates docked position with the old slot |
+| Scheduled Bainbridge slot, Pacific | First AIS point outside Bainbridge afterward | First point in Seattle | First point back in Bainbridge | WSF still associates docked position with the old slot |
 |---|---|---|---|---|
 | Nov 13, 2025, 9:00 p.m. | 9:04:31 p.m. | 9:35:13 p.m. | 10:38:22 p.m. | 49 reports, 11:03:13 p.m. through 3:03:52 a.m. |
 | Nov 26, 2025, 12:55 a.m. | 1:01:11 a.m. | 1:25:55 a.m. | 2:05:24 a.m. | Two reports, 2:59:31 and 3:04:31 a.m. |

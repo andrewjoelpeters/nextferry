@@ -50,3 +50,16 @@ uv run python -m scripts.forecast_health /path/to/backtests \
 These readiness checks require at least one resolved comparison on the final requested day. For the departure candidate, inspect `scored_changed` separately. A healthy day can have no changes. For drive-on, read the issued room-call counts, supported outcomes and saved room calls missing a shadow pair alongside the rate. Follow the [departure replay](inbound-position-eta.md) and [fill scorecard](vessel-aware-fill-scorecard.md) for scoring definitions and failure examples.
 
 The historical replay and deployment health checks cover different things. Judge live accuracy on matched future service days, with separate disruption slices, observed baseline misses, and at least baseline answer coverage. Keep experimental forecasts in shadow while the evidence is sparse.
+
+## Verify that both timing shadows started recording
+
+On a read-only collector export, use the exact activation time from the deployment. A healthy collection window can contain zero changed forecasts. This command checks archived issues and the two writers' evidence, then reports the number of comparisons separately.
+
+```sh
+uv run python -m scripts.check_shadow_collection /path/to/ferry.db \
+  --since 2026-12-02T10:00:00-08:00 --check
+```
+
+The check requires a verified dock watcher and at least one fill-writer completion with a fresh terminal-space receipt. Unverified issue clocks, missing dock records and failed fill writes fail the check. Missing or stale space receipts are counted separately. Each comparison is matched to the saved issue generation.
+
+A replay export is tagged separately. Pass `--source replay` to rehearse the check. The 42-poll December 2 rehearsal passed with zero timing comparisons. The controlled rehearsal passed with one comparison for each shadow. Use the scorecards for forecast accuracy once real outcomes are available.

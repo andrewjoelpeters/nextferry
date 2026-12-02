@@ -129,7 +129,7 @@ The scenario selector includes a late Wenatchee sailing based on archived observ
 
 The collector publishes `live/outlook.json` each cycle and refreshes `live/timetable.json` hourly on a background thread. The timetable contains seven WSDOT trip dates starting at the Pacific 3 AM service-day boundary. The live count uses the direction, sailing time and vessel. A solid line follows reported observations; a dashed line projects a fill time from the median recent depletion slope. That estimate requires three readings spanning five minutes, and resets on an upward revision or a long gap. A missing or withheld count suspends the forecast. The last valid count retains its observation time.
 
-With history enabled, SQLite records the numerical inputs, published forecasts and model version. Compressed outlook and timetable snapshots are retained for seven days so individual cases can be opened locally. Use an ISO timestamp with offset:
+With history enabled, SQLite records the numerical inputs, published forecasts and model version. Compressed outlook and timetable snapshots are retained for 90 days so investigators can replay cases across the 28-day health chart and compare models on later service dates. The window grows with new collection after deployment. At one 3 KiB outlook per minute, 90 days uses about 380 MiB for compressed outlook payloads, plus timetable payloads and SQLite overhead. Use an ISO timestamp with offset:
 
 ```sh
 uv run python -m scripts.preview_drive_on --database data/ferry.db --at '2026-11-28T17:20:00-08:00'
@@ -188,6 +188,13 @@ FROM camera_polls GROUP BY camera;
 A missing digest records a failed poll or the known WSDOT outage image. On November 29 the Barber endpoint returned that outage image with HTTP 200. Lindvog showed the divided approach, the tollbooth view showed the downtown approach, and the terminal view showed staged cars inside the holding lanes. Interpret each lane in context. Equal digests identify identical image bytes. Human review of successive images is needed to establish visible queue landmarks and distinguish outages or camera movement before using them for forecasts. Source inventory: [WSDOT camera layer](https://data.wsdot.wa.gov/arcgis/rest/services/TravelInformation/TravelInfoCamerasWeather/FeatureServer/0).
 
 The same history worker polls the official WSF schedule alerts feed. It stores all-route bulletins and those scoped to routes 5 and 6 in `wsf-bulletins.db`. Each successful poll points to the content revision available at receipt. A successful empty list records withdrawal; a failed poll has a null revision. Use `bulletins_at(connection, issue_ms)` to replay the last successful bulletin list at a forecast issue time and inspect its receipt age. WSF publication times are retained inside the payload. [WSF alert fields](https://www.wsdot.wa.gov/ferries/api/schedule/rest/help/operations/GetAllAlerts)
+
+The worker also collects first-seen post revisions from the official public WSF Bluesky account into `wsf-service-posts.db`. One request retrieves up to 50 recent entries per poll. Historical posts first seen at startup enter the archive at that receipt. Replay requires both the collector receipt and the public index clock at or before the cutoff. It returns observed messages, source freshness, and a bulletin ID when the post links to one official Schedule Bulletin. This ID can join the same announcement across sources. A post can describe past events, other routes, or replaced advice. [WSF communications channels](https://apps.wsdot.wa.gov/travel/washington-state-ferries/about-us)
+
+```sh
+uv run python -m scripts.replay_service_posts data/wsf-service-posts.db \
+  --since 2026-12-02T07:00:00-08:00 --at 2026-12-02T09:00:00-08:00
+```
 ### Two-vessel disruption stress test
 
 Run `uv run python -m scripts.stress_route_forecasts` to exercise the live delay and assigned-sailing predictors on 4,000 synthetic decisions (800 parameter combinations at five issue times). One vessel is held 0, 15, 45, 120 or 240 minutes. The other is inbound. Its return either uses an independent berth or waits until the held vessel vacates the only compatible berth. The predictor gets the observed dock state and a crossing ETA. The scorer alone knows the release time, compatible berth and realized crossing/turnaround durations. A case is reproducible with the direction, delay, shared-slip flag, seed and minute passed to `run_case`.

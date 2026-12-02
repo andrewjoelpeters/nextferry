@@ -60,9 +60,10 @@ def next_two_departures_per_route(
     return result
 
 
-def store_vessels_to_db(vessels: list[Vessel]):
+def store_vessels_to_db(vessels: list[Vessel], *, received_at: datetime | None = None):
     """Insert vessel positions into SQLite for historical accumulation."""
     collected_at = datetime.now(ZoneInfo("America/Los_Angeles")).isoformat()
+    position_received_at = received_at.isoformat() if received_at else collected_at
     batch = []
     for v in vessels:
         route_abbrev = v.route_name[0] if v.route_name else None
@@ -86,6 +87,8 @@ def store_vessels_to_db(vessels: list[Vessel]):
                 v.eta.isoformat() if v.eta else None,
                 v.scheduled_departure.isoformat() if v.scheduled_departure else None,
                 v.vessel_position_num,
+                v.timestamp.isoformat() if v.timestamp else None,
+                position_received_at,
             )
         )
     insert_vessel_snapshots_batch(batch)

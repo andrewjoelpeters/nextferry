@@ -341,8 +341,19 @@ def test_full_replay_records_both_private_predictions_without_changing_board(
         )
         assert fill["paired"] == fill["bracketed"] == fill["changed"] == 1
     with closing(sqlite3.connect(db_path)) as db:
+        db.execute("SAVEPOINT corrupt_dock")
         db.execute(
-            """UPDATE delay_fill_shadow SET inputs=json_set(inputs, '$.fill_timing', json('{}'))
+            """UPDATE dock_arrival_shadow SET payload=json_remove(payload, '$[0].vessel_id')
+               WHERE json_array_length(payload)>0"""
+        )
+        invalid = audit(db, t - 1200, "replay")
+        assert not invalid["ready"]
+        assert invalid["counts"]["dock_payload_invalid"] == 1
+        assert invalid["counts"]["dock_with_comparison"] == 0
+        db.execute("ROLLBACK TO corrupt_dock")
+        db.execute("RELEASE corrupt_dock")
+        db.execute(
+            """UPDATE delay_fill_shadow SET inputs=json_remove(inputs, '$.fill_timing.sources')
                WHERE json_type(inputs, '$.fill_timing')='object'"""
         )
         invalid = audit(db, t - 1200, "replay")

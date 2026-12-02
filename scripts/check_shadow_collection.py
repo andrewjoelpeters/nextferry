@@ -10,7 +10,7 @@ from math import floor
 from pathlib import Path
 
 from backend.dock_arrival_shadow import VERSION as DOCK_VERSION
-from backend.fill_timing_shadow import VERSION as FILL_VERSION
+from backend.fill_timing_shadow import comparison, history_at
 from scripts.check_publication_timing import epoch
 
 
@@ -36,12 +36,13 @@ def comparison_row(slots, slot, vessel):
         and rows[0].get("vessel") == vessel
         and vessel
         and rows[0].get("state") != "cancelled"
+        and rows[0].get("availability") not in ("ambiguous", "reassigned", None)
     ):
         return rows[0]
     return {}
 
 
-def dock_comparisons(payload, slots):
+def dock_comparisons(payload, slots, clock, fleet_receipt):
     try:
         pairs = json.loads(payload)
     except (ValueError, TypeError):
@@ -60,8 +61,13 @@ def dock_comparisons(payload, slots):
         key = tuple(slot)
         row = comparison_row(slots, key, pair.get("vessel"))
         baseline, candidate = pair.get("baseline"), pair.get("candidate")
+        vessel_id, dock_reported = pair.get("vessel_id"), pair.get("dock_reported")
         if (
             pair.get("version") != DOCK_VERSION
+            or type(vessel_id) is not int
+            or vessel_id <= 0
+            or type(dock_reported) not in (int, float)
+            or not clock - 180 <= dock_reported <= fleet_receipt
             or type(baseline) is not int
             or type(candidate) is not int
             or row.get("departure") != baseline
@@ -75,6 +81,7 @@ def dock_comparisons(payload, slots):
 
 def fill_comparisons(db, slots, issue, clock, space_receipt):
     count = 0
+    history = None
     for (
         origin,
         destination,
@@ -100,22 +107,12 @@ def fill_comparisons(db, slots, issue, clock, space_receipt):
         if "fill_timing" not in inputs:
             continue
         pair = inputs["fill_timing"]
-        if not isinstance(pair, dict):
-            return None
         row = comparison_row(slots, (origin, destination, scheduled), vessel)
-        baseline, candidate, departure = (
-            pair.get("baseline"),
-            pair.get("candidate"),
-            row.get("departure"),
-        )
-        if (
-            pair.get("version") != FILL_VERSION
-            or row.get("state") != "filling"
-            or row.get("fill") != baseline
-            or any(type(x) is not int for x in (baseline, candidate, departure))
-            or not issue <= baseline <= departure
-            or not issue <= candidate <= departure
-        ):
+        if not isinstance(pair, dict) or not row or space_receipt is None:
+            return None
+        if history is None:
+            history = history_at(db, issue)
+        if pair != comparison(row, history, space_receipt):
             return None
         count += 1
     return count
@@ -226,7 +223,7 @@ def audit(db, since, expected_source):
         ):
             counts["dock_missing"] += 1
         else:
-            number = dock_comparisons(dock, slots)
+            number = dock_comparisons(dock, slots, clock, fleet_receipt)
             if number is None:
                 counts["dock_payload_invalid"] += 1
             else:

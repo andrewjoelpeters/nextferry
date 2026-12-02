@@ -172,7 +172,9 @@ def evidence(items, actual):
         for key, value in items.items()
         if value[1] is not None
     }
-    return fill_evidence(series, timeline, clocks, timeline[0], actual, VESSEL, 100)
+    return fill_evidence(
+        series, timeline, clocks, timeline[0], timeline[0], actual, VESSEL, 100
+    )
 
 
 def test_exact_fraction_later_than_actual_is_not_a_fill():
@@ -203,6 +205,57 @@ def test_bad_copy_of_a_zero_receipt_does_not_leave_the_zero_certified():
     frames = {100: [initial], 200: [zero], 205: [withheld]}
     clocks = {100: (100.2, 97), 200: (200.2, 198), 205: (205.2, 198)}
     assert (
-        fill_evidence(frames, sorted(frames), clocks, 100, 210, VESSEL, 100)
+        fill_evidence(frames, sorted(frames), clocks, 100, 100, 210, VESSEL, 100)
         == "receipt_conflict"
     )
+
+
+@pytest.mark.parametrize(
+    ("receipt", "expected"),
+    [
+        (98, "zero_received_by_cutoff"),
+        (110, "zero_received_by_cutoff"),
+        (111, "reported_zero"),
+    ],
+)
+def test_later_generation_is_not_enough_to_place_zero_after_cutoff(receipt, expected):
+    frames = {100: [row(100, 600, 40)], 112: [row(112, 600, 0)]}
+    clocks = {100: (100.5, 95), 112: (112.5, receipt)}
+    assert (
+        fill_evidence(frames, sorted(frames), clocks, 100, 110, 300, VESSEL, 100)
+        == expected
+    )
+
+
+@pytest.mark.parametrize("bare_schedule", (False, True))
+def test_competing_vessel_is_an_assignment_conflict_even_without_its_clock(
+    db, bare_schedule
+):
+    from backend.replay import PT
+
+    scheduled = BASE + 1800
+    issued = scheduled - 960
+    initial = row(issued, scheduled, 32)
+    archive(db, issued + 0.2, [initial], received=issued - 1)
+    shadow(db, issued + 0.2, issued - 1, initial, 0.03)
+    archive(
+        db,
+        scheduled - 10 + 0.5,
+        [row(scheduled - 10, scheduled, 0)],
+        received=scheduled - 11,
+    )
+    departure(db, scheduled, scheduled + 50)
+    rival = datetime.fromtimestamp(scheduled, PT)
+    if bare_schedule:
+        rival = rival.replace(tzinfo=None)
+    db.execute(
+        """INSERT INTO sailing_events (
+            vessel_id,vessel_name,departing_terminal_id,arriving_terminal_id,
+            scheduled_departure,actual_departure,delay_minutes,day_of_week,hour_of_day
+        ) VALUES(2,'Relief',?,?,?,?,0,0,0)""",
+        (A, B, rival.isoformat(), "2026-12-01T23:00:00"),
+    )
+
+    report = score(db, BASE, BASE + 7200)["total"]
+    assert report["coverage"]["paired"] == 1
+    assert report["labels"] == {"no_unique_departure": 1}

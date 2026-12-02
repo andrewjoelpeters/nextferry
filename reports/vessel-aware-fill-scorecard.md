@@ -1,17 +1,17 @@
 # Score the vessel-aware fill challenger on saved issues
 
-Run this on a read-only export after the collector has saved the [vessel-aware shadow](vessel-aware-fill-shadow.md) and its source clocks. Use completed Pacific service days. Clocks are stored privately alongside the archived outlooks, with the same replacement and retention behavior. The HTML and JSON sent to riders keep their existing format.
+Run this on a read-only export after the collector has saved the [vessel-aware shadow](vessel-aware-fill-shadow.md) and its source clocks. Use completed Pacific service days. On this stack, the exact outlook archive keeps seven days while the shadow scores keep 90. Export before the oldest requested cutoff or its six-minute lookback expires. Daily exports preserve the complete decision window. Clocks are stored privately alongside the archived outlooks, with the same replacement and retention behavior. The HTML and JSON sent to riders keep their existing format.
 
 ```sh
 uv run python -m scripts.score_vessel_fill_shadow /path/to/ferry.db \
-  --start 2026-12-01 --through 2026-12-07 --check > /tmp/vessel-fill-scorecard.json
+  --start 2026-12-01 --through 2026-12-01 --check > /tmp/vessel-fill-scorecard.json
 ```
 
 ## What counts
 
 - For each slot seen in the saved board, its current schedule, or the shadow table, select the most recent saved generation at or before 15 minutes before schedule. It must be within six minutes. A known later fraction in the cutoff second is future. Older archives without the exact clock cannot settle a forecast in that second. The saved generation measures when the collector produced an outlook. Rider delivery time is unknown.
 - Pair on direction, scheduled time, vessel, exact issue, model version, generation, raw space receipt, published state, count and capacity. An incompatible copy of the initial receipt disqualifies the pair. A missing row never causes a fallback to an earlier issue. The slot inventory describes the saved archive and can include slots first seen after their decision cutoff.
-- Label a later reported zero from a separate trusted receipt generated before the uniquely indexed departure. Repeated receipts cannot refresh positive evidence. A positive label requires an unbroken chain ending within 90 seconds of departure. A missing sample breaks positive evidence. An explicit reassignment or conflicting receipt leaves the outcome unresolved. The exact indexed departure can still be wrong. The [movement audit](https://github.com/andrewjoelpeters/nextferry/pull/159) can cross-check the label source.
+- Label a later reported zero only with a trusted raw receipt strictly after cutoff and an outlook generated before the uniquely indexed departure. A zero received by cutoff and saved later is tracked separately. Competing vessel assignments prevent a label even when the other vessel has an unresolved departure clock. Repeated receipts cannot refresh positive evidence. A positive label requires an unbroken chain ending within 90 seconds of departure. A missing sample breaks positive evidence. An explicit reassignment or conflicting receipt leaves the outcome unresolved. The exact indexed departure can still be wrong. The [movement audit](https://github.com/andrewjoelpeters/nextferry/pull/159) can cross-check the label source.
 - Compare the actual room state with three fixed shadow policies on the same paired issues. Each shadow requires the stored 21-minute trend to permit room and a risk score at or below 5%. This is an exploratory cutoff. Conditional calls stay outside unconditional room counts. Compute probability error only on resolved pairs, using the same labels across models.
 
 ## Read the scorecard

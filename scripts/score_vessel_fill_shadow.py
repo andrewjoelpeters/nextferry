@@ -119,7 +119,7 @@ def earlier_conflict(series, timeline, clocks, issue, row):
     return False
 
 
-def fill_evidence(series, timeline, clocks, issue, actual, vessel, capacity):
+def fill_evidence(series, timeline, clocks, issue, cutoff, actual, vessel, capacity):
     """Score an indexed departure using generation availability and actual receipts."""
     at = bisect_right(timeline, issue)
     last_receipt = clocks[issue][1]
@@ -127,6 +127,7 @@ def fill_evidence(series, timeline, clocks, issue, actual, vessel, capacity):
     last_count = series[issue][0]["remaining"]
     seen_counts = {initial_receipt: last_count}
     readings = []
+    zero_by_cutoff = False
     always_open = True
     for j in range(at, bisect_right(timeline, actual)):
         stamp = timeline[j]
@@ -169,7 +170,12 @@ def fill_evidence(series, timeline, clocks, issue, actual, vessel, capacity):
             continue
         always_open &= receipt - last_receipt <= 420
         last_receipt = receipt
-        readings.append(count)
+        if receipt > cutoff:
+            readings.append(count)
+        elif count == 0:
+            zero_by_cutoff = True
+    if zero_by_cutoff:
+        return "zero_received_by_cutoff"
     if 0 in readings:
         return "reported_zero"
     if always_open and readings and actual - last_receipt <= 90:
@@ -232,7 +238,7 @@ def score(db, start, end):
     actuals = recorded_departures(db, slots, start, end, fractional=True)
     owners = defaultdict(set)
     for (*slot, vessel), records in actuals.items():
-        if any(t is not None for t in records):
+        if records:
             owners[tuple(slot)].add(vessel)
     total = new_group()
     by_day = defaultdict(new_group)
@@ -307,7 +313,14 @@ def score(db, start, end):
             label = "departed_by_cutoff"
         else:
             label = fill_evidence(
-                series[slot], timeline, clocks, issue, actual, vessel, row["capacity"]
+                series[slot],
+                timeline,
+                clocks,
+                issue,
+                cutoff,
+                actual,
+                vessel,
+                row["capacity"],
             )
         for group in groups:
             tally(group, calls, probabilities, label)

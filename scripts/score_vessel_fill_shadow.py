@@ -12,8 +12,10 @@ from pathlib import Path
 
 from backend.config import TRACKED_DIRECTIONS
 from backend.delay_fill_shadow import LEAD_SECONDS, VERSION
+from backend.fill_timing_shadow import SHORT_WINDOW_SECONDS, comparison
 from backend.replay import PT
 from backend.timetable_coverage import MAX_FORECAST_AGE
+from scripts.check_publication_timing import epoch
 
 MODELS = ("calendar", "space_trend", "vessel_risk")
 POLICIES = ("saved", *MODELS)
@@ -42,7 +44,7 @@ def exact_count(row):
     )
 
 
-def saved_issues(db, start, end, last_outcome):
+def saved_issues(db, start, end, last_outcome, *, exact_generations=None):
     timeline = []
     outlooks = {}
     clocks = {}
@@ -54,7 +56,13 @@ def saved_issues(db, start, end, last_outcome):
         WHERE replay.artifact='outlook' AND replay.observed BETWEEN ? AND ?
         ORDER BY replay.observed
         """,
-        (start - LEAD_SECONDS - MAX_FORECAST_AGE, last_outcome),
+        (
+            start
+            - LEAD_SECONDS
+            - MAX_FORECAST_AGE
+            - (SHORT_WINDOW_SECONDS if exact_generations is not None else 0),
+            last_outcome,
+        ),
     ):
         archived = json.loads(zlib.decompress(payload))
         if archived.get("now") != stamp:
@@ -65,6 +73,12 @@ def saved_issues(db, start, end, last_outcome):
             raise ValueError(
                 f"Saved generation clock differs from its archive key at {stamp}"
             )
+        if (
+            exact_generations is not None
+            and generated is not None
+            and epoch(archived.get("generated_at")) == generated
+        ):
+            exact_generations.add(stamp)
         frames = defaultdict(list)
         for row in archived["sailings"]:
             slot = row["origin"], row["destination"], row["scheduled"]
@@ -119,6 +133,23 @@ def earlier_conflict(series, timeline, clocks, issue, row):
 
 
 def fill_evidence(series, timeline, clocks, issue, cutoff, actual, vessel, capacity):
+    return fill_result(
+        series, timeline, clocks, issue, cutoff, actual, vessel, capacity
+    )[0]
+
+
+def fill_result(
+    series,
+    timeline,
+    clocks,
+    issue,
+    cutoff,
+    actual,
+    vessel,
+    capacity,
+    *,
+    exact_generations=None,
+):
     """Score an indexed departure using generation availability and actual receipts."""
     at = bisect_right(timeline, issue)
     last_receipt = clocks[issue][1]
@@ -128,6 +159,7 @@ def fill_evidence(series, timeline, clocks, issue, cutoff, actual, vessel, capac
     readings = []
     zero_by_cutoff = False
     always_open = True
+    first_bracket = None
     for j in range(at, bisect_right(timeline, actual)):
         stamp = timeline[j]
         clock = clocks[stamp]
@@ -136,9 +168,12 @@ def fill_evidence(series, timeline, clocks, issue, cutoff, actual, vessel, capac
         if clock is None and stamp + 1 > actual:
             always_open = False
             break
+        if exact_generations is not None and stamp not in exact_generations:
+            always_open = False
+            continue
         rows = series.get(stamp, ())
         if len(rows) > 1:
-            return "assignment_conflict"
+            return "assignment_conflict", None
         if rows:
             row = rows[0]
             if (
@@ -147,7 +182,7 @@ def fill_evidence(series, timeline, clocks, issue, cutoff, actual, vessel, capac
                 or row["availability"] in ("reassigned", "ambiguous")
                 or (positive_deck(row) and row["capacity"] != capacity)
             ):
-                return "assignment_conflict"
+                return "assignment_conflict", None
         if (
             not rows
             or row.get("observed") != stamp
@@ -159,7 +194,7 @@ def fill_evidence(series, timeline, clocks, issue, cutoff, actual, vessel, capac
         receipt = clock[1]
         count = row["remaining"] if exact_count(row) else None
         if seen_counts.setdefault(receipt, count) != count:
-            return "receipt_conflict"
+            return "receipt_conflict", None
         if count is None:
             always_open = False
             continue
@@ -168,21 +203,23 @@ def fill_evidence(series, timeline, clocks, issue, cutoff, actual, vessel, capac
                 always_open = False
             continue
         always_open &= receipt - last_receipt <= 420
+        if count == 0 and receipt > cutoff and always_open and 0 not in readings:
+            first_bracket = (last_receipt, receipt)
         last_receipt = receipt
         if receipt > cutoff:
             readings.append(count)
         elif count == 0:
             zero_by_cutoff = True
     if zero_by_cutoff:
-        return "zero_received_by_cutoff"
+        return "zero_received_by_cutoff", None
     if 0 in readings:
-        return "reported_zero"
+        return "reported_zero", first_bracket
     if always_open and readings and actual - last_receipt <= 90:
-        return "observed_space"
-    return "insufficient_space_evidence"
+        return "observed_space", None
+    return "insufficient_space_evidence", None
 
 
-def recorded_departures(db, slots, start, end):
+def recorded_departures(db, slots, start, end, *, aliases=None):
     outcomes = defaultdict(set)
     local_slots = defaultdict(list)
     for origin, destination, scheduled in slots:
@@ -202,9 +239,28 @@ def recorded_departures(db, slots, start, end):
             continue
         key = origin, destination, int(scheduled.timestamp())
         if key in slots:
-            actual = datetime.fromisoformat(actual)
-            stamp = actual.timestamp() if actual.utcoffset() is not None else None
-            outcomes[*key, vessel].add(stamp)
+            outcomes[*key, vessel].add(epoch(actual))
+    if aliases is not None:
+        trusted = {
+            (vessel, stamp)
+            for (*_, vessel), stamps in outcomes.items()
+            for stamp in stamps
+            if stamp is not None
+        }
+        if trusted:
+            stamps = [stamp for _, stamp in trusted]
+            for origin, destination, scheduled, vessel, actual in db.execute(
+                """SELECT departing_terminal_id, arriving_terminal_id,
+                          scheduled_departure, vessel_name, actual_departure
+                   FROM sailing_events
+                   WHERE unixepoch(actual_departure) BETWEEN ? AND ?""",
+                (int(min(stamps)), int(max(stamps))),
+            ):
+                actual_clock = epoch(actual)
+                if (vessel, actual_clock) in trusted and (
+                    slot_clock := epoch(scheduled)
+                ) is not None:
+                    aliases[vessel, actual_clock].add((origin, destination, slot_clock))
     return outcomes
 
 
@@ -216,8 +272,9 @@ def score(db, start, end):
         """,
         (start - 9 * 3600, end + 9 * 3600),
     ).fetchone()[0]
+    exact_generations = set()
     timeline, outlooks, clocks, slots = saved_issues(
-        db, start, end, max(end, last_outcome or 0)
+        db, start, end, max(end, last_outcome or 0), exact_generations=exact_generations
     )
     series = defaultdict(dict)
     for issue, frames in outlooks.items():
@@ -260,7 +317,8 @@ def score(db, start, end):
                 phase,
                 json.loads(inputs),
             )
-    actuals = recorded_departures(db, slots, start, end)
+    aliases = defaultdict(set)
+    actuals = recorded_departures(db, slots, start, end, aliases=aliases)
     owners = defaultdict(set)
     for (*slot, vessel), records in actuals.items():
         if records:
@@ -286,6 +344,10 @@ def score(db, start, end):
         row = rows[0]
         vessel = row.get("vessel")
         saved_room = row["state"] == "space"
+        timed = row["state"] == "filling" and type(row.get("fill")) is int
+        if timed:
+            for group in groups:
+                group["fill_timing"]["issued"] += 1
         if issue == cutoff and clocks[issue] is None:
             count(groups, "ambiguous_issue_second")
             continue
@@ -347,6 +409,42 @@ def score(db, start, end):
                 vessel,
                 row["capacity"],
             )
+        if timed:
+            timing = inputs.get("fill_timing")
+            known_issues = timeline[
+                bisect_left(timeline, issue - SHORT_WINDOW_SECONDS) : bisect_left(
+                    timeline, issue
+                )
+            ]
+            if (
+                timing is not None
+                and issue in exact_generations
+                and timing == comparison(row, known_issues)
+            ):
+                if (
+                    actual is None
+                    or owners.get(slot) != {vessel}
+                    or aliases[vessel, actual] != {slot}
+                ):
+                    timing_label, bracket = "no_unique_departure", None
+                elif actual <= cutoff:
+                    timing_label, bracket = "departed_by_cutoff", None
+                else:
+                    timing_label, bracket = fill_result(
+                        series[slot],
+                        timeline,
+                        clocks,
+                        issue,
+                        cutoff,
+                        actual,
+                        vessel,
+                        row["capacity"],
+                        exact_generations=exact_generations,
+                    )
+                for group in groups:
+                    tally_fill_timing(
+                        group["fill_timing"], timing, timing_label, bracket
+                    )
         for group in groups:
             tally(group, calls, probabilities, label)
     return dict(
@@ -371,6 +469,7 @@ def new_group():
         policies={name: Counter() for name in POLICIES},
         disagreement=Counter(),
         unresolved_room_overlap=Counter(),
+        fill_timing=Counter(),
     )
 
 
@@ -402,6 +501,28 @@ def tally(group, calls, probabilities, label):
     )
     differences["saved_only_false_room"] += (
         filled and calls["saved"] and not calls["vessel_risk"]
+    )
+
+
+def tally_fill_timing(counts, timing, label, bracket):
+    baseline, candidate = timing["baseline"], timing["candidate"]
+    counts.update(paired=1, changed=baseline != candidate)
+    if bracket is None:
+        reason = "zero_without_bracket" if label == "reported_zero" else label
+        counts[reason] += 1
+        return
+    positive, zero = bracket
+    counts.update(
+        bracketed=1,
+        bracketed_changed=baseline != candidate,
+        baseline_error_seconds=max(positive - baseline, baseline - zero, 0),
+        candidate_error_seconds=max(positive - candidate, candidate - zero, 0),
+        baseline_late=baseline > zero,
+        candidate_late=candidate > zero,
+        baseline_over_five_late=baseline - zero > 300,
+        candidate_over_five_late=candidate - zero > 300,
+        introduced_late=baseline <= zero < candidate,
+        avoided_late=candidate <= zero < baseline,
     )
 
 
@@ -485,6 +606,7 @@ def finish(group):
             for name in MODELS
         },
         disagreement=group["disagreement"],
+        fill_timing=group["fill_timing"],
         saved_room_without_pair=counts["all_saved_room_calls"]
         - policies["saved"]["room_calls"],
     )

@@ -130,3 +130,30 @@ def test_duplicate_or_stale_fleet_data_is_not_a_vessel_assignment(
                 (when,),
             ).fetchone()
             assert tuple(saved) == ("unknown", None)
+
+
+def test_fill_timing_short_fit_restarts_when_the_saved_board_omitted_the_slot():
+    from backend.fill_timing_shadow import comparison
+
+    when = 1800
+    row = dict(
+        outlook(when),
+        state="filling",
+        fill=when + 900,
+        points=[(when - 900, 75), (when - 600, 64), (when - 300, 49), (when, 31)],
+    )
+    assert comparison(row, (when - 600,))["candidate"] < row["fill"]
+    after_gap = comparison(row, (when - 450,))
+    assert after_gap["short_point"] is None
+    assert after_gap["candidate"] == row["fill"]
+    assert comparison(dict(row, breaks=[when - 300]), ()) == after_gap
+
+
+def test_fill_timing_does_not_treat_a_truncated_short_window_as_complete():
+    from backend.fill_timing_shadow import comparison
+
+    when = 1800
+    points = [(when - 20 * (29 - i), 60 - i) for i in range(30)]
+    row = dict(outlook(when), state="filling", fill=when + 900, points=points)
+    assert comparison(row, ()) is None
+    assert comparison(dict(row, breaks=[when - 500]), ()) is not None

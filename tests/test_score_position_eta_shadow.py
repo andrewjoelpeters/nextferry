@@ -92,12 +92,34 @@ def test_disagreement_score_joins_precise_private_issue_and_baseline(
             db,
             ARTIFACT,
             issue,
-            dict(generated=issue + 0.1, version=VERSION, candidates=[candidate]),
+            dict(
+                generated=issue + 0.1,
+                receipt=issue - 1,
+                version=VERSION,
+                candidates=[candidate],
+            ),
         )
         unjoined = score(db, BASE, BASE + 2500, disagreement=True)["total"]
         assert unjoined["no_shadow_issue"] == 1
         assert unjoined.get("scored", 0) == 0
+        save_replay(
+            db,
+            ARTIFACT,
+            issue,
+            dict(
+                generated=issue + 0.25,
+                receipt=issue + 1,
+                version=VERSION,
+                candidates=[],
+            ),
+        )
+        assert (
+            score(db, BASE, BASE + 2500, disagreement=True)["total"]["no_shadow_issue"]
+            == 1
+        )
         for proposals in (
+            [],
+            [dict(candidate, reported_at=issue)],
             [candidate, candidate],
             [dict(candidate, baseline=123)],
             [candidate],
@@ -106,10 +128,18 @@ def test_disagreement_score_joins_precise_private_issue_and_baseline(
                 db,
                 ARTIFACT,
                 issue,
-                dict(generated=issue + 0.25, version=VERSION, candidates=proposals),
+                dict(
+                    generated=issue + 0.25,
+                    receipt=issue - 1,
+                    version=VERSION,
+                    candidates=proposals,
+                ),
             )
             counts = score(db, BASE, BASE + 2500, disagreement=True)["total"]
-            if proposals == [candidate]:
+            if not proposals:
+                assert counts["shadow_issues"] == counts["scored"] == 1
+                assert counts["scored_changed"] == 0
+            elif proposals == [candidate]:
                 assert counts["shadow_issues"] == counts["scored_changed"] == 1
                 assert counts["saved_over_10m_late"] == 1
                 assert counts["candidate_over_10m_late"] == 0

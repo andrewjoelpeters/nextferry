@@ -1,6 +1,8 @@
 from collections import deque
 from datetime import datetime, timedelta
 
+import pytest
+
 from backend import collector, display_processing, next_sailings, utils
 from backend.database import init_db
 from backend.replay import PT
@@ -76,7 +78,8 @@ def test_collector_builds_shadow_from_same_position_receipts_and_keeps_rider_out
     )
 
     # No history across ambiguous or unavailable polls.
-    history[-2] = {}
+    history[-2] = None
+    current = issued + timedelta(minutes=1)
     _, _, _, observations = collector._collect_cycle(False, position_history=history)
     assert observations[-1] == []
 
@@ -116,7 +119,10 @@ def test_private_candidates_are_archived_and_same_second_replacement_clears_them
     collector.main(args)
     with closing(get_connection()) as conn:
         assert read_replay_artifact(conn, ARTIFACT, when) == dict(
-            generated=when + 0.1, version=VERSION, candidates=[proposal]
+            generated=when + 0.1,
+            receipt=when - 3,
+            version=VERSION,
+            candidates=[proposal],
         )
     assert json.loads((output / "outlook.json").read_text()) == artifact
     assert not (output / f"{ARTIFACT}.json").exists()
@@ -124,3 +130,32 @@ def test_private_candidates_are_archived_and_same_second_replacement_clears_them
     with closing(get_connection()) as conn:
         assert read_replay_artifact(conn, ARTIFACT, when) is None
         assert read_replay_artifact(conn, "outlook", when) == artifact
+
+
+@pytest.mark.parametrize("failure", ("observe", "future_receipt", "backwards_receipt"))
+def test_bad_receipt_does_not_count_as_a_completed_shadow(
+    tmp_path, monkeypatch, failure
+):
+    monkeypatch.setattr("backend.database.get_db_path", lambda: tmp_path / "ferry.db")
+    init_db()
+    issued = datetime(2025, 12, 17, 9, 20, tzinfo=PT)
+    history = deque(maxlen=4)
+    received = issued
+    if failure == "future_receipt":
+        received += timedelta(seconds=10)
+    elif failure == "backwards_receipt":
+        history.append(((received + timedelta(seconds=10)).timestamp(), {}))
+    times = iter((received, issued, issued, issued))
+    monkeypatch.setattr(collector, "current_time", lambda: next(times))
+    monkeypatch.setattr(collector, "get_vessel_positions", list)
+    monkeypatch.setattr(collector, "get_sailing_space", list)
+    monkeypatch.setattr(collector, "get_schedule_today", lambda _: [])
+    if failure == "observe":
+
+        def fail(*args):
+            raise RuntimeError("unable to capture positions")
+
+        monkeypatch.setattr(collector.position_disagreement_shadow, "observe", fail)
+    _, _, _, observations = collector._collect_cycle(False, position_history=history)
+    assert observations[-1] is None
+    assert history[-1] is None

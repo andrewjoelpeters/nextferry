@@ -32,12 +32,15 @@ def score(db, start, end, *, disagreement=False):
             (ARTIFACT, timeline[0] if timeline else start, end),
         ):
             shadow = json.loads(zlib.decompress(payload))
+            receipt = shadow.get("receipt")
             if (
                 clocks.get(issue) is not None
                 and shadow.get("generated") == clocks[issue][0]
                 and shadow.get("version") == VERSION
+                and isinstance(receipt, (int, float))
+                and 0 <= clocks[issue][0] - receipt <= 180
             ):
-                shadows[issue] = shadow["candidates"]
+                shadows[issue] = receipt, shadow["candidates"]
     operations = defaultdict(set)
     for (*slot, vessel), stamps in recorded_departures(db, slots, start, end).items():
         operations[tuple(slot)].update((vessel, stamp) for stamp in stamps)
@@ -101,9 +104,10 @@ def slot_counts(slot, timeline, outlooks, clocks, operations, *, shadows=None):
             counts["no_shadow_issue"] = 1
             return counts
         counts["shadow_issues"] = 1
+        receipt, proposals = shadows[issue]
         matches = [
             candidate
-            for candidate in shadows[issue]
+            for candidate in proposals
             if (
                 candidate["origin"],
                 candidate["destination"],
@@ -120,6 +124,7 @@ def slot_counts(slot, timeline, outlooks, clocks, operations, *, shadows=None):
                 item["baseline"] == baseline
                 and type(departure) is int
                 and max(slot[2], clocks[issue][0]) <= departure < baseline
+                and item["reported_at"] <= receipt
                 and 0 <= clocks[issue][0] - item["reported_at"] <= 180
             ):
                 alternate = departure

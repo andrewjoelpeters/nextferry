@@ -56,7 +56,7 @@ def timing(outlook, meta, previous):
         if response.get("error"):
             row[f"{name}_error"] = response["error"]
             row[f"{name}_http_status"] = response.get("http_status")
-    if type(issue) is not int:
+    if type(issue) is not int or not isinstance(payload.get("sailings"), list):
         return dict(row, status="no_outlook")
     generated = matching_meta_generation(meta, issue)
     etag = outlook.get("etag")
@@ -87,6 +87,8 @@ def timing(outlook, meta, previous):
         row["age_using_meta_seconds"] = round(outlook["received"] - generated, 3)
     if (
         status == "new_issue"
+        and previous["request_started"] is not None
+        and previous["request_started"] <= previous["response_received"]
         and previous["response_received"] <= outlook["started"] <= outlook["received"]
         and issue <= outlook["received"]
     ):
@@ -97,6 +99,15 @@ def timing(outlook, meta, previous):
             outlook["received"] - issue,
         ]
     return dict(row, status=status)
+
+
+def next_reference(previous, observation):
+    if observation["status"] == "clock_regressed":
+        # Keep the newest observed issue, withhold its timing anchor.
+        return dict(previous, request_started=None)
+    if observation["status"] == "no_outlook":
+        return previous
+    return observation
 
 
 def main():
@@ -113,8 +124,7 @@ def main():
         started = time.monotonic()
         row = timing(fetch(base, "outlook"), fetch(base, "meta"), previous)
         print(json.dumps(row), flush=True)
-        if row["status"] != "no_outlook":
-            previous = None if row["status"] == "clock_regressed" else row
+        previous = next_reference(previous, row)
         if index + 1 < args.polls:
             time.sleep(max(0, started + args.every - time.monotonic()))
 

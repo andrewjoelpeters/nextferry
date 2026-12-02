@@ -8,13 +8,11 @@ from datetime import datetime
 import requests
 
 
-def fetch(base, name):
+def fetch_json(url, *, expected, params=None):
     started = time.time()
     result = {"started": started, "data": None}
     try:
-        with requests.get(
-            f"{base}/live/{name}.json", timeout=(3, 8), stream=True
-        ) as response:
+        with requests.get(url, params=params, timeout=(3, 8), stream=True) as response:
             result["http_status"] = response.status_code
             response.raise_for_status()
             body = bytearray()
@@ -25,12 +23,16 @@ def fetch(base, name):
             etag = response.headers.get("ETag")
             uploaded_at = response.headers.get("X-NextFerry-Uploaded-At")
         data = json.loads(body)
-        if not isinstance(data, dict):
-            raise ValueError("Expected a JSON object")
+        if not isinstance(data, expected):
+            raise ValueError("Unexpected JSON response shape")
         result.update(etag=etag, uploaded_at=uploaded_at, data=data)
     except (requests.RequestException, OSError, ValueError) as exc:
         result["error"] = type(exc).__name__
     return dict(result, received=time.time())
+
+
+def fetch(base, name):
+    return fetch_json(f"{base}/live/{name}.json", expected=dict)
 
 
 def epoch(stamp):

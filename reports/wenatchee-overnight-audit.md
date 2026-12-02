@@ -25,6 +25,22 @@ The rule was developed from the same two cases. Neither has a resolved indexed d
 uv run python -m scripts.replay_stale_assignments /path/to/captures /path/to/seasonal.db
 ```
 
+## Inspect the prospective shadow
+
+The collector uses the same candidate rule on existing fleet responses. It keeps up to 90 minutes of earlier observations in memory. Restarts and failed collection cycles clear them. A flag requires an exact vessel and slot match in the saved outlook, with a fresh position source at generation time. Replay and `--no-history` skip the flag. The archive keeps the evidence only while its outlook is retained.
+
+```sql
+SELECT origin, destination, scheduled, vessel, version,
+       datetime(generated, 'unixepoch') AS issue_utc,
+       datetime(position_reported, 'unixepoch') AS position_clock_utc,
+       datetime(reverse_dock, 'unixepoch') AS reverse_dock_utc,
+       datetime(reverse_underway, 'unixepoch') AS reverse_underway_utc
+FROM stale_assignment_shadow
+ORDER BY observed DESC LIMIT 20;
+```
+
+Review distinct assignments and later departures, including those that leave under a replacement vessel. An empty table is expected on routine days. The flag is private comparison evidence, so the existing estimates, trip order and rider alerts stay in use.
+
 ## Reproduce
 
 Use the [seasonal WSF receipt index](seasonal-archive-validation.md). Stream the NOAA daily files and retain only Wenatchee's historical rows. The NOAA index uses UTC dates, so the evening of November 13 Pacific is in the November 14 file. Use Bash with pipeline failure propagation enabled.

@@ -2,7 +2,8 @@ import sqlite3
 from contextlib import closing
 
 from backend.inbound_position import TERMINALS
-from scripts.replay_stale_assignments import Position, iso, return_witness, summarize
+from backend.stale_assignment_shadow import Position, return_witness
+from scripts.replay_stale_assignments import iso, summarize
 
 
 def test_warns_only_after_a_witnessed_reverse_crossing():

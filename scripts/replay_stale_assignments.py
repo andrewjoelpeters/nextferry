@@ -3,30 +3,14 @@
 import argparse
 import json
 import sqlite3
-from collections import Counter, defaultdict, deque
+from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import NamedTuple
 
-from backend.config import CROSSING_TIME_MINUTES, TRACKED_DIRECTIONS
-from backend.inbound_position import arrival_ceiling, distance
 from backend.replay import PT
+from backend.stale_assignment_shadow import AssignmentHistory, Position, good_position
 from scripts.score_vessel_fill_shadow import recorded_departures
-
-LOOKBACK = 90 * 60
-MIN_OVERDUE = 15 * 60
-
-
-class Position(NamedTuple):
-    received: float
-    source: float
-    direction: tuple
-    scheduled: float | None
-    left: float | None
-    docked: bool
-    coords: tuple
-    speed: float | None
 
 
 def epoch(value):
@@ -34,100 +18,26 @@ def epoch(value):
     return stamp.timestamp() if stamp and stamp.utcoffset() is not None else None
 
 
-def in_terminal(frame, terminal):
-    return distance(*frame.coords, terminal) <= 500
-
-
-def position(row, received):
-    a, b = row["DepartingTerminalID"], row["ArrivingTerminalID"]
-    coords = row.get("Latitude"), row.get("Longitude")
-    source = epoch(row.get("TimeStamp"))
-    if (
-        not row["InService"]
-        or (a, b) not in TRACKED_DIRECTIONS
-        or None in coords
-        or source is None
-        or not 0 <= received - source <= 180
-    ):
-        return None
-    return Position(
+def capture_position(row, received):
+    frame = Position(
         received,
-        source,
-        (a, b),
+        epoch(row.get("TimeStamp")),
+        (row["DepartingTerminalID"], row["ArrivingTerminalID"]),
         epoch(row.get("ScheduledDeparture")),
         epoch(row.get("LeftDock")),
         row["AtDock"],
-        coords,
+        (row.get("Latitude"), row.get("Longitude")),
         row.get("Speed"),
+    )
+    return (
+        row["VesselID"],
+        row["VesselName"],
+        frame if good_position(row["InService"], frame) else None,
     )
 
 
-def return_witness(current, history):
-    origin, destination = current.direction
-    if (
-        not current.docked
-        or current.scheduled is None
-        or current.received - current.scheduled < MIN_OVERDUE
-        or not in_terminal(current, origin)
-    ):
-        return None
-    reverse = destination, origin
-    crossing = CROSSING_TIME_MINUTES["sea-bi" if origin in (3, 7) else "ed-king"] * 60
-    dock = None
-    witness = None
-    previous = None
-    for frame in history:
-        if not current.received - LOOKBACK <= frame.received < current.received:
-            continue
-        if frame.source >= current.source:
-            return None
-        if previous and frame.source <= previous.source:
-            if frame[1:] != previous[1:]:
-                dock = witness = None
-            continue
-        previous = frame
-        if (
-            frame.direction != reverse
-            or frame.scheduled is None
-            or frame.scheduled <= current.scheduled
-        ):
-            dock = witness = None
-            continue
-        if frame.docked:
-            dock = frame if in_terminal(frame, destination) else None
-            witness = None
-            continue
-        if dock is not None and frame.scheduled != dock.scheduled:
-            dock = witness = None
-        can_reach_origin = 500 + 18 * (current.source - frame.source) >= distance(
-            *frame.coords, origin
-        )
-        if not can_reach_origin:
-            dock = witness = None
-            continue
-        if (
-            dock is not None
-            and frame.left is not None
-            and dock.received < frame.received
-            and current.scheduled < dock.source <= frame.left < frame.source
-            and arrival_ceiling(
-                reverse,
-                frame.coords,
-                frame.speed,
-                frame.source,
-                frame.left,
-                frame.received,
-                frame.received,
-                crossing,
-            )
-            is not None
-        ):
-            witness = dock, frame
-    return witness
-
-
 def replay(captures):
-    histories = defaultdict(deque)
+    history = AssignmentHistory()
     flagged = {}
     eligible = set()
     for path in sorted(captures.glob("vessels_*.jsonl")):
@@ -136,30 +46,12 @@ def replay(captures):
             continue
         received = stamp.timestamp()
         with path.open() as stream:
-            by_vessel = defaultdict(list)
-            for row in map(json.loads, stream):
-                by_vessel[row["VesselID"]].append(row)
-        for vessel, rows in by_vessel.items():
-            if len(rows) != 1 or (frame := position(rows[0], received)) is None:
-                histories.pop(vessel, None)
-                continue
-            history = histories[vessel]
-            while history and history[0].received < received - LOOKBACK:
-                history.popleft()
-            slot = (*frame.direction, frame.scheduled, rows[0]["VesselName"])
-            if (
-                frame.docked
-                and frame.scheduled is not None
-                and received - frame.scheduled >= MIN_OVERDUE
-                and in_terminal(frame, frame.direction[0])
+            for slot, frame, witness in history.observe(
+                capture_position(row, received) for row in map(json.loads, stream)
             ):
                 eligible.add(slot)
-                if (
-                    slot not in flagged
-                    and (witness := return_witness(frame, history)) is not None
-                ):
-                    flagged[slot] = frame, witness
-            history.append(frame)
+                if witness is not None:
+                    flagged.setdefault(slot, (frame, witness))
     return eligible, flagged
 
 

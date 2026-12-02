@@ -8,7 +8,7 @@ from pathlib import Path
 from .config import TRACKED_DIRECTIONS
 from .drive_on import forecast_with_evidence
 from .fill_risk_shadow import features, preceding_report, probabilities
-from .fill_timing_shadow import SHORT_WINDOW_SECONDS, comparison
+from .fill_timing_shadow import comparison, history_at
 
 VERSION = "vessel-aware-fill-15m-v1"
 LEAD_SECONDS = 15 * 60
@@ -215,17 +215,8 @@ def record_delay_fill(conn, rows, vessels, fleet_received, space_received, gener
         timing = None
         if row["state"] == "filling":
             if timing_issues is None:
-                timing_issues = [
-                    stamp
-                    for (stamp,) in conn.execute(
-                        """
-                        SELECT observed FROM drive_on_replays
-                        WHERE artifact='outlook' AND observed>=? AND observed<?
-                        """,
-                        (issue - SHORT_WINDOW_SECONDS, issue),
-                    )
-                ]
-            timing = comparison(row, timing_issues)
+                timing_issues = history_at(conn, issue)
+            timing = comparison(row, timing_issues, space_received)
         conn.execute(
             """
             INSERT OR IGNORE INTO delay_fill_shadow (

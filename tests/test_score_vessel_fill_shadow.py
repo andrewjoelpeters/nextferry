@@ -369,7 +369,18 @@ def test_a_lower_paired_rate_does_not_imply_retained_room_coverage():
 
 
 @pytest.mark.parametrize(
-    "defect", (None, "missing_slot", "payload_clock", "cutoff_zero", "alias")
+    "defect",
+    (
+        None,
+        "missing_slot",
+        "payload_clock",
+        "cutoff_zero",
+        "alias",
+        "alias_naive",
+        "raw_conflict",
+        "receipt_repriced",
+        "no_cutoff_clock",
+    ),
 )
 def test_fill_timing_pairs_the_real_shadow_and_exact_bracket(db, defect):
     from scripts.vessel_fill_health import fill_timing_section
@@ -388,6 +399,8 @@ def test_fill_timing_pairs_the_real_shadow_and_exact_bracket(db, defect):
         ],
         breaks=[],
     )
+    if defect == "receipt_repriced":
+        initial["points"].insert(-1, (issued - 60, 37))
     for t, count in initial["points"][:-1]:
         archive(
             db,
@@ -411,12 +424,17 @@ def test_fill_timing_pairs_the_real_shadow_and_exact_bracket(db, defect):
     assert timing["baseline"] == initial["fill"]
     assert timing["candidate"] < timing["baseline"]
     assert "fill_timing" not in initial
+    if defect == "no_cutoff_clock":
+        cutoff = scheduled - 900
+        archive(db, cutoff, [dict(initial, observed=cutoff)], record_clock=False)
     zero = issued + 916
     followups = [(issued + 300, 21), (issued + 650, 8), (zero, 0)]
     if defect == "cutoff_zero":
         followups.insert(0, (issued + 31, 0))
     if defect == "missing_slot":
         followups.insert(1, (issued + 500, None))
+    if defect == "receipt_repriced":
+        followups.insert(0, (issued + 65, 36))
     for stamp, count in followups:
         rows = [] if count is None else [row(stamp, scheduled, count)]
         receipt = (
@@ -424,17 +442,43 @@ def test_fill_timing_pairs_the_real_shadow_and_exact_bracket(db, defect):
             if defect == "cutoff_zero" and stamp == issued + 31
             else stamp - 1
         )
+        if defect == "receipt_repriced" and stamp == issued + 65:
+            receipt = issued - 61
         archive(db, stamp + 0.2, rows, received=receipt, payload_clock=stamp + 0.2)
     actual = scheduled + 120
     departure(db, scheduled, actual)
-    if defect == "alias":
+    if defect in ("alias", "alias_naive"):
         db.execute(
             """INSERT INTO sailing_events (vessel_id,vessel_name,departing_terminal_id,
                 arriving_terminal_id,scheduled_departure,actual_departure,delay_minutes,day_of_week,hour_of_day)
                VALUES(1,?,1,10,?,?,0,0,0)""",
-            (VESSEL, iso(scheduled + 20 * 3600), iso(actual)),
+            (
+                VESSEL,
+                iso(scheduled + 20 * 3600)
+                if defect == "alias"
+                else iso(scheduled + 20 * 3600)[:-6],
+                iso(actual),
+            ),
+        )
+    if defect == "raw_conflict":
+        db.execute(
+            """INSERT INTO vessel_snapshots (vessel_id,vessel_name,departing_terminal_id,
+               arriving_terminal_id,in_service,at_dock,scheduled_departure,left_dock,
+               collected_at,position_reported_at,position_received_at)
+               VALUES(1,?,12,8,1,0,?,?,?,?,?)""",
+            (
+                VESSEL,
+                iso(scheduled),
+                iso(actual + 15),
+                iso(actual + 31),
+                iso(actual + 30),
+                iso(actual + 31),
+            ),
         )
     stats = score(db, BASE, BASE + 7200)["total"]["fill_timing"]
+    if defect == "no_cutoff_clock":
+        assert stats == {}
+        return
     assert stats["issued"] == 1
     if defect == "payload_clock":
         assert stats.get("paired", 0) == 0
@@ -448,6 +492,9 @@ def test_fill_timing_pairs_the_real_shadow_and_exact_bracket(db, defect):
                     "missing_slot": "zero_without_bracket",
                     "cutoff_zero": "zero_received_by_cutoff",
                     "alias": "no_unique_departure",
+                    "alias_naive": "no_unique_departure",
+                    "raw_conflict": "conflicting_raw_departure",
+                    "receipt_repriced": "receipt_conflict",
                 }[defect]
             ]
             == 1

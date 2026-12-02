@@ -132,6 +132,15 @@ def test_duplicate_or_stale_fleet_data_is_not_a_vessel_assignment(
             assert tuple(saved) == ("unknown", None)
 
 
+def prior_history(row, stamps=None):
+    slot = row["origin"], row["destination"], row["scheduled"]
+    return {
+        stamp: (stamp, {slot: [dict(row, observed=stamp, remaining=count)]})
+        for stamp, count in row["points"][:-1]
+        if stamps is None or stamp in stamps
+    }
+
+
 def test_fill_timing_short_fit_restarts_when_the_saved_board_omitted_the_slot():
     from backend.fill_timing_shadow import comparison
 
@@ -142,11 +151,13 @@ def test_fill_timing_short_fit_restarts_when_the_saved_board_omitted_the_slot():
         fill=when + 900,
         points=[(when - 900, 75), (when - 600, 64), (when - 300, 49), (when, 31)],
     )
-    assert comparison(row, (when - 600,))["candidate"] < row["fill"]
-    after_gap = comparison(row, (when - 450,))
+    history = prior_history(row)
+    assert comparison(row, history, when)["candidate"] < row["fill"]
+    history[when - 450] = (when - 450, {})
+    after_gap = comparison(row, history, when)
     assert after_gap["short_point"] is None
     assert after_gap["candidate"] == row["fill"]
-    assert comparison(dict(row, breaks=[when - 300]), ()) == after_gap
+    assert comparison(dict(row, breaks=[when - 300]), history, when) == after_gap
 
 
 def test_fill_timing_does_not_treat_a_truncated_short_window_as_complete():
@@ -155,5 +166,33 @@ def test_fill_timing_does_not_treat_a_truncated_short_window_as_complete():
     when = 1800
     points = [(when - 20 * (29 - i), 60 - i) for i in range(30)]
     row = dict(outlook(when), state="filling", fill=when + 900, points=points)
-    assert comparison(row, ()) is None
-    assert comparison(dict(row, breaks=[when - 500]), ()) is not None
+    history = prior_history(row)
+    assert comparison(row, history, when) is None
+    assert comparison(dict(row, breaks=[when - 500]), history, when) is not None
+
+
+@pytest.mark.parametrize("replacement", ("omitted", "repriced", "repeated"))
+def test_fill_timing_rejects_stale_points_and_deduplicates_receipts(replacement):
+    from backend.fill_timing_shadow import comparison
+
+    when = 1800
+    row = dict(
+        outlook(when),
+        state="filling",
+        fill=when + 900,
+        points=[(when - 360, 60), (when - 330, 50), (when, 31)],
+    )
+    history = prior_history(row)
+    assert comparison(row, history, when)["readings"] == 3
+    _, by_slot = history[when - 330]
+    if replacement == "omitted":
+        history[when - 330] = (when - 330, {})
+    elif replacement == "repriced":
+        next(iter(by_slot.values()))[0]["remaining"] = 32
+    else:
+        prior = next(iter(by_slot.values()))[0]
+        prior["remaining"] = 60
+        row["points"][1] = (when - 330, 60)
+        history[when - 330] = (when - 360, by_slot)
+        assert comparison(row, history, when)["readings"] == 2
+    assert comparison(row, history, when)["short_point"] is None

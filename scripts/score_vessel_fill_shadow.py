@@ -12,7 +12,7 @@ from pathlib import Path
 
 from backend.config import TRACKED_DIRECTIONS
 from backend.delay_fill_shadow import LEAD_SECONDS, VERSION
-from backend.fill_timing_shadow import SHORT_WINDOW_SECONDS, comparison
+from backend.fill_timing_shadow import comparison, history_at
 from backend.replay import PT
 from backend.timetable_coverage import MAX_FORECAST_AGE
 from scripts.check_publication_timing import epoch
@@ -57,10 +57,7 @@ def saved_issues(db, start, end, last_outcome, *, exact_generations=None):
         ORDER BY replay.observed
         """,
         (
-            start
-            - LEAD_SECONDS
-            - MAX_FORECAST_AGE
-            - (SHORT_WINDOW_SECONDS if exact_generations is not None else 0),
+            start - LEAD_SECONDS - MAX_FORECAST_AGE,
             last_outcome,
         ),
     ):
@@ -149,13 +146,15 @@ def fill_result(
     capacity,
     *,
     exact_generations=None,
+    prior_sources=(),
 ):
     """Score an indexed departure using generation availability and actual receipts."""
     at = bisect_right(timeline, issue)
     last_receipt = clocks[issue][1]
     initial_receipt = last_receipt
     last_count = series[issue][0]["remaining"]
-    seen_counts = {initial_receipt: last_count}
+    seen_counts = dict(prior_sources)
+    seen_counts[initial_receipt] = last_count
     readings = []
     zero_by_cutoff = False
     always_open = True
@@ -257,11 +256,61 @@ def recorded_departures(db, slots, start, end, *, aliases=None):
                 (int(min(stamps)), int(max(stamps))),
             ):
                 actual_clock = epoch(actual)
-                if (vessel, actual_clock) in trusted and (
-                    slot_clock := epoch(scheduled)
-                ) is not None:
-                    aliases[vessel, actual_clock].add((origin, destination, slot_clock))
+                if (vessel, actual_clock) in trusted:
+                    aliases[vessel, actual_clock].add(
+                        (origin, destination, epoch(scheduled))
+                    )
     return outcomes
+
+
+def raw_departures(db, slots):
+    """Use coherent underway reports to flag a conflicting indexed clock."""
+    reports = defaultdict(set)
+    columns = {row[1] for row in db.execute("PRAGMA table_info(vessel_snapshots)")}
+    if not slots or not columns:
+        return reports
+    clock_columns = (
+        "position_reported_at, position_received_at"
+        if {"position_reported_at", "position_received_at"} <= columns
+        else "NULL, NULL"
+    )
+    times = [slot[2] for slot in slots]
+    for (
+        origin,
+        destination,
+        owner,
+        departure,
+        event,
+        saved,
+        observed,
+        received,
+    ) in db.execute(
+        f"""
+        SELECT departing_terminal_id, arriving_terminal_id, vessel_name,
+               scheduled_departure, left_dock, collected_at, {clock_columns}
+        FROM vessel_snapshots
+        WHERE unixepoch(scheduled_departure) BETWEEN ? AND ? AND in_service AND NOT at_dock
+        """,
+        (min(times), max(times)),
+    ):
+        slot = origin, destination, epoch(departure)
+        receipt = epoch(received if received is not None else saved)
+        if slot not in slots or receipt is None:
+            continue
+        actual = epoch(event)
+        if observed is None:
+            # Old archives cannot prove source freshness. A coherent, conflicting
+            # clock can still veto the label, never supply a missing outcome.
+            if actual is not None and actual <= receipt:
+                reports[slot].add((owner, actual))
+            continue
+        reported = epoch(observed)
+        if reported is None or not 0 <= receipt - reported <= 180:
+            continue
+        reports[slot].add(
+            (owner, actual if actual is not None and actual <= reported else None)
+        )
+    return reports
 
 
 def score(db, start, end):
@@ -319,11 +368,15 @@ def score(db, start, end):
             )
     aliases = defaultdict(set)
     actuals = recorded_departures(db, slots, start, end, aliases=aliases)
+    raw_events = raw_departures(
+        db, {key[:3] for key, entry in shadows.items() if entry[-1].get("fill_timing")}
+    )
     owners = defaultdict(set)
     for (*slot, vessel), records in actuals.items():
         if records:
             owners[tuple(slot)].add(vessel)
     total = new_group()
+    timing_history = {}
     by_day = defaultdict(new_group)
     by_direction = defaultdict(new_group)
     for slot in sorted(slots):
@@ -345,12 +398,12 @@ def score(db, start, end):
         vessel = row.get("vessel")
         saved_room = row["state"] == "space"
         timed = row["state"] == "filling" and type(row.get("fill")) is int
-        if timed:
-            for group in groups:
-                group["fill_timing"]["issued"] += 1
         if issue == cutoff and clocks[issue] is None:
             count(groups, "ambiguous_issue_second")
             continue
+        if timed and (issue != cutoff or issue in exact_generations):
+            for group in groups:
+                group["fill_timing"]["issued"] += 1
         if saved_room:
             count(groups, "all_saved_room_calls")
         clock = clocks[issue]
@@ -411,22 +464,25 @@ def score(db, start, end):
             )
         if timed:
             timing = inputs.get("fill_timing")
-            known_issues = timeline[
-                bisect_left(timeline, issue - SHORT_WINDOW_SECONDS) : bisect_left(
-                    timeline, issue
-                )
-            ]
-            if (
-                timing is not None
-                and issue in exact_generations
-                and timing == comparison(row, known_issues)
-            ):
+            if timing is not None and issue in exact_generations:
+                if issue not in timing_history:
+                    timing_history[issue] = history_at(db, issue)
+                if timing != comparison(row, timing_history[issue], receipt):
+                    timing = None
+            else:
+                timing = None
+            if timing is not None:
                 if (
                     actual is None
                     or owners.get(slot) != {vessel}
                     or aliases[vessel, actual] != {slot}
                 ):
                     timing_label, bracket = "no_unique_departure", None
+                elif any(
+                    owner != vessel or (clock is not None and clock != actual)
+                    for owner, clock in raw_events[slot]
+                ):
+                    timing_label, bracket = "conflicting_raw_departure", None
                 elif actual <= cutoff:
                     timing_label, bracket = "departed_by_cutoff", None
                 else:
@@ -440,6 +496,7 @@ def score(db, start, end):
                         vessel,
                         row["capacity"],
                         exact_generations=exact_generations,
+                        prior_sources=timing["sources"],
                     )
                 for group in groups:
                     tally_fill_timing(

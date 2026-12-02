@@ -18,7 +18,7 @@ TRAIN_END = int(datetime(2025, 12, 29, 3, tzinfo=PT).timestamp())
 TEST_START = int(datetime(2026, 1, 5, 3, tzinfo=PT).timestamp())
 
 
-def observations(db):
+def observations(db, *, label_before=None):
     db.execute(f"""CREATE TEMP VIEW IF NOT EXISTS inbound_observations AS
         SELECT vessel_id AS vessel,route_abbrev AS route,departing_terminal_id AS a,
                arriving_terminal_id AS b,at_dock AS dock,
@@ -30,8 +30,12 @@ def observations(db):
     for vessel, a, b, scheduled, left, received in db.execute("""
         SELECT vessel,a,b,scheduled,left_at,received FROM inbound_observations
         WHERE NOT dock AND left_at <= received AND scheduled IS NOT NULL"""):
-        if scheduled >= TRAIN_END or received < TRAIN_END:
-            labels[vessel, a, b, scheduled].add(left)
+        if label_before is not None:
+            if received >= label_before:
+                continue
+        elif scheduled < TRAIN_END <= received:
+            continue
+        labels[vessel, a, b, scheduled].add(left)
     latest = {}
     ordered = db.execute(
         "SELECT * FROM inbound_observations WHERE received IS NOT NULL ORDER BY received"
@@ -188,9 +192,9 @@ def departure_windows(training, test):
     return summary
 
 
-def load(path):
+def load(path, *, label_before=None):
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-        return list(observations(db))
+        return list(observations(db, label_before=label_before))
 
 
 if __name__ == "__main__":

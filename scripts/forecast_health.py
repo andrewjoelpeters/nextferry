@@ -10,6 +10,7 @@ from pathlib import Path
 
 from backend.replay import PT
 from scripts.backtest_overdue_dock import prospective
+from scripts.score_dock_arrival_shadow import load_report as load_dock_arrival
 from scripts.vessel_fill_health import CSS as VESSEL_FILL_CSS
 from scripts.vessel_fill_health import load_vessel_fill, vessel_fill_section
 
@@ -129,6 +130,84 @@ def shadow_section(rows):
     )
 
 
+def dock_arrival_section(report):
+    if report is None:
+        return ""
+    heading = "<h2>Dock arrival shadow</h2>"
+    coverage = report["coverage"]
+    if coverage.get("tracking_available") is False:
+        return heading + "<p>This export has no dock-arrival archive.</p>"
+    issues = coverage.get("monitored_issues", 0)
+    saved = coverage.get("saved_issues", 0)
+    if not saved and not coverage.get("orphaned_shadow_records"):
+        return heading + "<p>No archived outlooks available for this period.</p>"
+    mismatch = sum(
+        coverage.get(key, 0)
+        for key in ("archive_mismatch", "pair_mismatch", "orphaned_shadow_records")
+    )
+    header = (
+        f"<p>{issues:,} / {saved:,} archived issues monitored. "
+        f"{coverage.get('no_shadow_record', 0):,} without a shadow record. "
+        f"{mismatch:,} archive mismatches.</p>"
+    )
+    if not report["total"].get("issued"):
+        return heading + header + "<p>No changed estimates saved.</p>"
+    terminals = {"3": "Bainbridge", "7": "Seattle", "8": "Edmonds", "12": "Kingston"}
+    results = []
+    for direction, row in sorted(report["by_direction"].items()):
+        origin, destination = direction.split("-")
+        scored = row.get("scored", 0)
+        metrics = [
+            f"{row.get(k, 0)}"
+            for k in (
+                "issued",
+                "scored",
+                "unresolved",
+                "ambiguous",
+                "already_departed_at_issue",
+            )
+        ]
+        if scored:
+            for baseline, candidate in (
+                ("baseline_abs_seconds", "candidate_abs_seconds"),
+                ("baseline_over_10_early", "candidate_over_10_early"),
+                ("baseline_over_5_late", "candidate_over_5_late"),
+            ):
+                a, b = row.get(baseline, 0), row.get(candidate, 0)
+                metrics.append(
+                    f"{a / scored / 60:.1f} → {b / scored / 60:.1f}"
+                    if baseline.endswith("seconds")
+                    else f"{a} → {b}"
+                )
+        else:
+            metrics.extend(["—"] * 3)
+        label = f"{terminals[origin]} → {terminals[destination]}"
+        results.append(
+            "<tr>" + "".join(f"<td>{v}</td>" for v in [label, *metrics]) + "</tr>"
+        )
+    headers = (
+        "Direction",
+        "Changed",
+        "Paired",
+        "No departure clock",
+        "Conflicting evidence",
+        "Already departed at issue",
+        "MAE (min)",
+        "Over 10 min early",
+        "Over 5 min late",
+    )
+    return (
+        heading
+        + header
+        + "<p>One changed estimate per vessel and scheduled sailing. Arrows compare the saved estimate with the shadow estimate.</p>"
+        + "<main><table><thead><tr>"
+        + "".join(f"<th>{name}</th>" for name in headers)
+        + "</tr></thead><tbody>"
+        + "".join(results)
+        + "</tbody></table></main>"
+    )
+
+
 def load_shadow(path, days):
     start = datetime.combine(min(days), datetime.min.time(), PT).replace(hour=3)
     end = datetime.combine(
@@ -142,7 +221,7 @@ def load_shadow(path, days):
         return prospective(db, int(start.timestamp()), int(end.timestamp()))
 
 
-def render(days, shadow=None, *, vessel_fill=None):
+def render(days, shadow=None, *, vessel_fill=None, dock_arrival=None):
     sources = {
         row.get("source", "unspecified")
         for leads in days.values()
@@ -274,6 +353,7 @@ def render(days, shadow=None, *, vessel_fill=None):
     {("<details><summary>Comparisons with insufficient data</summary><ul>" + "".join(f"<li>{v}</li>" for v in unassessed) + "</ul></details>") if unassessed else ""}
     {fill_html}
     {shadow_section(shadow)}
+    {dock_arrival_section(dock_arrival)}
     <h2>Outcomes by lead time</h2><p>Timetable coverage counts a direction-minute when a dated schedule available at the cutoff listed service in that direction for the day. Gaps can hide sailings. Outlook calls use the collector generation clock. Late misses are predictions over ten minutes after actual departure. Dashes indicate missing measurements.</p>
     <main><table><thead><tr>{"".join(f"<th>{v}</th>" for v in ["Service day", "Lead (min)", "Calls / timetable slots", "Timetable direction-minutes covered / possible", "Slots without recent outlook", "Slots absent from latest outlook", "Eligible", "Fill scored", "Conditional warnings resolved / issued", "False room / room", "Late misses / departures", "Departure MAE (min)", "Fill times bracketed / issued", "Median minimum fill error (min)", "Median observation interval (min)", "Fill estimates early / late"])}</tr></thead>
     <tbody>{"".join(rows)}</tbody></table></main></html>""",
@@ -296,7 +376,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--shadow-db",
         type=Path,
-        help="Collector SQLite export for matched overdue departure forecasts",
+        help="Collector SQLite export for matched overdue and dock-arrival departure forecasts",
     )
     parser.add_argument(
         "--vessel-fill-db",
@@ -308,6 +388,9 @@ if __name__ == "__main__":
     html, warnings = render(
         days,
         load_shadow(args.shadow_db, days) if args.shadow_db else None,
+        dock_arrival=load_dock_arrival(args.shadow_db, min(days), max(days))
+        if args.shadow_db
+        else None,
         vessel_fill=load_vessel_fill(args.vessel_fill_db, days)
         if args.vessel_fill_db
         else None,

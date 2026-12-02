@@ -339,7 +339,14 @@ def test_history_uses_elapsed_time_through_idle_and_active_polls(monkeypatch, tm
     attempts = []
     intervals = iter([600, 60, 60, 60, 60, 60, 60])
 
-    def cycle(due, interval_override, *, persist_departure_positions, release_sha):
+    def cycle(
+        due,
+        interval_override,
+        *,
+        persist_departure_positions,
+        release_sha,
+        dock_arrival,
+    ):
         attempts.append((elapsed, due, persist_departure_positions))
         return (
             {

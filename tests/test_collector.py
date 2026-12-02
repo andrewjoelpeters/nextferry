@@ -624,3 +624,48 @@ def test_departure_positions_do_not_record_replay(replay_collector):
     collect_once()
     with closing(get_connection()) as db:
         assert db.execute("SELECT COUNT(*) FROM departure_positions").fetchone()[0] == 0
+
+
+def test_competing_rows_are_a_barrier_in_either_order(replay_collector):
+    from contextlib import closing
+    from datetime import timedelta
+
+    from backend.database import get_connection
+    from backend.departure_positions import record_departure_positions
+    from backend.wsdot_client import get_vessel_positions
+
+    wall = replay.current_time().replace(second=0, microsecond=0)
+    first = get_vessel_positions()[0]
+    second = first.model_copy(update={"at_dock": not first.at_dock})
+    elsewhere = first.model_copy(
+        update={
+            "route_name": [],
+            "departing_terminal_id": 999,
+            "arriving_terminal_id": None,
+        }
+    )
+    with closing(get_connection()) as db, db:
+        record_departure_positions(db, [first, second], wall)
+        record_departure_positions(db, [first], wall + timedelta(seconds=10))
+        record_departure_positions(db, [second, first], wall + timedelta(minutes=1))
+        record_departure_positions(db, [first, first], wall + timedelta(minutes=2))
+        record_departure_positions(
+            db, [first, second], wall + timedelta(minutes=2, seconds=10)
+        )
+        record_departure_positions(db, [elsewhere, first], wall + timedelta(minutes=3))
+        rows = db.execute(
+            """SELECT ambiguous, reported_at, origin, at_dock, latitude
+               FROM departure_positions ORDER BY poll_minute"""
+        ).fetchall()
+        assert [tuple(row) for row in rows] == [
+            (1, None, None, None, None),
+            (1, None, None, None, None),
+            (
+                0,
+                first.timestamp.timestamp(),
+                first.departing_terminal_id,
+                first.at_dock,
+                first.latitude,
+            ),
+            (1, None, None, None, None),
+        ]

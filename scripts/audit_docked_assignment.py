@@ -18,14 +18,17 @@ THRESHOLDS = (300, 600, 1800)
 DIRECTIONS = {(8, 12), (12, 8)}
 
 
-def unassigned_witness(fleet, origin, destination, scheduled, assigned_id, now):
-    identities = Counter(row["VesselID"] for row in fleet)
+def unassigned_witness(
+    fleet, origin, destination, scheduled, assigned_id, assigned_name, now
+):
+    identities = Counter(row.get("VesselID") for row in fleet)
     docked = []
     for row in fleet:
         source = epoch(row.get("TimeStamp"))
         latitude, longitude = row.get("Latitude"), row.get("Longitude")
         if (
-            identities[row["VesselID"]] == 1
+            type(row.get("VesselID")) is int
+            and identities[row["VesselID"]] == 1
             and row.get("AtDock") is True
             and row.get("InService") is True
             and row.get("DepartingTerminalID") == origin
@@ -39,6 +42,7 @@ def unassigned_witness(fleet, origin, destination, scheduled, assigned_id, now):
             docked.append(row)
     if not any(
         row["VesselID"] == assigned_id
+        and vessel_key(row.get("VesselName")) == vessel_key(assigned_name)
         and row.get("ArrivingTerminalID") == destination
         and epoch(row.get("ScheduledDeparture")) == scheduled
         for row in docked
@@ -48,8 +52,10 @@ def unassigned_witness(fleet, origin, destination, scheduled, assigned_id, now):
         row["VesselName"]
         for row in docked
         if row["VesselID"] != assigned_id
-        and row.get("ScheduledDeparture") is None
-        and row.get("ArrivingTerminalID") is None
+        and "ScheduledDeparture" in row
+        and row["ScheduledDeparture"] is None
+        and "ArrivingTerminalID" in row
+        and row["ArrivingTerminalID"] is None
         and row.get("VesselName")
     ]
     return witnesses[0] if len(witnesses) == 1 else None
@@ -85,7 +91,7 @@ def flags(db, captures, start, end):
             fleet = [json.loads(line) for line in stream if line.strip()]
         for identity, name, origin, destination, scheduled in assignments:
             other = unassigned_witness(
-                fleet, origin, destination, scheduled, identity, received
+                fleet, origin, destination, scheduled, identity, name, received
             )
             if other is None:
                 continue
@@ -113,11 +119,12 @@ def export_outcomes(paths, start, end):
             start - timedelta(days=1),
             end + timedelta(days=1),
             include_ambiguous_schedules=True,
+            include_incomplete_actuals=True,
         )
         for (direction, wall), minutes in exports.items():
             key = *direction, wall.replace(tzinfo=PT).timestamp()
             for minute in minutes:
-                clocks = export_minutes(wall, minute)
+                clocks = export_minutes(wall, minute) if minute is not None else ()
                 for stamp in clocks:
                     claims[direction, name, stamp].add(wall)
                 if usable_clock(wall) and start <= wall.date() <= end:

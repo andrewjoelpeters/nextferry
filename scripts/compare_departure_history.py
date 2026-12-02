@@ -33,7 +33,7 @@ def usable_clock(wall):
     )
 
 
-def read_exports(paths, vessel, start, end):
+def read_exports(paths, vessel, start, end, *, include_ambiguous_schedules=False):
     labels = defaultdict(set)
     excluded = Counter()
     for path in paths:
@@ -77,7 +77,8 @@ def read_exports(paths, vessel, start, end):
                     continue
                 if not usable_clock(scheduled):
                     excluded["ambiguous_scheduled_clock"] += 1
-                    continue
+                    if not include_ambiguous_schedules:
+                        continue
                 labels[pair, scheduled].add(actual.strftime("%H:%M"))
     return labels, excluded
 

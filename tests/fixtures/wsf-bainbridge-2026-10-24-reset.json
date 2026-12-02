@@ -72,6 +72,12 @@
       "export_vessel": "Puyallup"
     },
     {
+      "origin": 3,
+      "destination": 7,
+      "scheduled": "2026-10-24T20:55:00-07:00",
+      "reviewed_outcome": "unknown"
+    },
+    {
       "origin": 7,
       "destination": 3,
       "scheduled": "2026-10-24T21:00:00-07:00",

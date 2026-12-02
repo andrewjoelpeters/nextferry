@@ -59,6 +59,14 @@ def archive_decisions(db, case, cutoff):
                     and route_id is not None
                     and route_id in (source.get("AffectedRouteIDs") or [])
                 ):
+                    if kind == "named_cancellations":
+                        # The exact API revision can precede the public social post.
+                        directive = dict(
+                            directive,
+                            known_at=datetime.fromtimestamp(
+                                receipt / 1000, UTC
+                            ).isoformat(),
+                        )
                     matched[kind].append(directive)
     return dict(
         archive_status=status,

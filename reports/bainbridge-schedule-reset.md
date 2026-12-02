@@ -1,6 +1,6 @@
 # The October 24 Seattle–Bainbridge schedule reset
 
-A Seattle–Bainbridge service interruption can mean a long gap between boats while individual trips are running less than an hour late. On October 24, WSF reported both vessels as much as 55 minutes behind, then announced it had canceled that evening’s two 9:45 p.m. sailings to reset the schedule. In the examined VesselWatch records, Bainbridge’s departures on either side of the reset were 8:09 and 10:30 p.m. Seattle’s were 8:55 and 10:47 p.m. These give recorded headways of 141 and 112 minutes. [WSF's 6:30 p.m. delay bulletin](https://bsky.app/profile/ferries.wsdot.wa.gov/post/3myo2npljhb2h) · [WSF's 10:20 p.m. reset bulletin](https://bsky.app/profile/ferries.wsdot.wa.gov/post/3myohix7u6r2k) · [VesselWatch History download](https://wsdot.com/Ferries/VesselWatch/VesselWatchHis.aspx)
+A Seattle–Bainbridge service interruption can mean a long gap between boats while individual trips are running less than an hour late. On October 24, WSF reported both vessels as much as 55 minutes behind, then announced it had canceled that evening’s two 9:45 p.m. sailings to reset the schedule. In the examined VesselWatch records, Bainbridge’s departures on either side of the reset were 8:09 and 10:30 p.m. Seattle’s were 8:55 and 10:47 p.m. These give recorded headways of 141 and 112 minutes. The fall timetable also lists an 8:55 p.m. Bainbridge sailing. No complete matching export row establishes whether it ran, so the 141 minutes describe a gap in the records. [WSF's 6:30 p.m. delay bulletin](https://bsky.app/profile/ferries.wsdot.wa.gov/post/3myo2npljhb2h) · [WSF's 10:20 p.m. reset bulletin](https://bsky.app/profile/ferries.wsdot.wa.gov/post/3myohix7u6r2k) · [VesselWatch History download](https://wsdot.com/Ferries/VesselWatch/VesselWatchHis.aspx)
 
 | Pacific time | Evidence | What the forecast can establish |
 |---|---|---|
@@ -14,12 +14,12 @@ Sources for the earlier updates and slot scope. [4:45 bulletin](https://bsky.app
 
 ## What the replay can score
 
-The [case fixture](../tests/fixtures/wsf-bainbridge-2026-10-24-reset.json) includes the public record IDs, content hashes and publication and index times. It carries two agency-reported cancellations and six nearby trips with complete terminal and nonmissing departure fields in VesselWatch. The executable check scores eligibility by exact direction and scheduled instant.
+The [case fixture](../tests/fixtures/wsf-bainbridge-2026-10-24-reset.json) includes the public record IDs, content hashes and publication and index times. It carries two agency-reported cancellations, six nearby trips with complete terminal and nonmissing departure fields in VesselWatch, and an unresolved outcome for Bainbridge’s 8:55 p.m. slot. The executable check scores eligibility by exact direction and scheduled instant.
 
-| Replay cutoff | Reported cancellations still eligible | Reported cancellations excluded | Recorded operated slots excluded |
-|---|---:|---:|---:|
-| 10:20:07.235 p.m. | 2 | 0 | 0 |
-| 10:20:07.236 p.m. | 0 | 2 | 0 |
+| Replay cutoff | Reported cancellations still eligible | Reported cancellations excluded | Recorded operated slots excluded | Unresolved |
+|---|---:|---:|---:|---:|
+| 10:20:07.235 p.m. | 2 | 0 | 0 | 1 |
+| 10:20:07.236 p.m. | 0 | 2 | 0 | 1 |
 
 The second cutoff uses Bluesky’s public indexed time for the official post. WSF published the cancellation roughly 35 minutes after the slots were scheduled. These are retrospective slot labels. The test uses the same official announcement for the expected cancellation and the directive, so it measures scope and point-in-time behavior. Independent prospective accuracy requires archived WSF API receipts, forecasts and outcomes. The case cannot establish when NextFerry learned about the cancellations or what riders saw. The six operated rows are controls for the eligibility filter, including trips that had already departed by the cutoff.
 
@@ -29,7 +29,7 @@ uv run python -m scripts.replay_service_suspension \
   --at 2026-10-24T22:20:07.236-07:00 --reviewed
 ```
 
-For an archived API replay, a named cancellation must match a fresh poll, the explicit affected route, and the reviewed bulletin revision’s exact digest. This case has the public bulletin ID (119199) but no saved API receipt or payload digest. Archive mode leaves both slots eligible for this fixture. Missing export rows never automatically become cancellation labels.
+For an archived API replay, a named cancellation must match a fresh poll, the explicit affected route, and the reviewed bulletin revision’s exact digest. A matching API receipt determines when a named cancellation became available in archive mode, even if the social notice appeared later. This case has the public bulletin ID (119199) but no saved API receipt or payload digest. Archive mode leaves both slots eligible for this fixture. Missing export rows never automatically become cancellation labels.
 
 ## Search for multi-hour late departures
 

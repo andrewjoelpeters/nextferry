@@ -84,7 +84,7 @@ def test_archive_requires_receipt_exact_revision_and_explicit_route(
     case["named_cancellations"] = [
         dict(
             case["slots"][0],
-            known_at="2026-10-05T06:52:00-07:00",
+            known_at="2026-10-05T06:54:00-07:00",
             source="named example",
             bulletin_id=4,
             bulletin_sha256=bulletin_digest(bulletin),
@@ -131,6 +131,17 @@ def test_archive_requires_receipt_exact_revision_and_explicit_route(
             for i in (-1, 0, 1, 2, 3, 900, 901, 902)
         ]
         assert archive_decisions(db, wrong_route, cutoff)["matched_windows"] == 0
+        without_digest = dict(
+            case,
+            named_cancellations=[
+                dict(case["named_cancellations"][0], bulletin_sha256=None)
+            ],
+        )
+        digest_audit = archive_decisions(
+            db, without_digest, cutoff + timedelta(seconds=1)
+        )
+        assert digest_audit["matched_named_cancellations"] == 0
+        assert not digest_audit["decisions"][0]["suppressed"]
         assert (
             archive_decisions(db, systemwide, cutoff + timedelta(seconds=901))[
                 "matched_windows"
@@ -270,14 +281,14 @@ def test_public_schedule_reset_removes_only_the_named_slots():
         "cancelled_excluded": 0,
         "operated_still_eligible": 6,
         "operated_excluded": 0,
-        "unresolved": 0,
+        "unresolved": 1,
     }
     assert score_reviewed(after) == {
         "cancelled_still_eligible": 0,
         "cancelled_excluded": 2,
         "operated_still_eligible": 6,
         "operated_excluded": 0,
-        "unresolved": 0,
+        "unresolved": 1,
     }
     assert {row["origin"] for row in after if row["suppressed"]} == {3, 7}
     extra_slots = [

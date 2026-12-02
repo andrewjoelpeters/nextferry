@@ -111,3 +111,43 @@ def test_invalid_outlook_clock_leaves_no_partial_output(tmp_path):
     with pytest.raises(ValueError, match="Outlook payload clock"):
         build(source, target, day, day)
     assert not target.exists()
+
+
+@pytest.mark.parametrize(
+    ("publication_offset", "observation_offset", "expected"),
+    [(360, 360, None), (0, 360, "unknown"), (0, 0, "zero")],
+)
+def test_prior_slot_clock_at_service_boundary(
+    tmp_path, monkeypatch, publication_offset, observation_offset, expected
+):
+    source, target = tmp_path / "source.db", tmp_path / "candidate.db"
+    day = date(2026, 12, 1)
+    receipt = epoch("02:38:00")
+    issue = epoch("02:43:00")
+    prior = dict(
+        fixture(receipt, lead=-5),
+        observed=receipt + observation_offset,
+        remaining=0,
+        state="full",
+    )
+    monkeypatch.setattr(
+        "scripts.replay_earlier_room_candidate.read_model", lambda _: {(): (0, 1000)}
+    )
+    with closing(create(source)) as db, db:
+        save_replay(
+            db,
+            "outlook",
+            receipt,
+            {"now": receipt + publication_offset, "sailings": [prior]},
+        )
+        save_replay(db, "outlook", issue, {"now": issue, "sailings": [fixture(issue)]})
+
+    if expected is None:
+        with pytest.raises(ValueError, match="Outlook payload clock"):
+            build(source, target, day, day)
+        assert not target.exists()
+    else:
+        assert build(source, target, day, day)["guarded_room"] == 1
+        with closing(sqlite3.connect(target)) as db:
+            row = read_replay_artifact(db, "outlook", issue)["sailings"][0]
+            assert row["room_shadow"]["previous_slot"] == expected

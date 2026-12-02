@@ -118,7 +118,8 @@ def previous_at(by_slot, schedules, direction, issue):
         row = rows[0]
         remaining, capacity = row["remaining"], row["capacity"]
         if (
-            row["availability"] == "reported"
+            row.get("observed") == receipt
+            and row["availability"] == "reported"
             and row["state"] != "cancelled"
             and row["vessel"]
             and remaining is not None
@@ -147,7 +148,9 @@ def score(db, day, counts):
     end = int((boundary + timedelta(days=1)).timestamp())
     lookback = start - LEAD - MAX_ISSUE_AGE - 90 * 60
     # Outlooks can contain prospective slots at most three hours in advance.
-    by_slot, publications = saved_outlooks(db, lookback, end, lookback - 3 * 3600)
+    by_slot, publications = saved_outlooks(
+        db, lookback, end, lookback - 3 * 3600, verify_issue_clock=True
+    )
     schedules = defaultdict(list)
     slots = []
     for origin, destination, scheduled in sorted(by_slot):

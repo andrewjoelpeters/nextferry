@@ -54,12 +54,12 @@ def test_extension_requires_the_complete_saved_trace_and_live_departure():
 
 def test_previous_slot_never_uses_a_future_report_or_an_older_valid_fallback():
     issue = 7200
-    older = room_issue(3600, 3600)
-    nearer = room_issue(5400, 5500)
+    older = dict(room_issue(3600, 3600), observed=7000)
+    nearer = dict(room_issue(5400, 5500), observed=7300)
     samples = {
         (8, 12, 3600): {7000: [older]},
         (8, 12, 5400): {
-            7100: [dict(nearer, availability="reassigned")],
+            7100: [dict(nearer, availability="reassigned", observed=7100)],
             7300: [nearer],
         },
         (8, 12, 6600): {7300: [nearer]},

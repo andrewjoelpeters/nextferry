@@ -36,7 +36,9 @@ def rewrite(reference, candidate, first, last):
     end = int(datetime.combine(last + timedelta(days=1), time(3), PT).timestamp())
     counts = read_model(first)
     lookback = start - LEAD - MAX_ISSUE_AGE - 90 * 60
-    by_slot, _ = saved_outlooks(reference, lookback, end, lookback - 3 * 3600)
+    by_slot, _ = saved_outlooks(
+        reference, lookback, end, lookback - 3 * 3600, verify_issue_clock=True
+    )
     schedules = defaultdict(list)
     for a, b, scheduled in sorted(by_slot):
         schedules[a, b].append(scheduled)
@@ -61,10 +63,6 @@ def rewrite(reference, candidate, first, last):
         stats["outlooks"] += 1
         if start - LEAD - MAX_ISSUE_AGE <= issue < end - LEAD:
             outlook = json.loads(zlib.decompress(packed))
-            if outlook["now"] != issue:
-                raise ValueError(
-                    f"Outlook payload clock differs from its issue key at {issue}"
-                )
             rows = outlook["sailings"]
             occurrences = Counter(map(slot, rows))
             changed = False

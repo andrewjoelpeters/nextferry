@@ -9,7 +9,7 @@ from datetime import date, datetime, timedelta
 from itertools import groupby
 from pathlib import Path
 
-from backend.drive_on import forecast, outcome
+from backend.drive_on import forecast, forecast_with_evidence, outcome
 from backend.drive_on_evaluation import PAIRS
 from backend.fill_risk_shadow import VERSION, features, probabilities
 from backend.replay import PT
@@ -33,7 +33,7 @@ def previous_space(previous, cutoff):
     return "unknown"
 
 
-def examples(db, lead, test_start, *, include_issue=False):
+def examples(db, lead, test_start, *, include_issue=False, room_window_seconds=None):
     # Reconstruct training labels using only evidence received before testing.
     freeze = int(datetime.combine(test_start, datetime.min.time(), PT).timestamp())
     events = defaultdict(set)
@@ -114,7 +114,14 @@ def examples(db, lead, test_start, *, include_issue=False):
                     label = None
         day, key = features(a, scheduled, spaces, capacity)
         row = (day, *key, trend, carryover, label)
-        yield (*row, issue) if include_issue else row
+        if include_issue:
+            row = (*row, issue)
+        if room_window_seconds is not None:
+            widened, _, _ = forecast_with_evidence(
+                points, stamp, scheduled, room_window_seconds=room_window_seconds
+            )
+            row = (*row, widened)
+        yield row
 
 
 def fit_counts(rows, train_end):

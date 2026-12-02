@@ -18,6 +18,18 @@ The exit status covers running the probe. Inspect the sample statuses for failed
 
 The December 2 baseline spot check contained 26 successful paired reads across about two minutes. Two new generations were received by 5.58 and 3.59 seconds after their respective whole-second generation keys. Both lower bounds were zero. This verifies the probe on the pre-release collector from one client and supplies no delivery guarantee.
 
+## Save what an outside client received
+
+```sh
+uv run python -m scripts.capture_public_predictions \
+  --url https://nextferry.nextferry-worker-deploy.workers.dev --polls 60 \
+  > /tmp/nextferry-public-observer.ndjson
+```
+
+This public client saves one JSON line per poll with the outlook and vessel responses. Each response keeps its own request and receipt time, body, ETag when present, and HTTP status or error. It needs no WSDOT key or collector access. Failed requests and repeated responses stay in the archive to show coverage gaps and the information an outside client could see. The default cadence is one minute. Use bounded runs and keep the outcome period after the forecast cutoff.
+
+Use the public receipt time to decide whether a forecast was available by a cutoff. Pair a later underway departure by direction, scheduled time, and vessel. Check disagreements and stale or conflicting telemetry before treating a fleet departure clock as a label. The two files are fetched separately and can come from different generations. A reported zero visible before a verified departure is available as a fill observation. A missing reading or positive count without verified continuity through departure leaves the outcome unknown. The private scorecards include raw receipt and assignment evidence when available.
+
 ## Check the first completed Pacific service day
 
 On a read-only export, check that [minute-level vessel evidence](minute-departure-positions.md), [exact outlook clocks and fill scores](vessel-aware-fill-shadow.md), and official WSF service-post polling are advancing. The service-post command shows attempted and successful receipts separately. Repeated posts add no new revision.

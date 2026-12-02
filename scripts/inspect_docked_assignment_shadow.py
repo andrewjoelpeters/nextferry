@@ -80,7 +80,10 @@ def inspect(db, start, end):
         counts["covered_issues"] += 1
         counts["eligible_forecasts"] += archived["eligible"]
         counts["flags"] += len(archived["flags"])
-        flags.extend(dict(day=day, issue=issue, **flag) for flag in archived["flags"])
+        flags.extend(
+            dict(day=day, issue=issue, generated=generated, **flag)
+            for flag in archived["flags"]
+        )
     return dict(by_day=dict(days), flags=flags)
 
 

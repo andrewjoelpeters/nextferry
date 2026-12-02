@@ -38,7 +38,7 @@ def timestamp(value):
     return datetime.fromtimestamp(value, UTC).isoformat()
 
 
-def archived_cases(readings, *, other=None):
+def archived_cases(readings, *, extra_events=()):
     with sqlite3.connect(":memory:") as db:
         db.executescript("""
             CREATE TABLE sailing_events (
@@ -54,10 +54,9 @@ def archived_cases(readings, *, other=None):
             "INSERT INTO sailing_events VALUES (12, 8, ?, 'Spokane', ?)",
             (timestamp(2000), timestamp(1880)),
         )
-        if other:
-            db.execute(
-                "INSERT INTO sailing_events VALUES (12, 8, ?, 'Other', ?)", other
-            )
+        db.executemany(
+            "INSERT INTO sailing_events VALUES (?, ?, ?, ?, ?)", extra_events
+        )
         db.executemany(
             "INSERT INTO sailing_space_snapshots VALUES (12, 8, ?, 'Spokane', ?, ?, 60)",
             (
@@ -104,4 +103,14 @@ def test_withheld_count_or_known_slot_omission_breaks_trend_or_bracket(barrier):
 @pytest.mark.parametrize("actual", [None, "1970-01-01T00:30:00"])
 def test_competing_indexed_owner_can_veto_without_a_trusted_departure(actual):
     readings = [(2000, 1100, 60), (2000, 1400, 40), (2000, 1690, 10), (2000, 1800, 0)]
-    assert not archived_cases(readings, other=(timestamp(2000), actual))
+    assert not archived_cases(
+        readings, extra_events=[(12, 8, timestamp(2000), "Other", actual)]
+    )
+
+
+def test_same_vessel_clock_on_another_route_makes_fill_outcome_ambiguous():
+    readings = [(2000, 1100, 60), (2000, 1400, 40), (2000, 1690, 10), (2000, 1800, 0)]
+    assert archived_cases(readings)
+    assert not archived_cases(
+        readings, extra_events=[(1, 10, timestamp(2100), "Spokane", timestamp(1880))]
+    )

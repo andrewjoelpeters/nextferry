@@ -141,12 +141,12 @@ def score(
         else departure_records(db, since, until, archive_received_before)
     )
     for a, b, d, v, actual in departure_rows:
+        if fill_rate_cases is not None and actual is not None:
+            departure_slots[v, actual].add((a, b, d))
         if (a, b) not in PAIRS:
             continue
         if fill_rate_cases is not None:
             event_owners[a, b, d].add(v)
-            if actual is not None:
-                departure_slots[v, actual].add((a, b, d))
         if actual is None:
             continue
         key = a, b, d, v

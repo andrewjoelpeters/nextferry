@@ -22,3 +22,16 @@ Keep this candidate offline. The archival inputs lack the live departure estimat
 uv run python -m scripts.benchmark_space_poll_gap /path/to/seasonal.db \
   --start 2025-08-08 --through 2025-08-09
 ```
+
+## Score confirmed failures on the live archive
+
+After the collector has saved exact outlook clocks, run the daily scorer on its read-only export. The inputs are the WSF observations already collected for the published board. The scorer makes no extra requests.
+
+```sh
+uv run python -m scripts.score_space_poll_recovery /path/to/ferry.db \
+  --start 2026-12-02 --through 2026-12-02
+```
+
+A saved exact clock with a null WSF receipt identifies a failed poll. A missing clock leaves the issue unverified. The scorer requires one failed issue with successful polls immediately before and after, with generations 45–90 seconds apart and a fresh recovery receipt after the failure. The same unique vessel and capacity must appear across all three issues. The first recovered forecast must show a reset marker and retain the two actual counts around the gap.
+
+Compare the forecast saved on the first recovered issue with keeping the retained counts across that one gap. Use the current issue's predicted departure and keep earlier reset markers. Use the first eligible comparison per scheduled sailing to avoid counting repeated checkpoints as independent evidence. The summary reports how many failures were confirmed or isolated, how many rows were eligible, and how many recovered room calls led to a later zero, a supported positive outcome, or an unresolved outcome. The paired outcome rules also require a unique recorded departure. A zero-candidate day can mean the feed never failed or that the evidence was too sparse. Report both the failure count and the paired count.

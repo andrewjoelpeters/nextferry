@@ -88,22 +88,30 @@ def observed_fill(reports, publications, issue, actual, vessel, capacity):
     return None if filled is False and missing else filled
 
 
-def score(db, day):
-    start = datetime(day.year, day.month, day.day, 3, tzinfo=PT)
-    end = int((start + timedelta(days=1)).timestamp())
-    start = int(start.timestamp())
+def saved_outlooks(db, start, end, scan_start):
     by_slot = defaultdict(lambda: defaultdict(list))
     publications = []
     for stamp, payload in db.execute(
         """SELECT observed, payload FROM drive_on_replays
            WHERE artifact='outlook' AND observed>=? ORDER BY observed""",
-        (start - LEAD_SECONDS - MAX_ISSUE_AGE,),
+        (scan_start,),
     ):
         publications.append(stamp)
         for row in json.loads(zlib.decompress(payload))["sailings"]:
             key = row["origin"], row["destination"], row["scheduled"]
             if key[:2] in TRACKED_DIRECTIONS and start <= key[2] < end:
                 by_slot[key][stamp].append(row)
+
+    return by_slot, publications
+
+
+def score(db, day):
+    start = datetime(day.year, day.month, day.day, 3, tzinfo=PT)
+    end = int((start + timedelta(days=1)).timestamp())
+    start = int(start.timestamp())
+    by_slot, publications = saved_outlooks(
+        db, start, end, start - LEAD_SECONDS - MAX_ISSUE_AGE
+    )
 
     pairs = {
         (a, b, schedule, vessel, stamp): (baseline, candidate, preceding)

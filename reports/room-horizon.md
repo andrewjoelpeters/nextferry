@@ -32,3 +32,24 @@ uv run python -m scripts.benchmark_room_horizon /path/to/seasonal.db \
 ```
 
 Build the seasonal database from local WSF captures using the [public archive index](seasonal-archive-validation.md).
+
+## Score the candidate on saved outlooks
+
+The frozen 15-minute model is `earlier-room-15m-v1`. The scorer pairs the published rule and an additive candidate on the same saved outlook. Existing room calls count for both. The candidate only adds a room call where the original forecast had no room call because the live departure estimate was outside the 15-minute window. It verifies that the saved loading segment reproduces the original trend, that the estimate is within 21 minutes, that the five-minute delay buffer still permits a room call, and that the retrospective model risk is at most 5%.
+
+Use the latest complete outlook at or before the scheduled 15-minute cutoff, at most six minutes old. Omitted, ambiguous, cancelled, or invalid rows at that issue do not fall back to an earlier forecast. The scorer uses the actual saved departure estimate and finds the previous visible slot in the same direction from saved outlooks up to that issue. A latest previous-slot report that is invalid or too old leaves the previous-slot signal unknown. Reused public departure and space checks resolve later zeros and sufficiently observed open departures.
+
+```sh
+uv run python -m scripts.score_earlier_room /path/to/ferry.db --day 2026-12-01
+```
+
+The report includes published and guarded-policy totals, unguarded and guarded additions, resolved outcomes, later zeros, known-open outcomes with no room call, and missing evidence by direction. It also counts truncated loading traces and sailings that had already departed at the cutoff. Run it while the complete outlooks are retained. Record enough independent service days and busy-direction outcomes to measure the risk and coverage before promoting the candidate or changing the rider view.
+
+For a June 20 smoke run, I reconstructed outlook-shaped rows from public space receipts using schedule in place of live estimates. Of 90 observed slots, 75 had eligible forecasts and 20 had resolved outcomes. The wider rule added 50 room calls and two misses among seven resolved calls. The guard added 32 calls with five resolved outcomes and zero observed misses. This checks the replay joins. A single real December 1 outlook covered nine scheduled slots, none with a current issue at the 15-minute cutoff. There are no prospective performance results in that sample.
+
+Regenerate the frozen artifact from the same seasonal index with:
+
+```sh
+uv run python -m scripts.benchmark_room_horizon /path/to/seasonal.db \
+  --test-start 2026-01-05 --write-model scripts/earlier_room_model.json
+```

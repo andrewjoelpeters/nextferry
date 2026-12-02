@@ -15,6 +15,7 @@ from scripts.benchmark_demand_history import fit_counts as fit_calendar
 FORECAST_WINDOW = 21 * 60
 LEADS = (5, 15)
 LIMITS = (0.025, 0.05, 0.10, 0.20)
+MODEL_VERSION = "earlier-room-15m-v1"
 
 
 def score(rows, counts, test_start):
@@ -51,16 +52,41 @@ def read(path, test_start, lead):
         return list(examples(db, lead, test_start, room_window_seconds=FORECAST_WINDOW))
 
 
-def compare(primary, test_start, holdout=None, holdout_start=None):
+def fit_before(rows, train_end, lead):
+    counts = fit_calendar((row[:-1] for row in rows), train_end)
+    if not counts.get((), (0, 0))[1]:
+        raise ValueError(f"No resolved training examples at the {lead}-minute lead")
+    return counts
+
+
+def freeze(path, counts, test_start):
+    train_end = test_start - timedelta(days=7)
+    artifact = {
+        "version": MODEL_VERSION,
+        "train_before": train_end.isoformat(),
+        "first_evaluation_day": test_start.isoformat(),
+        "counts": [
+            (key, zero, total)
+            for key, (zero, total) in sorted(
+                counts.items(), key=lambda row: repr(row[0])
+            )
+            if len(key) != 2 or isinstance(key[1], int)
+        ],
+    }
+    path.write_text(json.dumps(artifact, separators=(",", ":")) + "\n")
+
+
+def compare(
+    primary, test_start, holdout=None, holdout_start=None, *, model_output=None
+):
     train_end = test_start - timedelta(days=7)
     result = {"winter": {}, "summer": {}, "training_resolved": {}}
     for lead in LEADS:
         rows = read(primary, test_start, lead)
-        counts = fit_calendar((row[:-1] for row in rows), train_end)
-        _, training_resolved = counts.get((), (0, 0))
-        if training_resolved == 0:
-            raise ValueError(f"No resolved training examples at the {lead}-minute lead")
-        result["training_resolved"][lead] = training_resolved
+        counts = fit_before(rows, train_end, lead)
+        if lead == 15 and model_output:
+            freeze(model_output, counts, test_start)
+        result["training_resolved"][lead] = counts[()][1]
         result["winter"][lead] = score(rows, counts, test_start)
         if holdout:
             result["summer"][lead] = score(
@@ -75,6 +101,11 @@ def main():
     parser.add_argument("--test-start", type=date.fromisoformat, required=True)
     parser.add_argument("--holdout", type=Path)
     parser.add_argument("--holdout-start", type=date.fromisoformat)
+    parser.add_argument(
+        "--write-model",
+        type=Path,
+        help="Freeze the 15-minute counts for the outlook scorer",
+    )
     args = parser.parse_args()
     if bool(args.holdout) != bool(args.holdout_start):
         parser.error("--holdout and --holdout-start must be supplied together")
@@ -82,7 +113,13 @@ def main():
         parser.error("--holdout-start must be on or after --test-start")
     print(
         json.dumps(
-            compare(args.archive, args.test_start, args.holdout, args.holdout_start),
+            compare(
+                args.archive,
+                args.test_start,
+                args.holdout,
+                args.holdout_start,
+                model_output=args.write_model,
+            ),
             indent=2,
         )
     )

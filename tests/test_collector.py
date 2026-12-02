@@ -832,9 +832,10 @@ def test_same_second_replacement_never_inherits_old_vessel_score(
         )
 
 
+@pytest.mark.parametrize("clocks", ("wsdot", "naive_space", "naive_schedule"))
 @pytest.mark.parametrize("cancelled_count", (0, 1, 2, 3, 4, 6))
 def test_schedule_reset_keeps_the_next_operating_ferry_on_the_board(
-    replay_collector, cancelled_count
+    replay_collector, cancelled_count, clocks
 ):
     import re
 
@@ -845,6 +846,14 @@ def test_schedule_reset_keeps_the_next_operating_ferry_on_the_board(
     replay.get_scenario_data().update(raw)
     trips = raw["schedules"]["5"]["TerminalCombos"][0]["Times"]
     departures = [parse_ms_date(trip["DepartingTime"]) for trip in trips]
+    if clocks == "naive_space":
+        for report, departure in zip(
+            raw["sailing_space"][0]["DepartingSpaces"], departures, strict=True
+        ):
+            report["Departure"] = departure.replace(tzinfo=None).isoformat()
+    if clocks == "naive_schedule":
+        for trip, departure in zip(trips, departures, strict=True):
+            trip["DepartingTime"] = departure.replace(tzinfo=None).isoformat()
 
     def key(stamp):
         return f"7-3-{int(stamp.timestamp())}"
@@ -864,6 +873,12 @@ def test_schedule_reset_keeps_the_next_operating_ferry_on_the_board(
     assert html.count("openAlertPicker(this)") == len(expected_operating)
     assert html.count(">Cancelled</span>") == len(old_notices)
     assert re.findall(r'data-trip="([^"]+)"', html) == list(alert_states)
+    assert re.findall(r'data-departure="([^"]+)"', html) == [
+        stamp.isoformat() for stamp in expected_operating + old_notices
+    ]
+    assert [row["scheduled"] for row in artifacts["outlook.json"]["today"]] == [
+        int(stamp.timestamp()) for stamp in departures
+    ]
     if cancelled_count == 3:
         # A new report clears the cancellation for the 2:55 p.m. sailing.
         raw["sailing_space"][0]["DepartingSpaces"][2]["IsCancelled"] = False

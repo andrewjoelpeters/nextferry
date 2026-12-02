@@ -454,7 +454,11 @@ def process_routes_for_display(
                     "space_outlook": space_outlook,
                     "departing_terminal_name": schedule.departing_terminal_name,
                     "scheduled_departure_iso": (
-                        sailing.scheduled_departure.isoformat()
+                        (
+                            sailing.scheduled_departure
+                            if sailing.scheduled_departure.tzinfo is not None
+                            else sailing.scheduled_departure.replace(tzinfo=PT)
+                        ).isoformat()
                         if sailing.scheduled_departure
                         else ""
                     ),

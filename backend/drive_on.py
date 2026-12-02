@@ -9,6 +9,7 @@ from .inbound_dwell import live_candidate
 from .inbound_position import POSITION_SHADOW_VERSION
 from .replay import PT
 from .sailing_space import reported_count, space_reports
+from .utils import as_utc
 
 VERSION = "recent-slope-v3"
 REPLAY_RETENTION_SECONDS = 90 * 86400
@@ -90,7 +91,7 @@ def build_outlook(conn, routes, terminals, now):
             for sailing in direction.times:
                 if not sailing.scheduled_departure or sailing.departed:
                     continue
-                dep = int(sailing.scheduled_departure.timestamp())
+                dep = int(as_utc(sailing.scheduled_departure).timestamp())
                 key = (
                     direction.departing_terminal_id,
                     direction.arriving_terminal_id,

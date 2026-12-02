@@ -11,9 +11,6 @@ from datetime import UTC, datetime, timedelta
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from playwright.sync_api import Error as PlaywrightError
-from playwright.sync_api import expect, sync_playwright
-
 
 def read_json(request, url):
     response = request.get(url, timeout=15_000)
@@ -25,7 +22,31 @@ def read_json(request, url):
         response.dispose()
 
 
+def verify_outlook(outlook, sha, after, now):
+    if not isinstance(outlook, dict):
+        raise ValueError("Expected a public outlook object")
+    if sha and outlook.get("release_sha") != sha:
+        raise ValueError("Public outlook does not match the expected release SHA")
+    issue = outlook["now"]
+    interval = outlook["interval"]
+    if type(issue) is not int or type(interval) is not int or interval <= 0:
+        raise ValueError("Invalid outlook issue time or polling interval")
+    if sha or after or "generated_at" in outlook:
+        stamp = datetime.fromisoformat(outlook["generated_at"])
+        if stamp.utcoffset() is None or int(stamp.timestamp()) != issue:
+            raise ValueError("Outlook generation time does not match the issue key")
+        if after and stamp <= after:
+            raise ValueError(
+                f"Public outlook has not advanced past {after.isoformat()}"
+            )
+    age = now.timestamp() - issue
+    if not -60 <= age <= 2 * interval + 60:
+        raise ValueError(f"Stale outlook ({age:.0f} seconds old)")
+
+
 def verify_snapshot(request, base, sha, after):
+    from playwright.sync_api import Error as PlaywrightError
+
     deadline = time.monotonic() + 16 * 60
     while True:
         try:
@@ -42,9 +63,7 @@ def verify_snapshot(request, base, sha, after):
                     f"Collector snapshot has not advanced past {after.isoformat()}"
                 )
             outlook = read_json(request, f"{base}/live/outlook.json")
-            age = datetime.now(UTC).timestamp() - outlook["now"]
-            if not -60 <= age <= 2 * outlook["interval"] + 60:
-                raise ValueError(f"Stale outlook ({age:.0f} seconds old)")
+            verify_outlook(outlook, sha, after, datetime.now(UTC))
             if meta["vessel_count"] <= 0 or meta["route_count"] <= 0:
                 raise ValueError("No vessels or routes in the collector snapshot")
             return stamp
@@ -56,6 +75,8 @@ def verify_snapshot(request, base, sha, after):
 
 
 def check_views(page, base):
+    from playwright.sync_api import expect
+
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.on(
@@ -159,6 +180,8 @@ def check_views(page, base):
 
 
 def main():
+    from playwright.sync_api import sync_playwright
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", required=True)
     parser.add_argument("--sha", help="Expected Worker and collector Git SHA")

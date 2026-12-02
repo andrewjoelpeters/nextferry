@@ -1,6 +1,6 @@
 # Verify the prediction release
 
-The production workflow activates the collector, checks fresh publication to R2 and verifies the Worker against the release SHA. Use [the workflow](../.github/workflows/test.yml) for deployment status. This release recovers from extreme inbound ETAs and puts the accepted departure estimate next to projected fill. The two prediction challengers collect comparison data in shadow.
+The production workflow activates the collector, checks fresh publication to R2 and verifies the Worker against the release SHA. The final public check requires the outlook itself to carry that SHA and to be newer than the snapshot observed during activation. Use [the workflow](../.github/workflows/test.yml) for deployment status. This release recovers from extreme inbound ETAs and puts the accepted departure estimate next to projected fill. The two prediction challengers collect comparison data in shadow.
 
 ## Measure when a forecast appears on the public endpoint
 

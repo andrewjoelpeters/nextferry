@@ -76,7 +76,9 @@ def timing(outlook, meta, previous):
         r2_uploaded_at=stored,
         interval=payload.get("interval"),
     )
-    if meta_clock is not None:
+    if isinstance(payload.get("release_sha"), str) and payload["release_sha"]:
+        row["collector_sha"] = payload["release_sha"]
+    elif meta_clock is not None:
         row["collector_sha"] = (meta["data"] or {}).get("release_sha")
 
     if previous is None:

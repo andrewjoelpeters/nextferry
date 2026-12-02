@@ -47,9 +47,45 @@ def history_at(conn, issue):
             continue
         by_slot = defaultdict(list)
         for row in outlook["sailings"]:
-            by_slot[row["origin"], row["destination"], row["scheduled"]].append(row)
+            slot = row["origin"], row["destination"], row["scheduled"]
+            by_slot[slot].append(
+                {
+                    key: row.get(key)
+                    for key in (
+                        "vessel",
+                        "capacity",
+                        "remaining",
+                        "observed",
+                        "availability",
+                        "state",
+                    )
+                }
+            )
         history[stamp] = received, by_slot
     return history
+
+
+def verified_reports(row, history, lower):
+    slot = row["origin"], row["destination"], row["scheduled"]
+    for stamp, archived in history.items():
+        if not lower <= stamp < row["observed"] or archived is None:
+            continue
+        receipt, by_slot = archived
+        reports = by_slot.get(slot, ())
+        if len(reports) != 1:
+            continue
+        prior = reports[0]
+        count = prior.get("remaining")
+        if (
+            prior.get("vessel") == row["vessel"]
+            and prior.get("capacity") == row["capacity"]
+            and prior.get("observed") == stamp
+            and prior.get("availability") == "reported"
+            and prior.get("state") != "cancelled"
+            and type(count) is int
+            and 0 <= count <= row["capacity"]
+        ):
+            yield stamp, (receipt, count)
 
 
 def comparison(row, history, received):
@@ -71,38 +107,33 @@ def comparison(row, history, received):
     if len(points) == 30 and lower < points[0][0]:
         return None
 
-    slot = row["origin"], row["destination"], row["scheduled"]
     saved_points = dict(points)
+    verified = dict(verified_reports(row, history, lower))
+    counts = defaultdict(set)
+    counts[received].add(row["remaining"])
+    for raw_receipt, count in verified.values():
+        counts[raw_receipt].add(count)
+    disputed = {receipt for receipt, values in counts.items() if len(values) > 1}
+    if received in disputed:
+        return None
+
     chain = [(issue, received, row["remaining"])]
     for stamp in sorted(history.keys() | saved_points.keys(), reverse=True):
         if not lower <= stamp < issue:
             continue
-        archived = history.get(stamp)
-        if stamp not in saved_points or archived is None:
+        if stamp not in saved_points or stamp not in verified:
             break
-        receipt, by_slot = archived
-        reports = by_slot.get(slot, ())
-        if len(reports) != 1:
-            break
-        prior = reports[0]
-        count = saved_points[stamp]
+        raw_receipt, count = verified[stamp]
         _, last_receipt, last_count = chain[-1]
         if (
-            prior.get("vessel") != row["vessel"]
-            or prior.get("capacity") != row["capacity"]
-            or prior.get("remaining") != count
-            or prior.get("observed") != stamp
-            or prior.get("availability") != "reported"
-            or prior.get("state") == "cancelled"
-            or not last_count <= count <= row["capacity"]
-            or not 0 <= last_receipt - receipt <= 420
+            raw_receipt in disputed
+            or saved_points[stamp] != count
+            or count < last_count
+            or not 0 <= last_receipt - raw_receipt <= 420
         ):
             break
-        if receipt == last_receipt:
-            if count != last_count:
-                break
-            continue
-        chain.append((stamp, receipt, count))
+        if raw_receipt != last_receipt:
+            chain.append((stamp, raw_receipt, count))
 
     window = depletion_window(
         [(stamp, n) for stamp, _, n in reversed(chain)],

@@ -196,3 +196,39 @@ def test_fill_timing_rejects_stale_points_and_deduplicates_receipts(replacement)
         history[when - 330] = (when - 360, by_slot)
         assert comparison(row, history, when)["readings"] == 2
     assert comparison(row, history, when)["short_point"] is None
+
+
+@pytest.mark.parametrize("intervening", (False, True))
+def test_fill_timing_uses_neither_copy_of_a_disputed_raw_receipt(intervening):
+    from backend.fill_timing_shadow import comparison
+
+    when = 1800
+    row = dict(
+        outlook(when),
+        state="filling",
+        fill=2600,
+        remaining=30,
+        points=[(1200, 61), (1260, 60), (1500, 45), (1800, 30)],
+    )
+    if intervening:
+        row["points"].insert(1, (1230, 60))
+    history = prior_history(row)
+    history[1200] = (1170, history[1200][1])
+    history[1260] = (1170, history[1260][1])
+    result = comparison(row, history, 1799)
+    assert result["readings"] == 2
+    assert result["candidate"] == row["fill"]
+
+
+def test_fill_timing_skips_pair_when_current_receipt_has_a_disputed_count():
+    from backend.fill_timing_shadow import comparison
+
+    when = 1800
+    row = dict(
+        outlook(when),
+        state="filling",
+        fill=2600,
+        remaining=30,
+        points=[(1470, 61), (1600, 45), (1795, 31), (1800, 30)],
+    )
+    assert comparison(row, prior_history(row), 1795) is None

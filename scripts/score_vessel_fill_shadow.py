@@ -8,6 +8,7 @@ from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import date, datetime, time, timedelta
+from functools import lru_cache
 from pathlib import Path
 
 from backend.config import TRACKED_DIRECTIONS
@@ -376,7 +377,7 @@ def score(db, start, end):
         if records:
             owners[tuple(slot)].add(vessel)
     total = new_group()
-    timing_history = {}
+    timing_history = lru_cache(maxsize=8)(lambda issue: history_at(db, issue))
     by_day = defaultdict(new_group)
     by_direction = defaultdict(new_group)
     for slot in sorted(slots):
@@ -465,9 +466,7 @@ def score(db, start, end):
         if timed:
             timing = inputs.get("fill_timing")
             if timing is not None and issue in exact_generations:
-                if issue not in timing_history:
-                    timing_history[issue] = history_at(db, issue)
-                if timing != comparison(row, timing_history[issue], receipt):
+                if timing != comparison(row, timing_history(issue), receipt):
                     timing = None
             else:
                 timing = None

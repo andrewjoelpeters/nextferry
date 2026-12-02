@@ -18,6 +18,8 @@ HORIZON = 4 * 3600
 DELAY_BANDS = ((7200, "120m_or_more"), (1800, "30m_to_120m"), (0, "under_30m"))
 METRICS = (
     "issued",
+    "no_rankable_forecast",
+    "ambiguous_order",
     "estimate_before_decision",
     "already_departed",
     "scored",
@@ -29,6 +31,15 @@ METRICS = (
 )
 
 
+def possible_epochs(value):
+    clock = datetime.fromisoformat(value)
+    if clock.utcoffset() is not None:
+        return {clock.timestamp()}
+    # Old collector exports used bare Pacific clocks. At a clock change,
+    # keep both possibilities so the event can't make a competing one seem first.
+    return {clock.replace(tzinfo=PT, fold=fold).timestamp() for fold in (0, 1)}
+
+
 def departure_history(db, start, end):
     operations = defaultdict(set)
     choices = defaultdict(set)
@@ -38,18 +49,22 @@ def departure_history(db, start, end):
            FROM sailing_events
            WHERE unixepoch(actual_departure) BETWEEN ? AND ?
               OR unixepoch(scheduled_departure) BETWEEN ? AND ?""",
-        (start - HORIZON, end + HORIZON, start - HORIZON, end + HORIZON),
+        # SQLite interprets bare Pacific text as UTC in the query.
+        (
+            start - HORIZON - 9 * 3600,
+            end + HORIZON,
+            start - HORIZON - 9 * 3600,
+            end + HORIZON,
+        ),
     ):
         if (a, b) not in TRACKED_DIRECTIONS:
             continue
-        scheduled, actual = map(datetime.fromisoformat, (scheduled, actual))
-        if scheduled.utcoffset() is None or actual.utcoffset() is None:
-            continue
-        stamp = int(actual.timestamp())
-        key = a, b, int(scheduled.timestamp())
-        operations[key].add((vessel, stamp))
-        if start < stamp <= end + HORIZON:
-            choices[a, b].add((stamp, key[2], vessel))
+        stamps = possible_epochs(actual)
+        for slot in possible_epochs(scheduled):
+            operations[a, b, slot].update((vessel, stamp) for stamp in stamps)
+            for stamp in stamps:
+                if start < stamp <= end + HORIZON:
+                    choices[a, b].add((stamp, slot, vessel))
     return operations, {
         direction: sorted(rows, key=lambda row: row[0])
         for direction, rows in choices.items()
@@ -65,7 +80,7 @@ def first_forecast(rows, direction):
         and row["departure"] is not None
     ]
     if not active:
-        return None
+        return None, "no_rankable_forecast"
     first = min(active, key=lambda row: row["departure"])
     if (
         not first["vessel"]
@@ -73,16 +88,16 @@ def first_forecast(rows, direction):
         or sum(row["departure"] == first["departure"] for row in active) != 1
         or sum(row["scheduled"] == first["scheduled"] for row in active) != 1
     ):
-        return None
-    return first["departure"], first["scheduled"], first["vessel"]
+        return None, "ambiguous_order"
+    return (first["departure"], first["scheduled"], first["vessel"]), "issued"
 
 
-def model_counts(forecast, truth, minute, operated):
+def model_counts(forecast, forecast_status, truth, minute, operated):
     counts = Counter()
+    counts[forecast_status] += 1
     if forecast is None:
         return counts
     estimate, scheduled, vessel = forecast
-    counts["issued"] += 1
     counts["estimate_before_decision"] += estimate < minute
     if len(operated) == 1:
         observed_vessel, stamp = next(iter(operated))
@@ -216,13 +231,17 @@ def score(reference, candidate, first, last):
                 results = {}
                 if paired:
                     for name, frames in archives.items():
-                        forecast = first_forecast(frames[issue], direction)
+                        forecast, forecast_status = first_forecast(
+                            frames[issue], direction
+                        )
                         operated = (
                             operations.get((*direction, forecast[1]), ())
                             if forecast
                             else ()
                         )
-                        results[name] = model_counts(forecast, truth, minute, operated)
+                        results[name] = model_counts(
+                            forecast, forecast_status, truth, minute, operated
+                        )
                 tally(buckets, paired, status, results, (direction, truth))
     for counts in (*groups.values(), *daily.values()):
         counts["shared_sailings"] = len(counts["shared_sailings"])

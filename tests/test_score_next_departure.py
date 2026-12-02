@@ -102,3 +102,59 @@ def test_rejects_an_outlook_with_a_future_payload_clock():
         save_replay(ref, "outlook", START, {"now": START + 300, "sailings": []})
         with pytest.raises(ValueError, match="Outlook payload clock"):
             score(ref, candidate, DAY, DAY)
+
+
+def test_bare_pacific_events_are_used_and_can_conflict_with_zoned_events():
+    with closing(archive()) as ref, closing(archive()) as candidate:
+        ref.execute(
+            "INSERT INTO sailing_events VALUES (3,7,?,?,?)",
+            ("2026-11-29T03:04:00", "Legacy", "2026-11-29T03:05:00"),
+        )
+        event(ref, 500, 600, "Modern")
+        for db in (ref, candidate):
+            outlook(db, 0, [row(500, 600, "Modern")])
+        counts = score(ref, candidate, DAY, DAY)["groups"]["3-7"]
+        assert counts["reference"]["wrong_next_vessel"] == 1
+        event(ref, 240, 301, "Conflicting")
+        counts = score(ref, candidate, DAY, DAY)["groups"]["3-7"]
+        assert counts["ambiguous_next"] == 2
+        assert counts["shared_scored"] == 0
+
+
+def test_legacy_fall_back_departure_does_not_resolve_either_fold():
+    with closing(archive()) as ref, closing(archive()) as candidate:
+        ref.execute(
+            "INSERT INTO sailing_events VALUES (3,7,?,?,?)",
+            ("2026-11-01T00:55:00", "Legacy", "2026-11-01T01:05:00"),
+        )
+        counts = score(ref, candidate, date(2026, 10, 31), date(2026, 10, 31))[
+            "groups"
+        ]["3-7"]
+        assert counts["decisions"] == 300
+        assert counts["ambiguous_next"] == 60
+        assert counts["known_next"] == 0
+
+
+def test_fractional_departure_immediately_after_cutoff_is_still_next():
+    with closing(archive()) as ref, closing(archive()) as candidate:
+        event(ref, 0, 0.5, "First")
+        for db in (ref, candidate):
+            outlook(db, 0, [row(0, 0, "First")])
+        counts = score(ref, candidate, DAY, DAY)["groups"]["3-7"]
+    assert counts["shared_scored"] == 1
+    assert counts["shared_reference"]["already_departed"] == 0
+    assert counts["reference"]["already_departed"] == 1  # The next query still saw it.
+    assert counts["reference"]["absolute_error_seconds"] == 0.5
+
+
+@pytest.mark.parametrize("other", [row(200, 300, "Tie"), row(100, 400, "Duplicate")])
+def test_forecast_conflict_does_not_fall_through_to_another_boat(other):
+    with closing(archive()) as ref, closing(archive()) as candidate:
+        event(ref, 100, 300, "First")
+        first = row(100, 300, "First")
+        outlook(ref, 0, [first, other])
+        outlook(candidate, 0, [first])
+        counts = score(ref, candidate, DAY, DAY)["groups"]["3-7"]
+        assert counts["reference"]["ambiguous_order"] == 2
+        assert counts["candidate"]["scored"] == 1
+        assert counts["shared_scored"] == 0

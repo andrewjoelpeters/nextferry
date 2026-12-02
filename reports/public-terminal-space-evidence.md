@@ -39,3 +39,19 @@ Across these same four sailings, mean absolute departure error was 86 seconds at
 On the later Kingston → Edmonds cycle, Spokane was scheduled for 8:40 a.m. and WSF vessel telemetry recorded it leaving at **8:42:07 a.m. Pacific**. The last public outlook with a room forecast was received at 8:39:53. The next outlook, received at 8:40:23, updated the reported count from 72 to 59 and withheld the room forecast because its estimated departure had elapsed.
 
 The raw terminal feed returned 59 spaces at 8:41:53, then again on four reads after the recorded departure. The last was at **8:43:53**, 106.6 seconds after Spokane left. The sailing was absent on the next raw read at 8:44:23. The capture began after all three decision cutoffs for this sailing. This is a feed diagnostic. Reads received at or after departure are ineligible as fill outcomes. This is a concrete reason to use the vessel departure clock when interpreting the space feed and to avoid treating a newly received count as a current boarding estimate.
+
+## Compare two releases on the same space reports
+
+Replay two revisions against the same [clocked WSF capture](https://github.com/andrewjoelpeters/nextferry/pull/217). Supply both replay outputs and the original capture.
+
+```sh
+uv run python -m scripts.score_paired_public_drive_on /tmp/reference.ndjson \
+  --candidate /tmp/candidate.ndjson --wsf-inputs /tmp/ferry-inputs.ndjson \
+  --lead 5 15 30 > /tmp/paired-drive-on.json
+```
+
+Each dated timetable slot in the capture gets a row at each requested scheduled lead. The raw fleet observations identify the vessel and departure. The terminal-space receipts supply one shared deck outcome, even if either board omits the sailing or withholds a forecast. Reports for a different vessel or deck capacity and conflicting reports leave the outcome unresolved. A usable zero at the decision or before confirmed departure can resolve a room call. A positive result requires a fresh reading at the cutoff and uninterrupted evidence through a later positive reading no more than two minutes before departure. A gap can leave the outcome unresolved. The test concerns WSF's reported drive-up space. The road queue and individual boarding outcomes are outside these observations.
+
+Compare room calls issued and room calls resolved on a matching deck. Review zeros already reported at cutoff and zeros reported later. A call with both counts once in the combined total. Coverage also shows calls without a board timetable match and calls still shown after the observed departure. The overlap count shows how many resolutions the two models share. Also check possible excess warnings and early, inside or late fill times against observed positive-to-zero receipt intervals. A zero count on zero resolved calls supplies no rate.
+
+The December 2 morning capture had 42 usable raw terminal-space polls. Both versions had one resolved room call at five minutes, with WSF still reporting space near departure. At 15 minutes the same sailing had a supported positive outcome and both versions withheld an answer. At 30 minutes the two eligible timetable slots had no captured departure. This window has no observed zero with which to compare fill times.

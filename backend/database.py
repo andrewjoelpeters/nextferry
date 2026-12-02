@@ -80,6 +80,8 @@ def init_db():
                 eta TEXT,
                 scheduled_departure TEXT,
                 vessel_position_num INTEGER,
+                position_reported_at TEXT,
+                position_received_at TEXT,
                 UNIQUE(collected_at, vessel_id)
             );
 
@@ -155,6 +157,15 @@ def init_db():
                 ON page_views(visitor_hash, timestamp);
             """
         )
+        # Hold the write lock across the schema check so two startups can migrate
+        # a collector database safely.
+        conn.execute("BEGIN IMMEDIATE")
+        columns = {
+            row[1] for row in conn.execute("PRAGMA table_info(vessel_snapshots)")
+        }
+        for column in ("position_reported_at", "position_received_at"):
+            if column not in columns:
+                conn.execute(f"ALTER TABLE vessel_snapshots ADD COLUMN {column} TEXT")
         conn.commit()
         logger.info(f"Database initialized at {get_db_path()}")
     finally:
@@ -233,8 +244,9 @@ def insert_vessel_snapshots_batch(snapshots: list):
                 arriving_terminal_id, arriving_terminal_name,
                 latitude, longitude, speed, heading,
                 in_service, at_dock, left_dock, eta,
-                scheduled_departure, vessel_position_num
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                scheduled_departure, vessel_position_num, position_reported_at,
+                position_received_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             snapshots,
         )

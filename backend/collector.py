@@ -125,6 +125,7 @@ def _collect_cycle(persist_history, interval_override=None):
     serving the previous R2 objects instead of publishing a broken snapshot.
     """
     vessels = get_vessels_with_delays()
+    vessel_received_at = current_time()
 
     try:
         terminals = get_sailing_space()
@@ -165,7 +166,7 @@ def _collect_cycle(persist_history, interval_override=None):
     history_written = False
     if persist_history:
         try:
-            store_vessels_to_db(vessels)
+            store_vessels_to_db(vessels, received_at=vessel_received_at)
             if terminals:
                 flattened = flatten_sailing_space(terminals)
                 store_sailing_space_to_db(next_two_departures_per_route(flattened))

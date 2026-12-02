@@ -39,6 +39,13 @@ def init_db():
                 PRIMARY KEY(artifact, observed)
             ) WITHOUT ROWID;
 
+            CREATE TABLE IF NOT EXISTS dock_arrival_shadow (
+                observed INTEGER PRIMARY KEY,
+                generated REAL NOT NULL,
+                fleet_received REAL NOT NULL,
+                payload TEXT NOT NULL
+            ) WITHOUT ROWID;
+
             CREATE TABLE IF NOT EXISTS dock_dwell_shadow (
                 origin INTEGER, destination INTEGER, scheduled INTEGER, vessel TEXT,
                 observed INTEGER, departure INTEGER, candidate INTEGER, version TEXT,

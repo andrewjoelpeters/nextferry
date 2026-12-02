@@ -1,6 +1,6 @@
 # Can vessel progress catch an unusually late arrival estimate?
 
-Collect the position estimate alongside the current prediction. At 15 minutes before schedule, it corrected six of 48 forecasts more than ten minutes late in the December and January–March validation blocks. It added no forecasts more than five minutes early in those blocks. In the smaller June–July block it corrected no large late forecasts and added one forecast more than five minutes early. The movement estimate needs live paired scoring before it can set a rider's departure time.
+Collect the position estimate alongside the current prediction. At 15 minutes before schedule, it corrected six of 48 forecasts more than ten minutes late against the recorded departure clocks in the December and January–March validation blocks. Only two corrections had corroborating departure windows, and neither held throughout its window. It added no forecasts more than five minutes early against the recorded winter clocks. In the smaller June–July block it corrected no large late forecasts and added one forecast more than five minutes early. The movement estimate needs live paired scoring before it can set a rider's departure time.
 
 | At 15 minutes before schedule | Issued in both | Resolved in both | Changed among resolved | Over 10 min late | Over 10 min early | New over 5 min early |
 |---|---:|---:|---:|---:|---:|---:|
@@ -31,6 +31,15 @@ uv run python -m scripts.replay_inbound_position /path/to/seasonal.db /path/to/s
 ```
 
 Run with `--lead 10` and `--lead 5` for the other cutoffs.
+
+Add `--departure-movement /path/to/movement.jsonl` with the [public movement audit](https://github.com/andrewjoelpeters/nextferry/pull/151) for the same archive. The sensitivity report keeps the vessel and scheduled assignment fixed. It varies the departure time between the last docked and first confirmed outbound observation when that entire window follows the forecast cutoff. A possible change occurs at some time in the window. A certain change holds throughout it.
+
+| 15-minute validation | Shared scored | With supported window | Recorded late corrections with / without window | Possible / certain late corrections | Possible / certain new >5-minute early misses |
+|---|---:|---:|---:|---:|---:|
+| December | 668 | 283 | 1 / 2 | 1 / 0 | 1 / 0 |
+| January–March | 1,431 | 644 | 1 / 2 | 1 / 0 | 0 / 0 |
+
+The position evidence leaves four of the six recorded-clock gains without a tested window and the other two sensitive to the clock. One supported window also allows a new early miss. The June–July replay had no overlapping audited windows. These counts support continuing the prospective shadow, with exact departures and movement checked alongside the existing forecast.
 
 ## Score saved forecasts
 

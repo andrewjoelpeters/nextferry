@@ -6,6 +6,7 @@ import sqlite3
 from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import datetime
+from math import isfinite
 from pathlib import Path
 
 from backend.config import CROSSING_TIME_MINUTES
@@ -69,9 +70,55 @@ def legacy_positions(db):
     return {key: records.pop() for key, records in series.items() if len(records) == 1}
 
 
-def compare(seasonal, summer, captures, lead):
+def movement_windows(path):
+    windows = {}
+    with path.open() as stream:
+        for row in map(json.loads, stream):
+            if row["status"] != "supported_clock":
+                continue
+            key = tuple(
+                row[name]
+                for name in ("origin", "destination", "scheduled", "vessel", "actual")
+            )
+            lower, upper, confirm = row["position_clocks"]
+            if (
+                not all(isfinite(t) for t in (lower, upper, confirm))
+                or not lower <= row["actual"] <= upper < confirm
+            ):
+                raise ValueError(f"Invalid supported departure window for {key}")
+            if key in windows and windows[key] != (lower, upper):
+                raise ValueError(f"Conflicting supported departure windows for {key}")
+            windows[key] = lower, upper
+    return windows
+
+
+def count_window(stats, window, cutoff, baseline, candidate, actual):
+    stats["scored"] += 1
+    recorded_correction = baseline - actual > 600 >= candidate - actual
+    recorded_regression = candidate - actual < -300 <= baseline - actual
+    supported = window is not None and cutoff < window[0]
+    stats["supported"] += supported
+    stats["recorded_corrections_without_window"] += (
+        recorded_correction and not supported
+    )
+    stats["recorded_new_early5_without_window"] += recorded_regression and not supported
+    if not supported or candidate >= baseline:
+        return
+    lower, upper = window
+    stats["recorded_corrections_with_window"] += recorded_correction
+    stats["recorded_new_early5_with_window"] += recorded_regression
+    # A >10m late correction requires candidate-600 <= actual < baseline-600.
+    stats["possible_corrections"] += upper >= candidate - 600 and lower < baseline - 600
+    stats["certain_corrections"] += lower >= candidate - 600 and upper < baseline - 600
+    # A new >5m early miss requires candidate+300 < actual <= baseline+300.
+    stats["possible_new_early5"] += upper > candidate + 300 and lower <= baseline + 300
+    stats["certain_new_early5"] += lower > candidate + 300 and upper <= baseline + 300
+
+
+def compare(seasonal, summer, captures, lead, *, windows=None):
     totals = defaultdict(Counter)
     examples = {}
+    sensitivity = defaultdict(Counter)
     for path, legacy in ((seasonal, False), (summer, True)):
         with closing(
             sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
@@ -126,6 +173,17 @@ def compare(seasonal, summer, captures, lead):
                 stats["changed"] += candidate != baseline
                 if case.actual is None:
                     continue
+                if windows is not None:
+                    count_window(
+                        sensitivity[block],
+                        windows.get(
+                            (*case.direction, case.scheduled, case.vessel, case.actual)
+                        ),
+                        issue,
+                        baseline,
+                        candidate,
+                        case.actual,
+                    )
                 stats["scored"] += 1
                 error_counts(stats, "baseline", baseline - case.actual)
                 error_counts(stats, "candidate", candidate - case.actual)
@@ -150,7 +208,10 @@ def compare(seasonal, summer, captures, lead):
                             actual=case.actual,
                         ),
                     )
-    return {"lead_minutes": lead, "blocks": totals, "examples": examples}
+    report = {"lead_minutes": lead, "blocks": totals, "examples": examples}
+    if windows is not None:
+        report["departure_window_sensitivity"] = sensitivity
+    return report
 
 
 def main():
@@ -162,11 +223,23 @@ def main():
         "--reader-worktree", type=Path, help="Checkout with the PR #146 archive reader"
     )
     parser.add_argument("--lead", type=int, choices=(5, 10, 15), default=15)
+    parser.add_argument(
+        "--departure-movement", type=Path, help="Per-departure movement audit JSONL"
+    )
     args = parser.parse_args()
     add_archive_reader(args.reader_worktree)
     print(
         json.dumps(
-            compare(args.seasonal, args.summer, args.captures, args.lead), indent=2
+            compare(
+                args.seasonal,
+                args.summer,
+                args.captures,
+                args.lead,
+                windows=movement_windows(args.departure_movement)
+                if args.departure_movement
+                else None,
+            ),
+            indent=2,
         )
     )
 

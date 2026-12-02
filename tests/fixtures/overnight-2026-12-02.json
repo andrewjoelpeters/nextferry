@@ -1,0 +1,176 @@
+{
+  "captured_at": "2026-12-02T00:28:46.491344-08:00",
+  "vessels": [
+    {
+      "VesselID": 32,
+      "VesselName": "Tacoma",
+      "DepartingTerminalID": 7,
+      "DepartingTerminalName": "Seattle",
+      "DepartingTerminalAbbrev": "P52",
+      "ArrivingTerminalID": 3,
+      "ArrivingTerminalName": "Bainbridge Island",
+      "ArrivingTerminalAbbrev": "BBI",
+      "Latitude": 47.609587,
+      "Longitude": -122.421988,
+      "Speed": 17.2,
+      "Heading": 260,
+      "InService": true,
+      "AtDock": false,
+      "LeftDock": "/Date(1796199367000-0800)/",
+      "Eta": "/Date(1796201220000-0800)/",
+      "ScheduledDeparture": "/Date(1796199300000-0800)/",
+      "OpRouteAbbrev": [
+        "sea-bi"
+      ],
+      "VesselPositionNum": 1,
+      "TimeStamp": "/Date(1796200120000-0800)/"
+    },
+    {
+      "VesselID": 37,
+      "VesselName": "Wenatchee",
+      "DepartingTerminalID": 3,
+      "DepartingTerminalName": "Bainbridge Island",
+      "DepartingTerminalAbbrev": "BBI",
+      "ArrivingTerminalID": null,
+      "ArrivingTerminalName": null,
+      "ArrivingTerminalAbbrev": null,
+      "Latitude": 47.622118,
+      "Longitude": -122.509182,
+      "Speed": 0,
+      "Heading": 281,
+      "InService": true,
+      "AtDock": true,
+      "LeftDock": null,
+      "Eta": null,
+      "ScheduledDeparture": null,
+      "OpRouteAbbrev": [
+        "sea-bi"
+      ],
+      "VesselPositionNum": 2,
+      "TimeStamp": "/Date(1796200119000-0800)/"
+    }
+  ],
+  "sailing_space": [],
+  "schedules": {
+    "5": {
+      "TerminalCombos": [
+        {
+          "DepartingTerminalID": 7,
+          "DepartingTerminalName": "Seattle",
+          "ArrivingTerminalID": 3,
+          "ArrivingTerminalName": "Bainbridge Island",
+          "SailingNotes": "",
+          "Times": [
+            {
+              "DepartingTime": "/Date(1796218200000-0800)/",
+              "ArrivingTime": null,
+              "VesselName": "Wenatchee",
+              "VesselPositionNum": 1
+            },
+            {
+              "DepartingTime": "/Date(1796220600000-0800)/",
+              "ArrivingTime": null,
+              "VesselName": "Tacoma",
+              "VesselPositionNum": 2
+            },
+            {
+              "DepartingTime": "/Date(1796285700000-0800)/",
+              "ArrivingTime": null,
+              "VesselName": "Wenatchee",
+              "VesselPositionNum": 1
+            },
+            {
+              "DepartingTime": "/Date(1796290500000-0800)/",
+              "ArrivingTime": null,
+              "VesselName": "Wenatchee",
+              "VesselPositionNum": 1
+            }
+          ]
+        },
+        {
+          "DepartingTerminalID": 3,
+          "DepartingTerminalName": "Bainbridge Island",
+          "ArrivingTerminalID": 7,
+          "ArrivingTerminalName": "Seattle",
+          "SailingNotes": "",
+          "Times": [
+            {
+              "DepartingTime": "/Date(1796215500000-0800)/",
+              "ArrivingTime": null,
+              "VesselName": "Wenatchee",
+              "VesselPositionNum": 1
+            },
+            {
+              "DepartingTime": "/Date(1796217600000-0800)/",
+              "ArrivingTime": null,
+              "VesselName": "Tacoma",
+              "VesselPositionNum": 2
+            },
+            {
+              "DepartingTime": "/Date(1796288100000-0800)/",
+              "ArrivingTime": null,
+              "VesselName": "Wenatchee",
+              "VesselPositionNum": 1
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "dated_schedules": {
+    "2026-12-01": {
+      "5": {
+        "TerminalCombos": [
+          {
+            "DepartingTerminalID": 7,
+            "DepartingTerminalName": "Seattle",
+            "ArrivingTerminalID": 3,
+            "ArrivingTerminalName": "Bainbridge Island",
+            "SailingNotes": "",
+            "Times": [
+              {
+                "DepartingTime": "/Date(1796194200000-0800)/",
+                "ArrivingTime": null,
+                "VesselName": "Tacoma",
+                "VesselPositionNum": 1
+              },
+              {
+                "DepartingTime": "/Date(1796199300000-0800)/",
+                "ArrivingTime": null,
+                "VesselName": "Tacoma",
+                "VesselPositionNum": 1
+              },
+              {
+                "DepartingTime": "/Date(1796204100000-0800)/",
+                "ArrivingTime": null,
+                "VesselName": "Tacoma",
+                "VesselPositionNum": 1
+              }
+            ]
+          },
+          {
+            "DepartingTerminalID": 3,
+            "DepartingTerminalName": "Bainbridge Island",
+            "ArrivingTerminalID": 7,
+            "ArrivingTerminalName": "Seattle",
+            "SailingNotes": "",
+            "Times": [
+              {
+                "DepartingTime": "/Date(1796196600000-0800)/",
+                "ArrivingTime": null,
+                "VesselName": "Tacoma",
+                "VesselPositionNum": 1
+              },
+              {
+                "DepartingTime": "/Date(1796201700000-0800)/",
+                "ArrivingTime": null,
+                "VesselName": "Tacoma",
+                "VesselPositionNum": 1
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

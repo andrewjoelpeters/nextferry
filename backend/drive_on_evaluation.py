@@ -1,6 +1,7 @@
 """Evaluate forecasts against subsequent WSDOT observations."""
 
 import json
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from itertools import groupby
@@ -67,6 +68,56 @@ def departure_records(db, since, until, archive_received_before):
     return ((a, b, epoch(d), v, epoch(t)) for a, b, d, v, t in records if d and t)
 
 
+def exact_clock(value):
+    try:
+        stamp = datetime.fromisoformat(value)
+    except (ValueError, TypeError):
+        return None
+    return stamp.timestamp() if stamp.utcoffset() is not None else None
+
+
+def fill_rate_departures(db, available_before):
+    if available_before is None:
+        records = db.execute("""
+            SELECT departing_terminal_id, arriving_terminal_id, scheduled_departure,
+                   vessel_name, actual_departure, NULL FROM sailing_events
+        """)
+    else:
+        records = db.execute("""
+            SELECT departing_terminal_id, arriving_terminal_id, scheduled_departure,
+                   vessel_name, left_dock, collected_at FROM vessel_snapshots
+            WHERE in_service=1 AND at_dock=0
+        """)
+    for a, b, scheduled, vessel, raw_actual, raw_receipt in records:
+        if available_before is not None:
+            received = exact_clock(raw_receipt)
+            if received is None or received >= available_before:
+                continue
+        slot, actual = exact_clock(scheduled), exact_clock(raw_actual)
+        if slot is not None and slot.is_integer():
+            if (
+                available_before is not None
+                and actual is not None
+                and actual > received
+            ):
+                actual = None
+            yield a, b, int(slot), vessel, actual
+        elif slot is None and isinstance(scheduled, str):
+            # An old local clock cannot label a departure, but can expose a competing owner.
+            try:
+                wall = datetime.fromisoformat(scheduled)
+            except ValueError:
+                continue
+            if wall.utcoffset() is None:
+                for fold in (0, 1):
+                    possible = wall.replace(tzinfo=PT, fold=fold).timestamp()
+                    if (
+                        datetime.fromtimestamp(possible, PT).replace(tzinfo=None)
+                        == wall
+                    ):
+                        yield a, b, possible, vessel, None
+
+
 def score(
     db,
     lead=15,
@@ -84,26 +135,32 @@ def score(
     events = {}
     conflicting_events = set()
     event_owners, departure_slots = defaultdict(set), defaultdict(set)
-    for a, b, d, v, actual in departure_records(
-        db,
-        since if fill_rate_cases is None else None,
-        until if fill_rate_cases is None else None,
-        archive_received_before,
-    ):
-        if (a, b) in PAIRS:
-            key = (a, b, d, v)
-            if key in events and events[key] != actual:
-                conflicting_events.add(key)
-            events[key] = actual
-            if fill_rate_cases is not None:
-                event_owners[a, b, d].add(v)
+    departure_rows = (
+        fill_rate_departures(db, archive_received_before)
+        if fill_rate_cases is not None
+        else departure_records(db, since, until, archive_received_before)
+    )
+    for a, b, d, v, actual in departure_rows:
+        if (a, b) not in PAIRS:
+            continue
+        if fill_rate_cases is not None:
+            event_owners[a, b, d].add(v)
+            if actual is not None:
                 departure_slots[v, actual].add((a, b, d))
+        if actual is None:
+            continue
+        key = a, b, d, v
+        if key in events and events[key] != actual:
+            conflicting_events.add(key)
+        events[key] = actual
     uncertain_slots = {slot for slot, owners in event_owners.items() if len(owners) > 1}
     for slots in departure_slots.values():
         if len(slots) > 1:
             uncertain_slots.update(slots)
 
     invalid_archive = defaultdict(set)
+    direction_receipts = defaultdict(set)
+    slot_receipts = defaultdict(set)
     groups = defaultdict(list)
     assignments = defaultdict(lambda: defaultdict(list))
     if source == "archive":
@@ -117,18 +174,28 @@ def score(
             c,
         ) in db.execute("""SELECT departing_terminal_id,arriving_terminal_id,departure_time,vessel_name,
                 collected_at,drive_up_space_count,max_space_count FROM sailing_space_snapshots"""):
-            if (
-                (a, b) in PAIRS
-                and d
-                and (since is None or epoch(d) >= since)
-                and (until is None or epoch(d) < until)
-            ):
-                key, stamp = (a, b, epoch(d)), epoch(t)
+            if (a, b) not in PAIRS or not d:
+                continue
+            if fill_rate_cases is None:
+                scheduled, stamp = epoch(d), epoch(t)
+            else:
+                scheduled, stamp = exact_clock(d), exact_clock(t)
+                if scheduled is None or stamp is None or not scheduled.is_integer():
+                    continue
                 if (
                     archive_received_before is not None
                     and stamp >= archive_received_before
                 ):
                     continue
+                scheduled = int(scheduled)
+                direction_receipts[a, b].add(stamp)
+                slot_receipts[a, b, scheduled].add(stamp)
+            if (
+                (since is None or scheduled >= since)
+                and (until is None or scheduled < until)
+                and (archive_received_before is None or stamp < archive_received_before)
+            ):
+                key = a, b, scheduled
                 if n is None or not c or not 0 <= n <= c:
                     invalid_archive[key].add(stamp)
                     continue
@@ -200,6 +267,9 @@ def score(
     )
 
     publications = sorted(outlooks) if outlooks is not None else None
+    direction_receipts = {
+        key: sorted(values) for key, values in direction_receipts.items()
+    }
     eta_errors = []
     fill_errors = []
     bracket_errors = []
@@ -234,8 +304,22 @@ def score(
                     barriers.add(stamp)
             rows = unique
         last_barrier = max((stamp for stamp in barriers if stamp <= cutoff), default=-1)
-        latest = cutoff if fill_rate_cases is None else cutoff - 1
-        past = [row for row in rows if last_barrier < row[0] <= latest]
+        if fill_rate_cases is not None:
+            receipts = direction_receipts[key[:2]]
+            known = slot_receipts[key[:3]]
+            for i in range(bisect_left(receipts, cutoff) - 1, -1, -1):
+                stamp = receipts[i]
+                if stamp <= max(last_barrier, cutoff - 2160):
+                    break
+                if stamp not in known or stamp in invalid_archive[key[:3]]:
+                    last_barrier = stamp
+                    break
+        past = [
+            row
+            for row in rows
+            if last_barrier < row[0] <= cutoff
+            and (fill_rate_cases is None or row[0] < cutoff)
+        ]
         if outlooks is not None:
             publication = latest_outlook(publications, cutoff)
             if publication is None:
@@ -314,7 +398,16 @@ def score(
                 positive, zero = bracket
                 if fill_cases is not None:
                     fill_cases.append((key, t, fill, positive, zero))
-                if fill_rate_cases is not None and when < actual:
+                if (
+                    fill_rate_cases is not None
+                    and cutoff < when < actual
+                    and all(
+                        stamp in known
+                        for stamp in receipts[
+                            bisect_right(receipts, t) : bisect_right(receipts, when)
+                        ]
+                    )
+                ):
                     fill_rate_cases.append(
                         (key, t, fill, positive, zero, p or key[2], points[segment:])
                     )

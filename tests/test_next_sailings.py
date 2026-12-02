@@ -845,11 +845,13 @@ def test_extreme_eta_stays_rejected_as_spokane_passes_its_usual_crossing_time(
 
 
 def test_guard_and_board_use_elapsed_time_across_the_pacific_fold(monkeypatch):
-    from backend import next_sailings
-    from backend.display_processing import _departure_estimate
+    from backend import display_processing, next_sailings, utils
+    from backend.serializers import DirectionalSchedule, RouteSchedule
 
     now = datetime(2026, 11, 1, 1, 50, tzinfo=PT)
     monkeypatch.setattr(next_sailings, "current_time", lambda: now)
+    monkeypatch.setattr(display_processing, "current_time", lambda: now)
+    monkeypatch.setattr(utils, "current_time", lambda: now)
     vessel = _make_vessel(at_dock=False, scheduled_departure=now.replace(minute=10))
     vessel.left_dock = now.replace(minute=25)
     vessel.eta = now.replace(minute=40, fold=1)
@@ -869,10 +871,24 @@ def test_guard_and_board_use_elapsed_time_across_the_pacific_fold(monkeypatch):
     assert trace.rejected_wsdot_eta == vessel.eta
     assert trace.predicted_arrival.isoformat() == "2026-11-01T01:06:00-08:00"
     assert trace.predicted_departure.isoformat() == "2026-11-01T01:16:00-08:00"
-    assert (
-        _departure_estimate(following).isoformat()
-        == trace.predicted_departure.isoformat()
+    schedule = DirectionalSchedule(
+        departing_terminal_id=7,
+        departing_terminal_name="Seattle",
+        arriving_terminal_id=3,
+        arriving_terminal_name="Bainbridge Island",
+        times=[following.to_route_sailing()],
     )
+    routes = display_processing.process_routes_for_display(
+        [
+            RouteSchedule(
+                route_name=["Seattle - Bainbridge"], route_id=5, schedules=[schedule]
+            )
+        ]
+    )
+    card = routes[0]["schedules"][0]["sailings"][0]
+    assert card["estimated_departure"] == "1:16 AM"
+    assert card["time_until"] == "26m"
+    assert card["alert_eta"] is None
 
 
 def test_relief_assignment_breaks_prediction_chain(monkeypatch):

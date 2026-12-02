@@ -31,7 +31,7 @@ def latest_outlook(publications, cutoff):
     return None
 
 
-def coverage(conn, start, end, leads=(5, 15, 30), *, outlooks=None):
+def dated_revisions(conn, start, end, max_lead):
     day = datetime.fromtimestamp(start, PT).date().isoformat()
     receipts = []
     revisions = []
@@ -40,7 +40,7 @@ def coverage(conn, start, end, leads=(5, 15, 30), *, outlooks=None):
     for stamp, payload in conn.execute(
         """SELECT observed,payload FROM drive_on_replays WHERE artifact='timetable'
            AND observed BETWEEN ? AND ? ORDER BY observed""",
-        (start - 60 * max(leads) - MAX_TIMETABLE_AGE, end),
+        (start - 60 * max_lead - MAX_TIMETABLE_AGE, end),
     ):
         dated = json.loads(zlib.decompress(payload)).get("days", {}).get(day)
         revision = None
@@ -54,6 +54,14 @@ def coverage(conn, start, end, leads=(5, 15, 30), *, outlooks=None):
         receipts.append(stamp)
         revisions.append(revision)
         direction_counts.append(len({key[:2] for key in revision}) if revision else 0)
+
+    return receipts, revisions, slots, direction_counts
+
+
+def coverage(conn, start, end, leads=(5, 15, 30), *, outlooks=None):
+    receipts, revisions, slots, direction_counts = dated_revisions(
+        conn, start, end, max(leads)
+    )
 
     def revision_index(cutoff):
         i = bisect_right(receipts, cutoff) - 1

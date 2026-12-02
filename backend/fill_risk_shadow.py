@@ -1,15 +1,8 @@
-"""Prospective 30-minute drive-on probability forecasts."""
+"""Shared features for archived drive-on risk forecasts."""
 
-import json
 from datetime import datetime, timedelta
-from functools import cache
-from pathlib import Path
 
-from .config import TRACKED_DIRECTIONS
 from .replay import PT
-
-LEAD_SECONDS = 30 * 60
-VERSION = "previous-sailing-30m-v1"
 
 
 def features(origin, scheduled, remaining, capacity):
@@ -35,14 +28,6 @@ def probabilities(counts, key, previous):
         smoothed((*key, previous), calendar) if previous != "unknown" else calendar
     )
     return calendar, conditional
-
-
-@cache
-def frozen_counts():
-    artifact = json.loads(Path(__file__).with_name("fill_risk_counts.json").read_text())
-    if artifact["version"] != VERSION:
-        raise ValueError("Unexpected fill risk model version")
-    return {tuple(key): (zero, total) for key, zero, total in artifact["counts"]}
 
 
 def preceding_report(conn, row):
@@ -85,37 +70,3 @@ def preceding_report(conn, row):
     ):
         return "unknown"
     return "zero" if remaining == 0 else "positive"
-
-
-def record_fill_risk(conn, rows):
-    for row in rows:
-        if (
-            row["availability"] != "reported"
-            or row["state"] == "cancelled"
-            or not row["vessel"]
-            or (row["origin"], row["destination"]) not in TRACKED_DIRECTIONS
-            or not LEAD_SECONDS
-            <= row["scheduled"] - row["observed"]
-            <= LEAD_SECONDS + 360
-            or row["remaining"] is None
-            or not row["capacity"]
-            or not 0 < row["remaining"] <= row["capacity"]
-        ):
-            continue
-        _, key = features(
-            row["origin"], row["scheduled"], row["remaining"], row["capacity"]
-        )
-        preceding = preceding_report(conn, row)
-        baseline, candidate = probabilities(frozen_counts(), key, preceding)
-        conn.execute(
-            """INSERT OR REPLACE INTO fill_risk_shadow
-               (origin,destination,scheduled,vessel,observed,baseline,candidate,preceding,version)
-               VALUES (:origin,:destination,:scheduled,:vessel,:observed,:baseline,:candidate,:preceding,:model_version)""",
-            dict(
-                row,
-                baseline=baseline,
-                candidate=candidate,
-                preceding=preceding,
-                model_version=VERSION,
-            ),
-        )

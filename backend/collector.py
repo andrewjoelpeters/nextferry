@@ -36,6 +36,7 @@ from .data_collector import (
     store_vessels_to_db,
 )
 from .database import extract_sailing_events, get_connection, get_db_path, init_db
+from .delay_fill_shadow import record_delay_fill
 from .departure_positions import record_departure_positions
 from .display_processing import process_routes_for_display
 from .drive_on import build_outlook, record_outlook, save_replay
@@ -114,7 +115,7 @@ def poll_interval(now, vessels, schedules_by_route, schedule_requested_at):
 
 
 def collect_once(*, persist_history: bool = True) -> dict[str, Any]:
-    artifacts, _, history_written = _collect_cycle(
+    artifacts, _, history_written, _ = _collect_cycle(
         persist_history,
         persist_departure_positions=persist_history and get_replay_time() is None,
     )
@@ -142,8 +143,10 @@ def _collect_cycle(
             logger.exception("Failed to archive departure positions")
     vessels = get_vessels_with_delays(positions)
 
+    space_received_at = None
     try:
         terminals = get_sailing_space()
+        space_received_at = current_time().timestamp()
     except Exception as e:
         logger.warning(f"Failed to fetch sailing space: {e}")
         terminals = []
@@ -227,6 +230,12 @@ def _collect_cycle(
         artifacts,
         interval,
         history_written,
+        (
+            positions,
+            vessel_received_at.timestamp(),
+            space_received_at,
+            generated_at.timestamp(),
+        ),
     )
 
 
@@ -447,10 +456,13 @@ def main(argv: list[str] | None = None) -> None:
         if timetable_job is None and started >= next_timetable and not args.once:
             timetable_job = timetable_executor.submit(publish_week)
         try:
-            artifacts, suggested_interval, history_written = _collect_cycle(
-                not args.no_history and started >= next_history,
-                args.interval,
-                persist_departure_positions=not args.no_history and not scenario_path,
+            artifacts, suggested_interval, history_written, delay_inputs = (
+                _collect_cycle(
+                    not args.no_history and started >= next_history,
+                    args.interval,
+                    persist_departure_positions=not args.no_history
+                    and not scenario_path,
+                )
             )
             if history_written:
                 next_history = started + HISTORY_SECONDS
@@ -477,6 +489,34 @@ def main(argv: list[str] | None = None) -> None:
                     outlook = artifacts["outlook.json"]
                     record_outlook(conn, outlook["sailings"])
                     save_replay(conn, "outlook", outlook["now"], outlook)
+                    conn.execute(
+                        "DELETE FROM delay_fill_shadow WHERE observed=?",
+                        (outlook["now"],),
+                    )
+                    if scenario_path:
+                        conn.execute(
+                            "DELETE FROM outlook_clocks WHERE observed=?",
+                            (outlook["now"],),
+                        )
+                    else:
+                        _, _, space_received, generated = delay_inputs
+                        conn.execute(
+                            "INSERT OR REPLACE INTO outlook_clocks VALUES (?,?,?)",
+                            (outlook["now"], generated, space_received),
+                        )
+                        conn.execute(
+                            """DELETE FROM outlook_clocks WHERE observed < (
+                                SELECT MIN(observed) FROM drive_on_replays WHERE artifact='outlook'
+                            )""",
+                        )
+                        conn.execute("SAVEPOINT delay_fill")
+                        try:
+                            record_delay_fill(conn, outlook["sailings"], *delay_inputs)
+                        except Exception:
+                            conn.execute("ROLLBACK TO delay_fill")
+                            logger.exception("Vessel-aware fill shadow log failed")
+                        finally:
+                            conn.execute("RELEASE delay_fill")
             if history_written:
                 try:
                     extract_sailing_events()

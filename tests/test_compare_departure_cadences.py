@@ -3,7 +3,13 @@ from contextlib import closing
 from datetime import UTC, datetime
 
 from scripts.audit_docked_departures import TERMINALS
-from scripts.compare_departure_cadences import compare, movement_at, stream, summarize
+from scripts.compare_departure_cadences import (
+    compare,
+    movement_at,
+    read_rows,
+    stream,
+    summarize,
+)
 
 ORIGIN, DEST = 7, 3
 LAT, LON = TERMINALS[ORIGIN]
@@ -184,3 +190,75 @@ def test_disagreeing_intervals_cannot_supply_a_width_gain():
     assert result["brackets"]["both"] == 2
     assert result["disjoint_brackets"] == 1
     assert result["shared_overlapping_width_seconds"]["median_paired_reduction"] == 100
+
+
+def test_unassigned_copy_taints_matching_source_in_either_receipt_order():
+    dock = report(1, 100, 80, docked=True)
+    unassigned = report(1, 100, None, docked=True)
+    for first, second in ((dock, unassigned), (unassigned, dock)):
+        later_same_source = (second[0], 105, *second[2:])
+        tracks, health, _ = stream(
+            [
+                first,
+                later_same_source,
+                report(1, 175, 80, 0.014),
+                report(1, 240, 80, 0.025),
+            ],
+            minute=True,
+        )
+        assert health["conflicting_source_clock"] == 1
+        assert movement_at(tracks[1], (ORIGIN, DEST, 80), 125)[1] is None
+
+
+def test_inactive_sparse_copy_taints_matching_source_in_either_receipt_order():
+    active = report(1, 240, 80, 0.025)
+    inactive = report(1, 240, 80, 0.025, blocked=True)
+    for first, second in ((active, inactive), (inactive, active)):
+        later_same_source = (second[0], 300, *second[2:])
+        rows = [
+            report(1, 100, 80, docked=True),
+            report(1, 175, 80, 0.014),
+            first,
+            later_same_source,
+        ]
+        tracks, health, _ = stream(
+            [
+                (
+                    vessel,
+                    iso(receipt),
+                    iso(source),
+                    a,
+                    b,
+                    iso(slot),
+                    docked,
+                    lat,
+                    lon,
+                    blocked,
+                )
+                for vessel, receipt, source, a, b, slot, docked, lat, lon, blocked in rows
+            ],
+            minute=False,
+        )
+        assert health["conflicting_source_clock"] == 1
+        assert health["blocked_rows"] == 1
+        assert movement_at(tracks[1], (ORIGIN, DEST, 80), 125)[1] is None
+
+
+def test_sparse_receipt_cutoff_keeps_fractional_seconds():
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("""
+            CREATE TABLE vessel_snapshots (
+                vessel_id, position_received_at, position_reported_at,
+                departing_terminal_id, arriving_terminal_id, scheduled_departure,
+                at_dock, latitude, longitude, in_service
+            )
+        """)
+        db.executemany(
+            "INSERT INTO vessel_snapshots (vessel_id, position_received_at) VALUES (1,?)",
+            [(iso(second),) for second in (100.0, 100.125, 101.125, 101.375)],
+        )
+
+        assert [row[1] for row in read_rows(db, 100.125, 101.25, minute=False)] == [
+            iso(100.125),
+            iso(101.125),
+        ]

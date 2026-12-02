@@ -41,16 +41,22 @@ def read_rows(db, start, end, *, minute):
             """,
             (int(start // 60), int(end // 60), start, end),
         )
-    return db.execute(
+    rows = db.execute(
         """
         SELECT vessel_id, position_received_at, position_reported_at,
                departing_terminal_id, arriving_terminal_id, scheduled_departure,
                at_dock, latitude, longitude, NOT in_service
         FROM vessel_snapshots
         WHERE unixepoch(position_received_at) BETWEEN ? AND ?
-        ORDER BY vessel_id, julianday(position_received_at)
+        ORDER BY vessel_id
         """,
-        (start, end),
+        (start - 1, end + 1),
+    )
+    # unixepoch without subsec has whole-second precision on deployed SQLite.
+    return (
+        row
+        for row in rows
+        if (receipt := epoch(row[1])) is not None and start <= receipt <= end
     )
 
 
@@ -60,6 +66,8 @@ def stream(rows, *, minute, tracked_vessels=()):
     tracks = {}
     for vessel, receipts in groupby(rows, key=lambda row: row[0]):
         receipts = list(receipts)
+        if not minute:
+            receipts.sort(key=lambda row: epoch(row[1]))
         if (
             not minute
             and vessel not in tracked_vessels
@@ -96,22 +104,27 @@ def stream(rows, *, minute, tracked_vessels=()):
             last_receipt = received
             if blocked:
                 health["blocked_rows"] += 1
-            elif reported is None:
-                health["missing_source_clock"] += 1
+            if reported is None:
+                if not blocked:
+                    health["missing_source_clock"] += 1
             elif not 0 <= received - reported <= 180:
                 health["stale_or_future_rows"] += 1
-            elif (origin, dest) not in TRACKED_DIRECTIONS or None in (
-                slot,
-                docked,
-                lat,
-                lon,
-            ):
-                health["unassigned_or_incomplete_rows"] += 1
             else:
-                sample = Position(reported, (origin, dest, slot), docked, lat, lon)
+                assigned = (origin, dest) in TRACKED_DIRECTIONS and None not in (
+                    slot,
+                    docked,
+                    lat,
+                    lon,
+                )
+                if blocked or not assigned:
+                    if not blocked:
+                        health["unassigned_or_incomplete_rows"] += 1
+                    sample = Position(reported, (), False, 0, 0)
+                else:
+                    sample = Position(reported, (origin, dest, slot), docked, lat, lon)
                 if (prior_index := report_indices.get(reported)) is not None:
                     prior = samples[prior_index]
-                    if prior.assignment and prior != sample:
+                    if prior != sample:
                         samples[prior_index] = Position(reported, (), False, 0, 0)
                         health["conflicting_source_clock"] += 1
                     else:

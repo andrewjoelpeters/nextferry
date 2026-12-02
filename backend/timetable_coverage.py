@@ -13,15 +13,15 @@ MAX_TIMETABLE_AGE = 24 * 3600
 MAX_FORECAST_AGE = 360
 
 
-def outlook_receipts(conn, start, end):
-    return [
-        row[0]
-        for row in conn.execute(
-            """SELECT observed FROM drive_on_replays WHERE artifact='outlook'
+def load_outlooks(conn, start, end):
+    return {
+        stamp: json.loads(zlib.decompress(payload))["sailings"]
+        for stamp, payload in conn.execute(
+            """SELECT observed,payload FROM drive_on_replays WHERE artifact='outlook'
                AND observed BETWEEN ? AND ? ORDER BY observed""",
             (start - MAX_FORECAST_AGE, end),
         )
-    ]
+    }
 
 
 def latest_outlook(publications, cutoff):
@@ -31,7 +31,7 @@ def latest_outlook(publications, cutoff):
     return None
 
 
-def coverage(conn, start, end, leads=(5, 15, 30)):
+def coverage(conn, start, end, leads=(5, 15, 30), *, outlooks=None):
     day = datetime.fromtimestamp(start, PT).date().isoformat()
     receipts = []
     revisions = []
@@ -61,24 +61,15 @@ def coverage(conn, start, end, leads=(5, 15, 30)):
             return i
         return None
 
-    publications = outlook_receipts(conn, start - 60 * max(leads), end)
+    if outlooks is None:
+        outlooks = load_outlooks(conn, start - 60 * max(leads), end)
+    publications = sorted(outlooks)
     reports = defaultdict(list)
-    for (
-        origin,
-        destination,
-        scheduled,
-        observed,
-        vessel,
-        state,
-        availability,
-    ) in conn.execute(
-        """SELECT origin,destination,scheduled,observed,vessel,state,availability
-           FROM drive_on_history WHERE scheduled>=? AND scheduled<? ORDER BY observed""",
-        (start, end),
-    ):
-        reports[origin, destination, scheduled].append(
-            (observed, vessel, state, availability)
-        )
+    for stamp, rows in outlooks.items():
+        for row in rows:
+            reports[stamp, row["origin"], row["destination"], row["scheduled"]].append(
+                row
+            )
     results = {}
     for lead in leads:
         counts = dict(
@@ -100,7 +91,7 @@ def coverage(conn, start, end, leads=(5, 15, 30)):
             counts["timetable_slots"] += 1
             vessels = roster[key]
             publication = latest_outlook(publications, cutoff)
-            latest = [row for row in reports[key] if row[0] == publication]
+            latest = reports.get((publication, *key))
             if len(vessels) != 1 or not all(vessels):
                 category = "assignment_uncertain"
             elif publication is None:
@@ -108,7 +99,12 @@ def coverage(conn, start, end, leads=(5, 15, 30)):
             elif not latest:
                 category = "no_recent_row"
             else:
-                _, vessel, state, availability = latest[0]
+                row = latest[0]
+                vessel, state, availability = (
+                    row["vessel"],
+                    row["state"],
+                    row["availability"],
+                )
                 if (
                     len(latest) != 1
                     or vessel not in vessels

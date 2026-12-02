@@ -762,8 +762,33 @@ def test_daily_score_uses_the_latest_complete_outlook_at_each_cutoff(
             db, "outlook", latest + 1, {"now": latest + 1, "sailings": [restored]}
         )
         assert score(db)["departure_issued"] == 1
-        assert score(db, lead=16, publications=[earlier])["departure_issued"] == 1
+        assert score(db, lead=16, outlooks={earlier: [first]})["departure_issued"] == 1
 
+        second = scheduled + timedelta(hours=1)
+        next_dep = int(second.timestamp())
+        next_row = dict(base, scheduled=next_dep, departure=next_dep + 60)
+        save_replay(
+            db,
+            "timetable",
+            earlier,
+            {
+                "days": {"2026-11-29": [base, next_row]},
+            },
+        )
+        for offset in (-900, -600, -300, -30):
+            stamp = next_dep + offset
+            row = dict(next_row, observed=stamp)
+            stale = dict(row, departure=next_dep + 600)
+            if offset == -600:
+                stale.update(state="full", remaining=0)
+            record_outlook(db, [stale])
+            save_replay(db, "outlook", stamp, {"now": stamp, "sailings": [row]})
+        db.execute(
+            """INSERT INTO sailing_events(vessel_id,vessel_name,departing_terminal_id,
+            arriving_terminal_id,scheduled_departure,actual_departure,delay_minutes,
+            day_of_week,hour_of_day) VALUES(1,'Wenatchee',3,7,?,?,0,0,16)""",
+            (second.isoformat(), second.isoformat()),
+        )
         daily_report(db, scheduled + timedelta(days=1), tmp_path)
         rows = {
             r["lead_minutes"]: r
@@ -771,6 +796,9 @@ def test_daily_score_uses_the_latest_complete_outlook_at_each_cutoff(
         }
         assert rows[15]["score_scope"] == "latest_outlook"
         assert rows[15]["assignment_absent_from_outlook"] == 1
-        assert rows[15]["departure_issued"] == 0
-        assert rows[30]["outlook_missing_at_cutoff"] == 1
+        assert rows[15]["departure_issued"] == 1
+        assert rows[15]["departure_mae_minutes"] == 1
+        assert rows[15]["observed_space"] == 1 and rows[15]["false_reassurance"] == 0
+        assert rows[15]["timetable_issued"] == rows[15]["timetable_no_recent_row"] == 1
+        assert rows[30]["outlook_missing_at_cutoff"] == 2
         assert rows[30]["departure_issued"] == 0

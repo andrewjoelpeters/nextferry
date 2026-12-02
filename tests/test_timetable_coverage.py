@@ -25,24 +25,22 @@ def test_coverage_respects_schedule_revision_and_whole_outlook_at_cutoff(
         timetable(start + 3000, [dict(trip, vessel="Spokane"), other])
 
         def publish(t, rows):
-            save_replay(db, "outlook", t, {"sailings": rows})
-            record_outlook(
-                db,
-                [
-                    dict(
-                        row,
-                        observed=t,
-                        departure=row["scheduled"],
-                        remaining=8,
-                        capacity=100,
-                        version="test",
-                        state="space",
-                        availability="reported",
-                        fill=None,
-                    )
-                    for row in rows
-                ],
-            )
+            forecasts = [
+                dict(
+                    row,
+                    observed=t,
+                    departure=row["scheduled"],
+                    remaining=8,
+                    capacity=100,
+                    version="test",
+                    state="space",
+                    availability="reported",
+                    fill=None,
+                )
+                for row in rows
+            ]
+            save_replay(db, "outlook", t, {"now": t, "sailings": forecasts})
+            record_outlook(db, forecasts)
 
         publish(start + 2700, [trip])
         publish(start + 3290, [dict(trip, vessel="Spokane")])

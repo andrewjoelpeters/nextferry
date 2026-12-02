@@ -3,18 +3,17 @@
 import json
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
-from functools import cache
 from itertools import groupby
 from statistics import mean, median
 
 from .config import TRACKED_DIRECTIONS as PAIRS
-from .drive_on import forecast, observation_segments, outcome, read_replay_artifact
+from .drive_on import forecast, observation_segments, outcome
 from .replay import PT
 from .timetable_coverage import (
     MAX_FORECAST_AGE,
     coverage,
     latest_outlook,
-    outlook_receipts,
+    load_outlooks,
 )
 
 
@@ -46,9 +45,7 @@ def fill_bracket(rows, issue, first_zero, capacity):
     return None
 
 
-def score(
-    db, lead=15, since=None, source="published", until=None, *, publications=None
-):
+def score(db, lead=15, since=None, source="published", until=None, *, outlooks=None):
     events = {}
     conflicting_events = set()
     for a, b, d, v, t in db.execute(
@@ -92,11 +89,33 @@ def score(
                 groups[*key, v].append((stamp, n, c, None, None, None))
                 assignments[key][v].append(stamp)
     else:
-        for a, b, d, v, t, n, c, p, state, fill, availability in db.execute(
-            """SELECT origin,destination,scheduled,vessel,
-                observed,remaining,capacity,departure,state,fill,availability FROM drive_on_history WHERE scheduled>=? AND scheduled<?""",
-            (since or 0, until or 2**62),
-        ):
+        if outlooks is None:
+            records = db.execute(
+                """SELECT origin,destination,scheduled,vessel,
+                    observed,remaining,capacity,departure,state,fill,availability
+                    FROM drive_on_history WHERE scheduled>=? AND scheduled<?""",
+                (since or 0, until or 2**62),
+            )
+        else:
+            records = (
+                (
+                    row["origin"],
+                    row["destination"],
+                    row["scheduled"],
+                    row["vessel"],
+                    stamp,
+                    row["remaining"],
+                    row["capacity"],
+                    row["departure"],
+                    row["state"],
+                    row["fill"],
+                    row["availability"],
+                )
+                for stamp, rows in outlooks.items()
+                for row in rows
+                if (since or 0) <= row["scheduled"] < (until or 2**62)
+            )
+        for a, b, d, v, t, n, c, p, state, fill, availability in records:
             groups[a, b, d, v].append((t, n, c, p, state, fill))
             assignments[a, b, d][v].append(t)
             if availability in ("ambiguous", "reassigned") or state == "cancelled":
@@ -134,23 +153,7 @@ def score(
         )
     )
 
-    @cache
-    def published_rows(stamp):
-        outlook = read_replay_artifact(db, "outlook", stamp)
-        if outlook is None or outlook["now"] != stamp:
-            return {}
-        return {
-            (row["origin"], row["destination"], row["scheduled"], row["vessel"]): (
-                row["observed"],
-                row["remaining"],
-                row["capacity"],
-                row["departure"],
-                row["state"],
-                row["fill"],
-            )
-            for row in outlook["sailings"]
-        }
-
+    publications = sorted(outlooks) if outlooks is not None else None
     eta_errors = []
     fill_errors = []
     bracket_errors = []
@@ -171,7 +174,7 @@ def score(
             if vessel != key[3]
             for stamp in stamps
         }
-        if source == "archive":
+        if source == "archive" or outlooks is not None:
             unique = []
             for stamp, collected in groupby(rows, key=lambda r: r[0]):
                 observations = set(collected)
@@ -182,16 +185,15 @@ def score(
             rows = unique
         last_barrier = max((stamp for stamp in barriers if stamp <= cutoff), default=-1)
         past = [row for row in rows if last_barrier < row[0] <= cutoff]
-        if publications is not None:
+        if outlooks is not None:
             publication = latest_outlook(publications, cutoff)
             if publication is None:
                 counts["outlook_missing_at_cutoff"] += 1
                 continue
-            row = published_rows(publication).get(key)
-            if row is None:
+            if not any(row[0] == publication for row in rows):
                 counts["assignment_absent_from_outlook"] += 1
                 continue
-            if not past or past[-1] != row:
+            if not past or past[-1][0] != publication:
                 counts["no_timely_snapshot"] += 1
                 continue
         if not past or cutoff - past[-1][0] > MAX_FORECAST_AGE:
@@ -266,9 +268,7 @@ def score(
                 bracket_widths.append((zero - positive) / 60)
     return dict(
         source=source,
-        score_scope="latest_outlook"
-        if publications is not None
-        else "assignment_history",
+        score_scope="latest_outlook" if outlooks is not None else "assignment_history",
         lead_minutes=lead,
         **counts,
         scored_fraction=rate(counts["scored"], counts["eligible"]),
@@ -310,14 +310,12 @@ def daily_report(conn, now, directory):
         return
     end = start + timedelta(days=1)
     start_epoch, end_epoch = int(start.timestamp()), int(end.timestamp())
-    publications = outlook_receipts(conn, start_epoch - 30 * 60, end_epoch)
+    outlooks = load_outlooks(conn, start_epoch - 30 * 60, int(now.timestamp()))
     results = [
-        score(
-            conn, lead, start_epoch, "published", end_epoch, publications=publications
-        )
+        score(conn, lead, start_epoch, "published", end_epoch, outlooks=outlooks)
         for lead in (5, 15, 30)
     ]
-    roster = coverage(conn, start_epoch, end_epoch)
+    roster = coverage(conn, start_epoch, end_epoch, outlooks=outlooks)
     for row in results:
         row.update(roster[row["lead_minutes"]])
     tmp = path.with_suffix(".tmp")

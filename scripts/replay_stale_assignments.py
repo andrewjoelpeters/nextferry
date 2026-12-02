@@ -12,6 +12,7 @@ from typing import NamedTuple
 from backend.config import CROSSING_TIME_MINUTES, TRACKED_DIRECTIONS
 from backend.inbound_position import arrival_ceiling, distance
 from backend.replay import PT
+from scripts.score_vessel_fill_shadow import recorded_departures
 
 LOOKBACK = 90 * 60
 MIN_OVERDUE = 15 * 60
@@ -74,29 +75,35 @@ def return_witness(current, history):
     crossing = CROSSING_TIME_MINUTES["sea-bi" if origin in (3, 7) else "ed-king"] * 60
     dock = None
     witness = None
+    previous = None
     for frame in history:
+        if not current.received - LOOKBACK <= frame.received < current.received:
+            continue
+        if frame.source >= current.source:
+            return None
+        if previous and frame.source <= previous.source:
+            if frame[1:] != previous[1:]:
+                dock = witness = None
+            continue
+        previous = frame
         if (
             frame.direction != reverse
             or frame.scheduled is None
             or frame.scheduled <= current.scheduled
         ):
+            dock = witness = None
             continue
-        if frame.docked and in_terminal(frame, destination):
-            dock = frame
-        elif (
-            not frame.docked
-            and dock is not None
-            and frame.scheduled == dock.scheduled
+        if frame.docked:
+            dock = frame if in_terminal(frame, destination) else None
+            witness = None
+            continue
+        if dock is not None and frame.scheduled != dock.scheduled:
+            dock = witness = None
+        if (
+            dock is not None
             and frame.left is not None
-            and current.received - LOOKBACK
-            <= dock.received
-            < frame.received
-            < current.received
-            and current.scheduled
-            < dock.source
-            <= frame.left
-            < frame.source
-            < current.source
+            and dock.received < frame.received
+            and current.scheduled < dock.source <= frame.left < frame.source
             and arrival_ceiling(
                 reverse,
                 frame.coords,
@@ -158,12 +165,13 @@ def iso(stamp):
 
 def summarize(db, eligible, flagged):
     records = defaultdict(set)
-    for a, b, vessel, scheduled, actual in db.execute("""
-        SELECT departing_terminal_id, arriving_terminal_id, vessel_name, scheduled_departure, actual_departure
-        FROM sailing_events
-        """):
-        if (scheduled := epoch(scheduled)) is not None:
-            records[a, b, scheduled].add((vessel, epoch(actual)))
+    slots = {(a, b, scheduled) for a, b, scheduled, _ in flagged}
+    if slots:
+        start, end = min(slot[2] for slot in slots), max(slot[2] for slot in slots)
+        for (*slot, vessel), actuals in recorded_departures(
+            db, slots, start, end
+        ).items():
+            records[tuple(slot)].update((vessel, actual) for actual in actuals)
     labels = Counter()
     details = []
     for (a, b, scheduled, vessel), (current, (dock, underway)) in sorted(
@@ -174,8 +182,12 @@ def summarize(db, eligible, flagged):
             actual is not None and actual > current.received for _, actual in outcomes
         ):
             label = "later_recorded_departure"
-        elif len(outcomes) == 1 and (actual := next(iter(outcomes))[1]) is not None:
-            label = "already_recorded_as_departed"
+        elif len(outcomes) == 1 and (event := next(iter(outcomes)))[1] is not None:
+            label = (
+                "already_recorded_as_departed"
+                if event[0] == vessel
+                else "replacement_recorded_as_departed"
+            )
         else:
             label = "unresolved"
         labels[label] += 1

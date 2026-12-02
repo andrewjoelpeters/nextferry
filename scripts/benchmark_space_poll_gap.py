@@ -92,23 +92,26 @@ def score(db, start, end):
     for origin, destination, scheduled, vessel, actual in db.execute(
         """SELECT departing_terminal_id,arriving_terminal_id,scheduled_departure,
            vessel_name,actual_departure FROM sailing_events
-           WHERE unixepoch(scheduled_departure) >= ? AND unixepoch(scheduled_departure) < ?""",
-        (start, end),
+           WHERE unixepoch(scheduled_departure) BETWEEN ? AND ?""",
+        (start - 1, end),
     ):
         stamp = epoch(scheduled)
-        if stamp is not None:
+        if stamp is not None and start <= stamp < end:
             assignments[origin, destination, stamp].add((vessel, epoch(actual)))
     by_slot = defaultdict(lambda: defaultdict(set))
     unknown_clock = set()
-    terminal_receipts = defaultdict(set)
     for origin, destination, scheduled, received, vessel, count, deck in db.execute(
         """SELECT departing_terminal_id,arriving_terminal_id,departure_time,collected_at,
            vessel_name,drive_up_space_count,max_space_count FROM sailing_space_snapshots
-           WHERE unixepoch(departure_time) >= ? AND unixepoch(departure_time) < ?""",
-        (start, end),
+           WHERE unixepoch(departure_time) BETWEEN ? AND ?""",
+        (start - 1, end),
     ):
         scheduled_at = epoch(scheduled)
-        if (origin, destination) not in TRACKED_DIRECTIONS or scheduled_at is None:
+        if (
+            (origin, destination) not in TRACKED_DIRECTIONS
+            or scheduled_at is None
+            or not start <= scheduled_at < end
+        ):
             continue
         slot = origin, destination, scheduled_at
         received_at = epoch(received)
@@ -116,6 +119,25 @@ def score(db, start, end):
             unknown_clock.add(slot)
         else:
             by_slot[slot][received_at].add((vessel, count, deck))
+    # A later scheduled slot can be the only evidence a terminal poll
+    # occurred. Read receipt clocks independently of the target roster.
+    last_departure = max(
+        (
+            actual
+            for values in assignments.values()
+            for _, actual in values
+            if actual is not None
+        ),
+        default=end,
+    )
+    terminal_receipts = defaultdict(set)
+    for origin, received in db.execute(
+        """SELECT DISTINCT departing_terminal_id,collected_at FROM sailing_space_snapshots
+           WHERE unixepoch(collected_at) BETWEEN ? AND ?""",
+        (start - LEAD_SECONDS - 1891, max(end, last_departure) + 1),
+    ):
+        received_at = epoch(received)
+        if received_at is not None:
             terminal_receipts[origin].add(received_at)
     terminal_receipts = {
         origin: sorted(receipts) for origin, receipts in terminal_receipts.items()

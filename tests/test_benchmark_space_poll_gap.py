@@ -83,9 +83,12 @@ def test_archive_keeps_subsecond_cutoff_and_departure_order():
         assert score(db, 0, 2000)[1]["all"]["positive_near_departure"] == 1
         db.execute(
             "INSERT INTO sailing_space_snapshots VALUES (12,8,?,?,'B',20,100)",
-            (stamp(1500), stamp(1160)),
+            (stamp(2100), stamp(1160)),
         )
-        assert score(db, 0, 2000)[1]["all"]["unresolved"] == 1
+        narrow = score(db, 0, 2000)[1]["all"]
+        wide = score(db, 0, 2200)[1]["all"]
+        assert narrow == wide
+        assert narrow["unresolved"] == 1
 
 
 def test_missing_count_breaks_positive_coverage_but_preserves_a_zero():

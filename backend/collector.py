@@ -200,6 +200,7 @@ def _collect_cycle(
     artifacts = {
         "outlook.json": {
             "now": int(generated_at.timestamp()),
+            "generated_at": generated_at.isoformat(),
             "interval": interval,
             "day": service_day,
             "sailings": outlook,

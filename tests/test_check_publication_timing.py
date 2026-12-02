@@ -70,3 +70,26 @@ def test_regression_preserves_the_high_water_mark_but_invalidates_its_timing_anc
     assert [
         row["issue"] for row in rows if "publication_delay_seconds_bounds" in row
     ] == [120]
+
+
+def test_same_object_clocks_split_storage_and_response_without_borrowing_meta():
+    initial = timing(outlook(105, 106, 90), response(106, 107), None)
+    current = outlook(109, 111, 100)
+    current["data"]["generated_at"] = datetime.fromtimestamp(100.75, UTC).isoformat()
+    current["uploaded_at"] = datetime.fromtimestamp(103.25, UTC).isoformat()
+    meta = {
+        "generated_at": datetime.fromtimestamp(100.25, UTC).isoformat(),
+        "release_sha": "other",
+    }
+    row = timing(current, response(111, 112, meta), initial)
+    assert row["outlook_generation"] == 100.75
+    assert row["r2_uploaded_at"] == 103.25
+    assert row["generation_to_r2_seconds"] == 2.5
+    assert row["r2_to_response_seconds"] == 7.75
+    assert row["publication_delay_seconds_bounds"] == [4.25, 10.25]
+    assert "collector_sha" not in row
+
+    current["uploaded_at"] = datetime.fromtimestamp(112, UTC).isoformat()
+    assert "generation_to_r2_seconds" not in timing(
+        current, response(111, 112), initial
+    )

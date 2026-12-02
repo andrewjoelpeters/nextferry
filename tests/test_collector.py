@@ -128,6 +128,8 @@ def test_vessel_history_keeps_feed_clock_and_receipt_before_schedule_fetch(
     monkeypatch.setattr(collector, "get_schedule_today", delayed_schedule)
     artifacts = collect_once()
     assert artifacts["meta.json"]["generated_at"] == clock.isoformat()
+    assert artifacts["outlook.json"]["generated_at"] == clock.isoformat()
+    assert artifacts["outlook.json"]["now"] == int(clock.timestamp())
     assert clock > received
     with closing(get_connection()) as db:
         clocks = {

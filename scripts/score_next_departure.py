@@ -7,6 +7,7 @@ from bisect import bisect_right
 from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import date, datetime, time, timedelta
+from math import isfinite
 from pathlib import Path
 
 from backend.config import TRACKED_DIRECTIONS
@@ -279,6 +280,14 @@ def load_movement(path):
                 for field in ("origin", "destination", "actual", "scheduled", "vessel")
             )
             value = row["status"], row["position_clocks"]
+            if value[0] == "supported_clock":
+                clocks = value[1]
+                if (
+                    len(clocks) != 3
+                    or not all(isfinite(stamp) for stamp in clocks)
+                    or not clocks[0] <= row["actual"] <= clocks[1] < clocks[2]
+                ):
+                    raise ValueError(f"Invalid supported departure bracket for {key}")
             if key in evidence and value != evidence[key]:
                 raise ValueError(f"Conflicting movement evidence for {key}")
             evidence[key] = value
@@ -302,6 +311,50 @@ def movement_group(evidence, direction, truth, minute):
     return "next_clock_lacks_position_evidence"
 
 
+def sailing_late_margin(lower, upper, estimates):
+    # Ten times the candidate miss count minus the reference miss count.
+    # An estimate ceases to count as late at exactly estimate minus ten minutes.
+    changes = Counter()
+    margin = 0
+    for reference, candidate in estimates:
+        for estimate, weight in ((reference, -1), (candidate, 10)):
+            cutoff = estimate - 600
+            if lower < cutoff:
+                margin += weight
+                if cutoff <= upper:
+                    changes[cutoff] -= weight
+    low = high = margin
+    for cutoff in sorted(changes):
+        margin += changes[cutoff]
+        low, high = min(low, margin), max(high, margin)
+    return low, high
+
+
+def late_clock_sensitivity(movement, predictions, groups):
+    low = high = 0
+    for (direction, truth), estimates in predictions.items():
+        _, (lower, upper, _) = movement[(*direction, *truth)]
+        sailing_low, sailing_high = sailing_late_margin(lower, upper, estimates)
+        low += sailing_low
+        high += sailing_high
+    sample = groups["next_clock_supported_before_departure_bracket"]
+    decisions = sample["shared_scored"]
+    return dict(
+        target_rate_ratio=0.1,
+        all_shared_scored_decisions=groups["all"]["shared_scored"],
+        supported_before_bracket_decisions=decisions,
+        supported_sailings=len(predictions),
+        recorded_reference_late=sample["shared_reference"]["late_over_10"],
+        recorded_candidate_late=sample["shared_candidate"]["late_over_10"],
+        conditional_target_margin_bounds=[
+            low / (10 * decisions),
+            high / (10 * decisions),
+        ]
+        if decisions
+        else None,
+    )
+
+
 def score(reference, candidate, first, last, *, loading_shadow=False, movement=None):
     start = service_start(first)
     end = service_start(last + timedelta(days=1))
@@ -320,6 +373,7 @@ def score(reference, candidate, first, last, *, loading_shadow=False, movement=N
     operations, departures = departure_history(reference, start, end)
     daily = {}
     examples = {}
+    bracket_predictions = defaultdict(list)
     for offset in range((last - first).days + 1):
         day = first + timedelta(days=offset)
         begin, finish = service_start(day), service_start(day + timedelta(days=1))
@@ -341,6 +395,7 @@ def score(reference, candidate, first, last, *, loading_shadow=False, movement=N
             for minute in range(begin, finish, STEP):
                 index = bisect_right(actual_times, minute)
                 truth = None
+                position = None
                 status = "no_observed_next"
                 buckets = [
                     groups["all"],
@@ -359,11 +414,10 @@ def score(reference, candidate, first, last, *, loading_shadow=False, movement=N
                         status = "known_next"
                         truth = actual, scheduled, vessel
                         if movement is not None:
-                            buckets.append(
-                                groups[
-                                    movement_group(movement, direction, truth, minute)
-                                ]
+                            position = movement_group(
+                                movement, direction, truth, minute
                             )
+                            buckets.append(groups[position])
                         band = next(
                             label
                             for floor, label in DELAY_BANDS
@@ -408,6 +462,10 @@ def score(reference, candidate, first, last, *, loading_shadow=False, movement=N
                         )
                         forecasts[name] = forecast
                     if all(model["scored"] for model in results.values()):
+                        if position == POSITION_GROUPS[0]:
+                            bracket_predictions[direction, truth].append(
+                                (forecasts["reference"][0], forecasts["candidate"][0])
+                            )
                         collect_example(
                             day_examples,
                             direction,
@@ -429,7 +487,7 @@ def score(reference, candidate, first, last, *, loading_shadow=False, movement=N
         ]
     for counts in (*groups.values(), *daily.values()):
         counts["shared_sailings"] = len(counts["shared_sailings"])
-    return {
+    report = {
         "decision_interval_seconds": STEP,
         "outcome_horizon_seconds": HORIZON,
         "truth": "next_recorded_departure",
@@ -438,6 +496,11 @@ def score(reference, candidate, first, last, *, loading_shadow=False, movement=N
         "daily": daily,
         "examples": examples,
     }
+    if movement is not None:
+        report["late_clock_sensitivity"] = late_clock_sensitivity(
+            movement, bracket_predictions, groups
+        )
+    return report
 
 
 def main():

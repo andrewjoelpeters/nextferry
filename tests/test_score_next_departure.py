@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from contextlib import closing
 from datetime import date, datetime
@@ -6,7 +7,13 @@ import pytest
 
 from backend.drive_on import save_replay
 from backend.replay import PT
-from scripts.score_next_departure import POSITION_GROUPS, score, service_start
+from scripts.score_next_departure import (
+    POSITION_GROUPS,
+    load_movement,
+    sailing_late_margin,
+    score,
+    service_start,
+)
 
 DAY = date(2026, 11, 29)
 START = service_start(DAY)
@@ -128,6 +135,62 @@ def test_position_slices_keep_the_same_recorded_order_and_shared_decisions():
         sum(sliced[key]["known_next"] for key in POSITION_GROUPS)
         == sliced["all"]["known_next"]
     )
+
+
+def test_margin_uses_one_departure_clock_for_repeated_checks_of_the_same_sailing():
+    with closing(archive()) as ref, closing(archive()) as candidate:
+        event(ref, 660, 750.5, "Spokane")
+        for issue, reference_estimate, candidate_estimate in (
+            (300, 1360, 1340),
+            (600, 1330, 1380),
+        ):
+            outlook(ref, issue, [row(660, reference_estimate, "Spokane")])
+            outlook(candidate, issue, [row(660, candidate_estimate, "Spokane")])
+        audit = {
+            (3, 7, START + 750.5, START + 660, "Spokane"): (
+                "supported_clock",
+                (START + 700, START + 800, START + 975),
+            )
+        }
+        report = score(ref, candidate, DAY, DAY, movement=audit)
+
+    diagnostic = report["late_clock_sensitivity"]
+    assert diagnostic == dict(
+        target_rate_ratio=0.1,
+        all_shared_scored_decisions=2,
+        supported_before_bracket_decisions=2,
+        supported_sailings=1,
+        recorded_reference_late=1,
+        recorded_candidate_late=1,
+        conditional_target_margin_bounds=[0, 0.95],
+    )
+
+
+def test_margin_applies_strict_ten_minute_boundary_to_both_forecasts():
+    # Both forecasts change classification at the same instant. There is no
+    # intermediate state in which just one is late.
+    assert sailing_late_margin(100, 200, [(800, 800)]) == (0, 9)
+    assert sailing_late_margin(200, 300, [(800, 800)]) == (0, 0)
+    assert sailing_late_margin(100, 199.99, [(800, 800)]) == (9, 9)
+
+
+def test_invalid_supported_movement_bracket_is_rejected(tmp_path):
+    path = tmp_path / "audit.jsonl"
+    path.write_text(
+        json.dumps(
+            dict(
+                origin=3,
+                destination=7,
+                actual=750,
+                scheduled=660,
+                vessel="Spokane",
+                status="supported_clock",
+                position_clocks=[700, 730, 975],
+            )
+        )
+    )
+    with pytest.raises(ValueError, match="Invalid supported departure bracket"):
+        load_movement(path)
 
 
 def test_rejects_an_outlook_with_a_future_payload_clock():

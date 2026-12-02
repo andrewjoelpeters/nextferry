@@ -12,6 +12,7 @@ The public archive spans August 8, 2025 through March 13, 2026. The comparison c
 | Excluded for missing a current pair of space responses | 1 | 21 |
 | Excluded for missing two credible dock observations | 20 | 17 |
 | Reference could not pick a unique first boat | 24 | 19 |
+| Reference ranked a boat but the loading comparison was ineligible | 27 | 16 |
 | Eligible for the loading comparison | 15 | 14 |
 | First boat changed | 8 | 7 |
 | Changed and both future departures resolved | 0 | 0 |
@@ -26,7 +27,7 @@ Every change favored the boat with the later schedule. Six of the eight newly se
 
 - The issue time is the later of the fleet receipt and the space receipt. The immediately preceding space response must be within seven minutes of the latest, and the latest must be within 90 seconds of issue. Empty captures still count as responses. The second column allows a space response arriving up to ten seconds after the fleet poll. The final column freezes the replay at the fleet receipt.
 - The replay requires an explicit vessel source timestamp within three minutes of issue and a position near the reported dock for both exact assignments. It uses the current dock estimator and the existing [loading-order shadow](next-departure-score.md) on the two assignments. The reconstruction has no full timetable, previous ETA cache, exact published outlook, or dock-arrival memory. The historical space feed retained up to two future rows per direction and omitted display and cancellation flags. These counts describe a restricted comparison, with no estimate of production accuracy. [WSF terminal space API](https://www.wsdot.wa.gov/ferries/api/terminals/documentation/rest.html)
-- A nominal pair outcome needs a unique recorded time for each exact vessel, direction and scheduled slot, with distinct departure clocks after issue and within four hours. The optional public CSV and movement sidecar annotate changed forecasts. They do not supply scored outcomes. VesselWatch History CSV exports omit scheduled sailings with no recorded departure and print departure clocks at minute precision. [VesselWatch data notes](public-vessel-history.md)
+- A nominal pair outcome needs a unique recorded time for each exact vessel, direction and scheduled slot, with distinct departure clocks after issue and within four hours. The optional public CSV and movement sidecar annotate changed forecasts. They do not supply scored outcomes. VesselWatch History CSV exports provide minute-resolution clocks for recorded departures. Missing rows leave gaps in the schedule. [VesselWatch data notes](public-vessel-history.md)
 
 ## Reproduce
 

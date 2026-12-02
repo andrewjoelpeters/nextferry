@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from backend.replay import PT
-from scripts.audit_loading_order import compare
+from scripts.audit_loading_order import compare, departure_records
 from tests.scenarios import _vessel
 
 
@@ -117,3 +117,44 @@ def test_empty_space_capture_breaks_the_pair(dock_replay, tmp_path):
     capture("sailing_space", wall(5, 24, 1), [])
 
     assert compare(db, tmp_path)["changed"] == []
+
+
+def test_bare_slot_cannot_hide_a_competing_departure(dock_replay, tmp_path):
+    db, wall, _ = dock_replay
+    db.execute(
+        "INSERT INTO sailing_events VALUES (12, 8, ?, ?, ?)",
+        ("Relief", "2026-01-03T05:25:00", wall(5, 30).isoformat()),
+    )
+    result = compare(db, tmp_path)
+
+    assert result["counts"]["changed_without_pair_outcome"] == 1
+    assert result["counts"]["corrected"] == 0
+
+
+def test_source_clock_after_issue_cannot_make_pair_credible(dock_replay, tmp_path):
+    db, wall, capture = dock_replay
+    receipt = wall(5, 24)
+    original = tmp_path / "vessels_20260103_052400.jsonl"
+    vessels = [json.loads(row) for row in original.read_text().splitlines()]
+    vessels[0]["TimeStamp"] = (receipt + timedelta(milliseconds=500)).isoformat()
+    capture("vessels", receipt, vessels)
+    capture("sailing_space", receipt, [])
+
+    result = compare(db, tmp_path, strict_fleet_cutoff=True)
+
+    assert result["counts"]["missing_credible_dock_pair"] == 1
+    assert result["counts"]["reference_with_pair_outcome"] == 0
+
+
+def test_repeated_hour_slot_cannot_certify_either_fold(dock_replay):
+    db, _, _ = dock_replay
+    db.execute(
+        "INSERT INTO sailing_events VALUES (12, 8, ?, ?, ?)",
+        ("Spokane", "2025-11-02T01:25:00", "2025-11-02T01:33:00-07:00"),
+    )
+
+    records = departure_records(db)
+
+    for fold in (0, 1):
+        slot = datetime(2025, 11, 2, 1, 25, tzinfo=PT, fold=fold)
+        assert records[12, 8, slot.timestamp()] == {("Spokane", None)}

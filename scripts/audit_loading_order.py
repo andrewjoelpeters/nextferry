@@ -16,7 +16,7 @@ from backend.serializers import DirectionalSailing, Vessel
 from scripts.audit_departure_movement import epoch
 from scripts.audit_docked_departures import distance_metres
 from scripts.compare_departure_history import read_exports
-from scripts.score_next_departure import first_forecast, load_movement
+from scripts.score_next_departure import first_forecast, load_movement, possible_epochs
 
 DOCK_POLLS = """
 WITH docked AS (
@@ -86,7 +86,8 @@ def docked_pair(directory, received, direction, issue):
     if len(pair) != 2 or not all(
         v.timestamp
         and v.timestamp.utcoffset() is not None
-        and issue - 180 <= v.timestamp.timestamp() < received + 1
+        and issue - 180 <= v.timestamp.timestamp() <= issue
+        and v.timestamp.timestamp() < received + 1
         and v.latitude is not None
         and v.longitude is not None
         and distance_metres(v.latitude, v.longitude, direction[0]) <= 500
@@ -179,16 +180,25 @@ def comparison_frames(pair, estimates, direction, issue, previous, current, spac
     return frames
 
 
-def compare(db, directory, exports=(), movement=None, *, strict_fleet_cutoff=False):
-    captures = space_captures(directory)
-    stamps = sorted(captures)
+def departure_records(db):
     events = defaultdict(set)
     for a, b, name, scheduled, actual in db.execute("""
         SELECT departing_terminal_id, arriving_terminal_id, vessel_name,
                scheduled_departure, actual_departure FROM sailing_events
     """):
-        if (slot := epoch(scheduled)) is not None:
-            events[a, b, slot].add((name, epoch(actual)))
+        if scheduled:
+            slots = possible_epochs(scheduled)
+            # A bare repeated-hour slot cannot certify a match in either fold.
+            clock = epoch(actual) if len(slots) == 1 else None
+            for slot in slots:
+                events[a, b, slot].add((name, clock))
+    return events
+
+
+def compare(db, directory, exports=(), movement=None, *, strict_fleet_cutoff=False):
+    captures = space_captures(directory)
+    stamps = sorted(captures)
+    events = departure_records(db)
     counts = Counter()
     changed = []
     export_cache = {}
@@ -230,6 +240,9 @@ def compare(db, directory, exports=(), movement=None, *, strict_fleet_cutoff=Fal
         )
         counts["unrankable_reference"] += reference is None
         counts["loading_eligible"] += signals["loading_order_eligible"]
+        counts["ranked_without_loading_comparison"] += (
+            reference is not None and not signals["loading_order_eligible"]
+        )
         resolved = []
         details = []
         for row in frames[issue]:

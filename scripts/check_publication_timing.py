@@ -8,7 +8,7 @@ from datetime import datetime
 import requests
 
 
-def fetch(base, name):
+def fetch(base, name, *, expected=dict):
     started = time.time()
     result = {"started": started, "data": None}
     try:
@@ -25,8 +25,8 @@ def fetch(base, name):
             etag = response.headers.get("ETag")
             uploaded_at = response.headers.get("X-NextFerry-Uploaded-At")
         data = json.loads(body)
-        if not isinstance(data, dict):
-            raise ValueError("Expected a JSON object")
+        if not isinstance(data, expected):
+            raise ValueError(f"Unexpected JSON shape for {name}")
         result.update(etag=etag, uploaded_at=uploaded_at, data=data)
     except (requests.RequestException, OSError, ValueError) as exc:
         result["error"] = type(exc).__name__

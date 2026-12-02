@@ -110,6 +110,19 @@ def test_an_unknown_underway_competitor_blocks_an_omitted_earlier_sailing():
     assert kingston(score(polls))["truth"]["status"] == "possible_unobserved_competitor"
 
 
+def test_first_underway_report_after_the_known_departure_cannot_exclude_a_rival():
+    polls = reversal(missing=True)
+    first = polls[0]["outlook"]["data"]
+    first["sailings"] = first["sailings"][1:]
+    polls[-1]["fleet"]["data"].append(dict(vessel("A", 720, None, 1040), AtDock=False))
+
+    assert kingston(score(polls))["truth"]["status"] == "possible_unobserved_competitor"
+
+    # A later docked position proves this rival was still there after B left.
+    polls.insert(-1, poll(1020, 1025, [], [vessel("A", 720, None, 1015)]))
+    assert kingston(score(polls))["truth"]["status"] == "observed_next"
+
+
 def test_explicitly_cancelled_timetable_slot_does_not_require_a_departure_clock():
     polls = reversal(missing=True)
     first = polls[0]["outlook"]["data"]

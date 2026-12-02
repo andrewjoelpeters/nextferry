@@ -60,7 +60,7 @@ def public_boards(polls):
 def departure_clocks(polls):
     events = defaultdict(set)
     owners = defaultdict(set)
-    underway = defaultdict(set)
+    positions = defaultdict(lambda: defaultdict(set))
     slots_by_departure = defaultdict(set)
     for poll in polls:
         fleet = poll["fleet"]
@@ -72,7 +72,7 @@ def departure_clocks(polls):
                 any(type(terminal) is not int for terminal in direction)
                 or direction not in TRACKED_DIRECTIONS
                 or row.get("InService") is not True
-                or row.get("AtDock") is not False
+                or type(row.get("AtDock")) is not bool
                 or type(row.get("VesselID")) is not int
                 or not isinstance(row.get("VesselName"), str)
                 or not row.get("VesselName")
@@ -82,7 +82,10 @@ def departure_clocks(polls):
             if scheduled is None:
                 continue
             slot = *direction, int(scheduled)
-            owners[slot].add((row["VesselID"], row["VesselName"]))
+            identity = row["VesselID"], row["VesselName"]
+            docked = row["AtDock"]
+            if not docked:
+                owners[slot].add(identity)
             actual = epoch(row.get("LeftDock"))
             observed = epoch(row.get("TimeStamp"))
             if (
@@ -90,15 +93,15 @@ def departure_clocks(polls):
                 or not 0 <= fleet["received"] - observed <= MAX_POSITION_AGE
             ):
                 continue
-            underway[slot].add(observed)
-            if actual is not None and actual <= observed:
+            positions[slot][identity].add((observed, docked))
+            if not docked and actual is not None and actual <= observed:
                 events[slot].add((row["VesselName"], actual))
                 slots_by_departure[row["VesselID"], actual].add(slot)
     conflicts = {slot for slot, identities in owners.items() if len(identities) > 1}
     for slots in slots_by_departure.values():
         if len(slots) > 1:
             conflicts.update(slots)
-    return events, conflicts, underway
+    return events, conflicts, positions
 
 
 def reported_count(row):

@@ -52,7 +52,7 @@ def first_forecast(rows, clock):
     }
 
 
-def competing_slots(direction, minute, rows, schedule, underway):
+def competing_slots(direction, minute, rows, schedule, positions):
     rivals = {
         slot: slot[2]
         for slot in schedule
@@ -63,12 +63,26 @@ def competing_slots(direction, minute, rows, schedule, underway):
         estimate = row.get("departure")
         rankable = min(row["scheduled"], estimate) if type(estimate) is int else minute
         rivals[slot] = min(rivals.get(slot, rankable), rankable)
-    for slot, stamps in underway.items():
-        if slot[:2] == direction:
-            first = min((stamp for stamp in stamps if stamp >= minute), default=None)
-            if first is not None:
-                rankable = max(first, slot[2])
-                rivals[slot] = min(rivals.get(slot, rankable), rankable)
+    for slot, vessels in positions.items():
+        if slot[:2] != direction:
+            continue
+        for samples in vessels.values():
+            first_underway = min(
+                (stamp for stamp, docked in samples if not docked and stamp >= minute),
+                default=None,
+            )
+            if first_underway is None:
+                continue
+            # An underway observation gives an upper bound on when it left.
+            last_docked = max(
+                (
+                    stamp
+                    for stamp, docked in samples
+                    if docked and stamp < first_underway
+                ),
+                default=minute,
+            )
+            rivals[slot] = min(rivals.get(slot, last_docked), last_docked)
     return rivals
 
 
@@ -172,7 +186,7 @@ def summarize(rows):
 def score(polls):
     boards = list(public_boards(polls))
     times = [board[0] for board in boards]
-    operations, conflicts, underway = departure_clocks(polls)
+    operations, conflicts, positions = departure_clocks(polls)
     by_direction = defaultdict(list)
     for slot, events in operations.items():
         by_direction[slot[:2]].extend(
@@ -222,7 +236,7 @@ def score(polls):
                     "truth": observed_next(
                         direction,
                         minute,
-                        competing_slots(direction, minute, rows, schedule, underway),
+                        competing_slots(direction, minute, rows, schedule, positions),
                         departures,
                         operations,
                         conflicts,

@@ -51,6 +51,24 @@ def init_db():
                 PRIMARY KEY(origin,destination,scheduled,vessel,observed)
             ) WITHOUT ROWID;
 
+            CREATE TABLE IF NOT EXISTS outlook_clocks (
+                observed INTEGER PRIMARY KEY,
+                generated REAL NOT NULL,
+                space_received REAL
+            ) WITHOUT ROWID;
+
+            CREATE TABLE IF NOT EXISTS delay_fill_shadow (
+                observed INTEGER NOT NULL,
+                origin INTEGER NOT NULL, destination INTEGER NOT NULL,
+                scheduled INTEGER NOT NULL, vessel TEXT NOT NULL, version TEXT NOT NULL,
+                generated REAL NOT NULL,
+                space_received REAL NOT NULL, fleet_received REAL NOT NULL,
+                forecast_state TEXT NOT NULL, widened_state TEXT NOT NULL,
+                calendar REAL NOT NULL, space_trend REAL NOT NULL, vessel_risk REAL NOT NULL,
+                phase TEXT NOT NULL, additional_minutes REAL, inputs TEXT NOT NULL,
+                PRIMARY KEY(observed,origin,destination,scheduled,vessel,version)
+            ) WITHOUT ROWID;
+
             CREATE TABLE IF NOT EXISTS drive_on_history (
                 origin INTEGER, destination INTEGER, scheduled INTEGER, vessel TEXT,
                 observed INTEGER, departure INTEGER, remaining INTEGER, capacity INTEGER,
@@ -80,8 +98,26 @@ def init_db():
                 eta TEXT,
                 scheduled_departure TEXT,
                 vessel_position_num INTEGER,
+                position_reported_at TEXT,
+                position_received_at TEXT,
                 UNIQUE(collected_at, vessel_id)
             );
+
+            CREATE TABLE IF NOT EXISTS departure_positions (
+                poll_minute INTEGER NOT NULL,
+                vessel_id INTEGER NOT NULL,
+                received_at REAL NOT NULL,
+                ambiguous INTEGER NOT NULL,
+                reported_at REAL,
+                origin INTEGER,
+                destination INTEGER,
+                scheduled REAL,
+                left_dock REAL,
+                at_dock INTEGER,
+                latitude REAL,
+                longitude REAL,
+                PRIMARY KEY(poll_minute, vessel_id)
+            ) WITHOUT ROWID;
 
             CREATE TABLE IF NOT EXISTS sailing_events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -155,6 +191,15 @@ def init_db():
                 ON page_views(visitor_hash, timestamp);
             """
         )
+        # Hold the write lock across the schema check so two startups can migrate
+        # a collector database safely.
+        conn.execute("BEGIN IMMEDIATE")
+        columns = {
+            row[1] for row in conn.execute("PRAGMA table_info(vessel_snapshots)")
+        }
+        for column in ("position_reported_at", "position_received_at"):
+            if column not in columns:
+                conn.execute(f"ALTER TABLE vessel_snapshots ADD COLUMN {column} TEXT")
         conn.commit()
         logger.info(f"Database initialized at {get_db_path()}")
     finally:
@@ -222,7 +267,7 @@ def insert_vessel_snapshot(
 
 
 def insert_vessel_snapshots_batch(snapshots: list):
-    """Insert multiple vessel snapshots in one transaction."""
+    """Insert snapshots, with null clocks for legacy 18-column tuples."""
     conn = get_connection()
     try:
         conn.executemany(
@@ -233,10 +278,11 @@ def insert_vessel_snapshots_batch(snapshots: list):
                 arriving_terminal_id, arriving_terminal_name,
                 latitude, longitude, speed, heading,
                 in_service, at_dock, left_dock, eta,
-                scheduled_departure, vessel_position_num
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                scheduled_departure, vessel_position_num, position_reported_at,
+                position_received_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            snapshots,
+            ((*row, None, None) if len(row) == 18 else row for row in snapshots),
         )
         conn.commit()
         logger.info(f"Inserted {conn.total_changes} vessel snapshots")

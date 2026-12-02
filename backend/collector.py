@@ -36,6 +36,8 @@ from .data_collector import (
     store_vessels_to_db,
 )
 from .database import extract_sailing_events, get_connection, get_db_path, init_db
+from .delay_fill_shadow import record_delay_fill
+from .departure_positions import record_departure_positions
 from .display_processing import process_routes_for_display
 from .drive_on import build_outlook, record_outlook, save_replay
 from .drive_on_evaluation import daily_report
@@ -44,8 +46,9 @@ from .next_sailings import get_next_sailings, get_vessels_with_delays
 from .queue_cameras import archive_cameras
 from .replay import PT, activate_replay, current_time, get_replay_time
 from .sailing_space import build_sailing_space_lookup
+from .service_post_history import archive_service_posts
 from .timetable import build_week, timetable_rows
-from .wsdot_client import get_sailing_space, get_schedule_today
+from .wsdot_client import get_sailing_space, get_schedule_today, get_vessel_positions
 
 logger = logging.getLogger(__name__)
 
@@ -112,22 +115,38 @@ def poll_interval(now, vessels, schedules_by_route, schedule_requested_at):
 
 
 def collect_once(*, persist_history: bool = True) -> dict[str, Any]:
-    artifacts, _, history_written = _collect_cycle(persist_history)
+    artifacts, _, history_written, _ = _collect_cycle(
+        persist_history,
+        persist_departure_positions=persist_history and get_replay_time() is None,
+    )
     if history_written:
         extract_sailing_events()
     return artifacts
 
 
-def _collect_cycle(persist_history, interval_override=None):
+def _collect_cycle(
+    persist_history, interval_override=None, *, persist_departure_positions=False
+):
     """Fetch WSDOT data and build the live artifacts.
 
     Raises if vessel or sailing data cannot be fetched so the caller can keep
     serving the previous R2 objects instead of publishing a broken snapshot.
     """
-    vessels = get_vessels_with_delays()
+    positions = get_vessel_positions()
+    vessel_received_at = current_time()
+    if persist_departure_positions:
+        try:
+            with closing(get_connection()) as conn, conn:
+                conn.execute("PRAGMA busy_timeout=100")
+                record_departure_positions(conn, positions, vessel_received_at)
+        except Exception:
+            logger.exception("Failed to archive departure positions")
+    vessels = get_vessels_with_delays(positions)
 
+    space_received_at = None
     try:
         terminals = get_sailing_space()
+        space_received_at = current_time().timestamp()
     except Exception as e:
         logger.warning(f"Failed to fetch sailing space: {e}")
         terminals = []
@@ -136,7 +155,9 @@ def _collect_cycle(persist_history, interval_override=None):
     schedule_requested_at = current_time()
     schedules = {r["route_id"]: get_schedule_today(r["route_id"]) for r in ROUTES}
     routes_data = get_next_sailings(
-        vessel_positions=vessels, schedules_by_route=schedules
+        vessel_positions=vessels,
+        schedules_by_route=schedules,
+        vessel_received_at=vessel_received_at,
     )
     generated_at = current_time()
     last_updated = generated_at.strftime("%I:%M:%S %p").lstrip("0")
@@ -165,7 +186,7 @@ def _collect_cycle(persist_history, interval_override=None):
     history_written = False
     if persist_history:
         try:
-            store_vessels_to_db(vessels)
+            store_vessels_to_db(vessels, received_at=vessel_received_at)
             if terminals:
                 flattened = flatten_sailing_space(terminals)
                 store_sailing_space_to_db(next_two_departures_per_route(flattened))
@@ -211,6 +232,12 @@ def _collect_cycle(persist_history, interval_override=None):
         artifacts,
         interval,
         history_written,
+        (
+            positions,
+            vessel_received_at.timestamp(),
+            space_received_at,
+            generated_at.timestamp(),
+        ),
     )
 
 
@@ -381,6 +408,7 @@ def main(argv: list[str] | None = None) -> None:
         for collect, filename in [
             (archive_bulletins, "wsf-bulletins.db"),
             (archive_cameras, "kingston-cameras.db"),
+            (archive_service_posts, "wsf-service-posts.db"),
         ]:
             try:
                 collect(directory / filename)
@@ -430,8 +458,13 @@ def main(argv: list[str] | None = None) -> None:
         if timetable_job is None and started >= next_timetable and not args.once:
             timetable_job = timetable_executor.submit(publish_week)
         try:
-            artifacts, suggested_interval, history_written = _collect_cycle(
-                not args.no_history and started >= next_history, args.interval
+            artifacts, suggested_interval, history_written, delay_inputs = (
+                _collect_cycle(
+                    not args.no_history and started >= next_history,
+                    args.interval,
+                    persist_departure_positions=not args.no_history
+                    and not scenario_path,
+                )
             )
             if history_written:
                 next_history = started + HISTORY_SECONDS
@@ -458,6 +491,34 @@ def main(argv: list[str] | None = None) -> None:
                     outlook = artifacts["outlook.json"]
                     record_outlook(conn, outlook["sailings"])
                     save_replay(conn, "outlook", outlook["now"], outlook)
+                    conn.execute(
+                        "DELETE FROM delay_fill_shadow WHERE observed=?",
+                        (outlook["now"],),
+                    )
+                    if scenario_path:
+                        conn.execute(
+                            "DELETE FROM outlook_clocks WHERE observed=?",
+                            (outlook["now"],),
+                        )
+                    else:
+                        _, _, space_received, generated = delay_inputs
+                        conn.execute(
+                            "INSERT OR REPLACE INTO outlook_clocks VALUES (?,?,?)",
+                            (outlook["now"], generated, space_received),
+                        )
+                        conn.execute(
+                            """DELETE FROM outlook_clocks WHERE observed < (
+                                SELECT MIN(observed) FROM drive_on_replays WHERE artifact='outlook'
+                            )""",
+                        )
+                        conn.execute("SAVEPOINT delay_fill")
+                        try:
+                            record_delay_fill(conn, outlook["sailings"], *delay_inputs)
+                        except Exception:
+                            conn.execute("ROLLBACK TO delay_fill")
+                            logger.exception("Vessel-aware fill shadow log failed")
+                        finally:
+                            conn.execute("RELEASE delay_fill")
             if history_written:
                 try:
                     extract_sailing_events()

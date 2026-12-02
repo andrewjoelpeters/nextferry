@@ -1,6 +1,6 @@
 import logging
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from math import ceil, floor
 from typing import Literal
@@ -9,12 +9,14 @@ from zoneinfo import ZoneInfo
 from backend.config import CROSSING_TIME_MINUTES, ROUTES
 
 from .database import get_docked_since
+from .inbound_position import arrival_ceiling
 from .replay import PT, current_time
 from .serializers import (
     DirectionalSailing,
     DirectionalSchedule,
     EtaBoundedTrace,
     FlatPropagationTrace,
+    PositionEtaShadow,
     RawDirectionalSchedule,
     RouteSchedule,
     Vessel,
@@ -84,16 +86,19 @@ def get_cached_delay(vessel: Vessel) -> timedelta | None:
     return None
 
 
-def get_vessels_with_delays():
-    vessel_positions = get_vessel_positions()
+def get_vessels_with_delays(vessel_positions=None):
+    if vessel_positions is None:
+        vessel_positions = get_vessel_positions()
     now = current_time()
     for v in vessel_positions:
         vessel_delay = (
-            v.left_dock - v.scheduled_departure
+            timedelta(
+                seconds=v.left_dock.timestamp() - v.scheduled_departure.timestamp()
+            )
             if not v.at_dock
             and v.scheduled_departure
             and v.left_dock
-            and v.left_dock <= now
+            and v.left_dock.timestamp() <= now.timestamp()
             else None
         )
         if vessel_delay is not None:
@@ -184,6 +189,21 @@ def get_route_schedule_by_boat(
 _TURNAROUND_FLOOR = {"sea-bi": 9.3, "ed-king": 14.8}  # p10: fastest 10%
 _TURNAROUND_CEILING = {"sea-bi": 22.0, "ed-king": 26.0}  # p75
 _CEILING_THRESHOLD = 4  # boats recover from ≤4 min delays
+_ETA_FALLBACK_RESERVE_MINUTES = 6
+
+
+def _inbound_eta_fallback(reported, left, now, route):
+    """Reject an extreme ETA even after an observed crossing runs long."""
+    if left is None:
+        return None
+    usual = 60 * CROSSING_TIME_MINUTES[route]
+    departed = left.timestamp()
+    expected = max(departed + usual, now.timestamp())
+    if departed <= now.timestamp() and reported.timestamp() > expected + usual:
+        return datetime.fromtimestamp(
+            expected + 60 * _ETA_FALLBACK_RESERVE_MINUTES, left.tzinfo
+        )
+    return None
 
 
 def predict_eta_bounded_delay(
@@ -206,17 +226,26 @@ def predict_eta_bounded_delay(
     p75 = _TURNAROUND_CEILING.get(route_abbrev)
     if p10 is None or p75 is None:
         return None
+    # Use elapsed time for arithmetic across the repeated Pacific hour.
+    eta_clock = eta.astimezone(UTC) if eta.tzinfo else eta
+    schedule_clock = (
+        scheduled_departure.astimezone(UTC)
+        if scheduled_departure.tzinfo
+        else scheduled_departure
+    )
 
     # Predictions are published in whole minutes. Rounding a minimum down
     # would send riders an estimate earlier than the turnaround model permits.
     floor_delay = max(
         0,
-        ceil((eta + timedelta(minutes=p10) - scheduled_departure).total_seconds() / 60),
+        ceil(
+            (eta_clock + timedelta(minutes=p10) - schedule_clock).total_seconds() / 60
+        ),
     )
     ceiling_delay = max(
         0,
         floor(
-            (eta + timedelta(minutes=p75) - scheduled_departure).total_seconds() / 60
+            (eta_clock + timedelta(minutes=p75) - schedule_clock).total_seconds() / 60
         ),
     )
     delay_minutes = round(current_delay_minutes)
@@ -229,14 +258,15 @@ def predict_eta_bounded_delay(
         delay_minutes = max(floor_delay, ceiling_delay)
         turnaround_used, turnaround_source = p75, "p75_ceiling"
     else:
-        projected = scheduled_departure + timedelta(minutes=delay_minutes)
-        turnaround_used = (projected - eta).total_seconds() / 60
+        projected = schedule_clock + timedelta(minutes=delay_minutes)
+        turnaround_used = (projected - eta_clock).total_seconds() / 60
         turnaround_source = (
             "scheduled"
             if arrival_source == "estimated_crossing" and not delay_minutes
             else "observed_delay"
         )
 
+    predicted = schedule_clock + timedelta(minutes=delay_minutes)
     return EtaBoundedTrace(
         current_delay_minutes=current_delay_minutes,
         predicted_arrival=eta,
@@ -244,7 +274,9 @@ def predict_eta_bounded_delay(
         arriving_terminal_name=arriving_terminal_name,
         turnaround_minutes=turnaround_used,
         turnaround_source=turnaround_source,
-        predicted_departure=scheduled_departure + timedelta(minutes=delay_minutes),
+        predicted_departure=predicted.astimezone(scheduled_departure.tzinfo)
+        if scheduled_departure.tzinfo
+        else predicted,
         delay_minutes=delay_minutes,
     )
 
@@ -283,21 +315,34 @@ def propigate_delays(
 # ---------------------------------------------------------------------------
 
 
-def _predict_return(previous, following, route, now):
+def _predict_return(
+    previous, following, route, now, vessel=None, vessel_received_at=None
+):
     """Predict the next turn from the preceding trip's departure and crossing."""
     delay = previous.delay_in_minutes or 0
-    departure = previous.scheduled_departure + timedelta(minutes=delay)
+    departure = datetime.fromtimestamp(
+        previous.scheduled_departure.timestamp() + delay * 60,
+        previous.scheduled_departure.tzinfo,
+    )
     if previous.vessel_at_dock:
-        departure = max(departure, now)
+        departure = max(departure, now, key=datetime.timestamp)
     elif previous.vessel_left_dock:
         departure = previous.vessel_left_dock
     crossing = (
-        previous.scheduled_arrival - previous.scheduled_departure
+        timedelta(
+            seconds=previous.scheduled_arrival.timestamp()
+            - previous.scheduled_departure.timestamp()
+        )
         if previous.scheduled_arrival
-        and previous.scheduled_arrival > previous.scheduled_departure
+        and previous.scheduled_arrival.timestamp()
+        > previous.scheduled_departure.timestamp()
         else timedelta(minutes=CROSSING_TIME_MINUTES[route])
     )
-    eta, source = departure + crossing, "estimated_crossing"
+    eta = datetime.fromtimestamp(
+        departure.timestamp() + crossing.total_seconds(), departure.tzinfo
+    )
+    source = "estimated_crossing"
+    rejected_wsdot_eta = None
 
     # Only the actual trip's immediate return can refer to the live vessel.
     live = previous.vessel_at_dock is not None
@@ -317,13 +362,21 @@ def _predict_return(previous, following, route, now):
             following.inbound_vessel_left_dock = previous.vessel_left_dock
             if (
                 previous.vessel_eta
-                and previous.vessel_eta >= now
-                and previous.vessel_eta > departure
+                and previous.vessel_eta.timestamp() >= now.timestamp()
+                and previous.vessel_eta.timestamp() > departure.timestamp()
             ):
-                eta, source = previous.vessel_eta, "wsdot_eta"
-                following.inbound_vessel_eta = eta
+                fallback = _inbound_eta_fallback(
+                    previous.vessel_eta, previous.vessel_left_dock, now, route
+                )
+                if fallback is None:
+                    eta, source = previous.vessel_eta, "wsdot_eta"
+                    following.inbound_vessel_eta = eta
+                else:
+                    eta = fallback
+                    rejected_wsdot_eta = previous.vessel_eta
+                    following.inbound_vessel_eta = None
             else:
-                eta = max(eta, now)
+                eta = max(eta, now, key=datetime.timestamp)
 
     trace = predict_eta_bounded_delay(
         delay,
@@ -334,13 +387,50 @@ def _predict_return(previous, following, route, now):
         arrival_source=source,
     )
     if trace:
+        trace.rejected_wsdot_eta = rejected_wsdot_eta
+        if (
+            vessel
+            and vessel.timestamp
+            and vessel.timestamp.utcoffset() is not None
+            and source == "wsdot_eta"
+        ):
+            ceiling = arrival_ceiling(
+                (previous.departing_terminal_id, previous.arriving_terminal_id),
+                (vessel.latitude, vessel.longitude),
+                vessel.speed,
+                vessel.timestamp.timestamp(),
+                previous.vessel_left_dock.timestamp()
+                if previous.vessel_left_dock
+                else None,
+                vessel_received_at.timestamp()
+                if vessel_received_at is not None
+                else None,
+                now.timestamp(),
+                CROSSING_TIME_MINUTES[route] * 60,
+            )
+            if ceiling is not None and ceiling < eta.timestamp():
+                alternate = predict_eta_bounded_delay(
+                    delay,
+                    datetime.fromtimestamp(ceiling, UTC),
+                    following.scheduled_departure,
+                    route,
+                    arrival_source="estimated_crossing",
+                )
+                if alternate and alternate.delay_minutes < trace.delay_minutes:
+                    trace.position_eta_shadow = PositionEtaShadow(
+                        reported_at=vessel.timestamp,
+                        arrival=alternate.predicted_arrival,
+                        departure=alternate.predicted_departure,
+                    )
         following.delay_in_minutes = trace.delay_minutes
         following.prediction_trace = trace
-        if live and (previous.vessel_at_dock or source == "wsdot_eta"):
+        if live and (
+            previous.vessel_at_dock or source == "wsdot_eta" or rejected_wsdot_eta
+        ):
             following.inbound_prediction_trace = trace
 
 
-def _predict_assigned_sailings(sailings, vessel):
+def _predict_assigned_sailings(sailings, vessel, vessel_received_at=None):
     """Attach telemetry only to its assigned trip and immediate return.
 
     Subsequent, contiguous trips can inherit a timing constraint. Each trip's
@@ -374,7 +464,9 @@ def _predict_assigned_sailings(sailings, vessel):
     current.vessel_at_dock = vessel.at_dock
     current.vessel_left_dock = (
         vessel.left_dock
-        if current.departed and vessel.left_dock and vessel.left_dock <= now
+        if current.departed
+        and vessel.left_dock
+        and vessel.left_dock.timestamp() <= now.timestamp()
         else None
     )
     current.vessel_eta = vessel.eta
@@ -400,26 +492,38 @@ def _predict_assigned_sailings(sailings, vessel):
                 or previous.arriving_terminal_id != following.departing_terminal_id
                 or previous.departing_terminal_id != following.arriving_terminal_id
                 or not following.scheduled_departure
-                or following.scheduled_departure <= previous.scheduled_departure
+                or following.scheduled_departure.timestamp()
+                <= previous.scheduled_departure.timestamp()
                 or (
                     previous.scheduled_arrival
-                    and previous.scheduled_arrival > following.scheduled_departure
+                    and previous.scheduled_arrival.timestamp()
+                    > following.scheduled_departure.timestamp()
                 )
                 or _delay_service_day(previous.scheduled_departure)
                 != _delay_service_day(following.scheduled_departure)
             ):
                 break
-            _predict_return(previous, following, route, now)
+            _predict_return(
+                previous,
+                following,
+                route,
+                now,
+                vessel if previous is current else None,
+                vessel_received_at,
+            )
 
     if current.departed:
         last_departure = current.vessel_left_dock or current.scheduled_departure
-        if not timedelta(0) <= now - last_departure <= timedelta(minutes=30):
+        if not 0 <= now.timestamp() - last_departure.timestamp() <= 1800:
             return trips[1:]
     return trips
 
 
 def get_next_sailings_by_boat(
-    schedule_by_boat: dict[int, list[DirectionalSailing]], route_vessels: list[Vessel]
+    schedule_by_boat: dict[int, list[DirectionalSailing]],
+    route_vessels: list[Vessel],
+    *,
+    vessel_received_at=None,
 ) -> dict[int, list[DirectionalSailing]]:
     # A relief handoff can briefly put two active boats in the same position.
     # Feed ordering cannot tell us which one owns the schedule.
@@ -434,7 +538,7 @@ def get_next_sailings_by_boat(
 
     for position_num, sailings in schedule_by_boat.items():
         vessel = vessels_by_position.get(position_num)
-        next_sailings = _predict_assigned_sailings(sailings, vessel)
+        next_sailings = _predict_assigned_sailings(sailings, vessel, vessel_received_at)
 
         # Populate debug predictions from sailing traces for this vessel
         if vessel:
@@ -502,13 +606,15 @@ def get_directional_schedules(
 
 
 def get_next_sailings_for_route(
-    vessel_positions, route_config, route_schedule=None
+    vessel_positions, route_config, route_schedule=None, *, vessel_received_at=None
 ) -> list[DirectionalSailing]:
     if route_schedule is None:
         route_schedule = get_schedule_today(route_config["route_id"])
     route_vessels = get_route_vessels(vessel_positions, route_config)
     schedule_by_boat = get_route_schedule_by_boat(route_schedule)
-    next_sailings_by_boat = get_next_sailings_by_boat(schedule_by_boat, route_vessels)
+    next_sailings_by_boat = get_next_sailings_by_boat(
+        schedule_by_boat, route_vessels, vessel_received_at=vessel_received_at
+    )
     directional_sailings = get_directional_schedules(next_sailings_by_boat)
     for direction in directional_sailings:
         logger.info(
@@ -520,6 +626,8 @@ def get_next_sailings_for_route(
 def get_next_sailings(
     vessel_positions: list[Vessel] | None = None,
     schedules_by_route=None,
+    *,
+    vessel_received_at=None,
 ) -> list[RouteSchedule]:
     _last_predictions.clear()
     if vessel_positions is None:
@@ -532,6 +640,7 @@ def get_next_sailings(
             schedules_by_route[route["route_id"]]
             if schedules_by_route is not None
             else None,
+            vessel_received_at=vessel_received_at,
         )
         all_next_sailings.append(
             RouteSchedule(

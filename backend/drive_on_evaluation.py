@@ -45,6 +45,28 @@ def fill_bracket(rows, issue, first_zero, capacity):
     return None
 
 
+def departure_records(db, since, until, archive_received_before):
+    if archive_received_before is not None:
+        return db.execute(
+            """SELECT DISTINCT departing_terminal_id,arriving_terminal_id,
+                      unixepoch(scheduled_departure),vessel_name,unixepoch(left_dock)
+               FROM vessel_snapshots
+               WHERE in_service=1 AND at_dock=0
+                 AND julianday(left_dock)<=julianday(collected_at)
+                 AND unixepoch(collected_at)<?
+                 AND unixepoch(scheduled_departure)>=? AND unixepoch(scheduled_departure)<?""",
+            (archive_received_before, since or 0, until or 2**62),
+        )
+    records = db.execute(
+        "SELECT departing_terminal_id,arriving_terminal_id,scheduled_departure,vessel_name,actual_departure FROM sailing_events WHERE scheduled_departure>=? AND scheduled_departure<?",
+        (
+            datetime.fromtimestamp(since, PT).isoformat() if since else "",
+            datetime.fromtimestamp(until, PT).isoformat() if until else "9999",
+        ),
+    )
+    return ((a, b, epoch(d), v, epoch(t)) for a, b, d, v, t in records if d and t)
+
+
 def score(
     db,
     lead=15,
@@ -54,19 +76,15 @@ def score(
     *,
     outlooks=None,
     fill_cases=None,
+    archive_received_before=None,
 ):
     events = {}
     conflicting_events = set()
-    for a, b, d, v, t in db.execute(
-        "SELECT departing_terminal_id,arriving_terminal_id,scheduled_departure,vessel_name,actual_departure FROM sailing_events WHERE scheduled_departure>=? AND scheduled_departure<?",
-        (
-            datetime.fromtimestamp(since, PT).isoformat() if since else "",
-            datetime.fromtimestamp(until, PT).isoformat() if until else "9999",
-        ),
+    for a, b, d, v, actual in departure_records(
+        db, since, until, archive_received_before
     ):
-        if (a, b) in PAIRS and t and d:
-            key = (a, b, epoch(d), v)
-            actual = epoch(t)
+        if (a, b) in PAIRS:
+            key = (a, b, d, v)
             if key in events and events[key] != actual:
                 conflicting_events.add(key)
             events[key] = actual
@@ -92,6 +110,11 @@ def score(
                 and (until is None or epoch(d) < until)
             ):
                 key, stamp = (a, b, epoch(d)), epoch(t)
+                if (
+                    archive_received_before is not None
+                    and stamp >= archive_received_before
+                ):
+                    continue
                 if n is None or not c or not 0 <= n <= c:
                     invalid_archive[key].add(stamp)
                     continue

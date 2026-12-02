@@ -21,7 +21,7 @@ def epoch(day):
     return int(datetime.combine(day, datetime.min.time(), PT).timestamp())
 
 
-def read(path, lead, first=None, until=None, *, published=False):
+def read(path, lead, first=None, until=None, *, published=False, received_before=None):
     cases = []
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         if published:
@@ -30,7 +30,15 @@ def read(path, lead, first=None, until=None, *, published=False):
                 db, lead, first, "published", until, outlooks=outlooks, fill_cases=cases
             )
         else:
-            counts = score(db, lead, first, "archive", until, fill_cases=cases)
+            counts = score(
+                db,
+                lead,
+                first,
+                "archive",
+                until,
+                fill_cases=cases,
+                archive_received_before=received_before,
+            )
     return counts, cases
 
 
@@ -97,9 +105,9 @@ def compare(archive, summer, train_until, winter_from, summer_from, published=No
     if published is not None:
         blocks.append(("published", *published, None, True))
     for lead in LEADS:
-        _, training = read(archive, lead, until=train_until)
-        # A late departure in the training schedule can finish after the split.
-        training = [case for case in training if case[-1] < train_until]
+        _, training = read(
+            archive, lead, until=train_until, received_before=train_until
+        )
         if len(training) < 40:
             raise ValueError(f"Need 40 bracketed training cases at {lead} minutes")
         symmetric, asymmetric, by_horizon = learned_offsets(training)

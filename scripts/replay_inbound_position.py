@@ -71,25 +71,28 @@ def legacy_positions(db):
 
 
 def movement_windows(path):
-    windows = {}
+    evidence = {}
     with path.open() as stream:
         for row in map(json.loads, stream):
-            if row["status"] != "supported_clock":
-                continue
             key = tuple(
                 row[name]
                 for name in ("origin", "destination", "scheduled", "vessel", "actual")
             )
-            lower, upper, confirm = row["position_clocks"]
-            if (
-                not all(isfinite(t) for t in (lower, upper, confirm))
-                or not lower <= row["actual"] <= upper < confirm
+            status, clocks = row["status"], tuple(row["position_clocks"])
+            if status == "supported_clock" and (
+                len(clocks) != 3
+                or not all(isfinite(t) for t in clocks)
+                or not clocks[0] <= row["actual"] <= clocks[1] < clocks[2]
             ):
                 raise ValueError(f"Invalid supported departure window for {key}")
-            if key in windows and windows[key] != (lower, upper):
-                raise ValueError(f"Conflicting supported departure windows for {key}")
-            windows[key] = lower, upper
-    return windows
+            if key in evidence and evidence[key] != (status, clocks):
+                raise ValueError(f"Conflicting departure movement evidence for {key}")
+            evidence[key] = status, clocks
+    return {
+        key: clocks[:2]
+        for key, (status, clocks) in evidence.items()
+        if status == "supported_clock"
+    }
 
 
 def count_window(stats, window, cutoff, baseline, candidate, actual):

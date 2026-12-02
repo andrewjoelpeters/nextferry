@@ -66,3 +66,53 @@ def test_position_score_keeps_unchanged_predictions_and_rejects_ambiguous_truth(
         == counts["candidate_over_10m_late"]
         == 0
     )
+
+
+def test_disagreement_score_joins_precise_private_issue_and_baseline(
+    tmp_path, monkeypatch
+):
+    from backend.drive_on import save_replay
+    from backend.position_disagreement_shadow import ARTIFACT, VERSION
+
+    monkeypatch.setattr("backend.database.get_db_path", lambda: tmp_path / "ferry.db")
+    init_db()
+    scheduled = BASE + 1800
+    issue = scheduled - 960
+    archived = dict(row(issue, scheduled, 20), departure=scheduled + 1700)
+    candidate = {
+        key: archived[key] for key in ("origin", "destination", "scheduled", "vessel")
+    }
+    candidate.update(
+        baseline=archived["departure"], departure=scheduled, reported_at=issue - 3
+    )
+    with closing(get_connection()) as db, db:
+        archive(db, issue + 0.25, [archived])
+        departure(db, scheduled, scheduled + 150)
+        save_replay(
+            db,
+            ARTIFACT,
+            issue,
+            dict(generated=issue + 0.1, version=VERSION, candidates=[candidate]),
+        )
+        unjoined = score(db, BASE, BASE + 2500, disagreement=True)["total"]
+        assert unjoined["no_shadow_issue"] == 1
+        assert unjoined.get("scored", 0) == 0
+        for proposals in (
+            [candidate, candidate],
+            [dict(candidate, baseline=123)],
+            [candidate],
+        ):
+            save_replay(
+                db,
+                ARTIFACT,
+                issue,
+                dict(generated=issue + 0.25, version=VERSION, candidates=proposals),
+            )
+            counts = score(db, BASE, BASE + 2500, disagreement=True)["total"]
+            if proposals == [candidate]:
+                assert counts["shadow_issues"] == counts["scored_changed"] == 1
+                assert counts["saved_over_10m_late"] == 1
+                assert counts["candidate_over_10m_late"] == 0
+            else:
+                assert counts["invalid_shadow"] == 1
+                assert counts.get("scored", 0) == 0

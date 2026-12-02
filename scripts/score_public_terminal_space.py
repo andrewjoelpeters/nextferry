@@ -87,7 +87,7 @@ def observed_space(sailing, frames):
     last_positive = first_zero = interval = None
     reopened = False
     for received, started, reports, overlaps in frames:
-        if started < cutoff or received >= actual:
+        if started < cutoff or not cutoff < received < actual:
             continue
         if overlaps or received - previous_started > MAX_GAP_SECONDS:
             continuous, last_positive = False, None

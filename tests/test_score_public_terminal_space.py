@@ -133,6 +133,13 @@ def test_reads_overlapping_a_cutoff_or_departure_do_not_count_as_post_cutoff_zer
     assert evidence(result) == {"status": "insufficient_terminal_space_coverage"}
 
 
+def test_only_zero_received_strictly_after_cutoff_counts():
+    at_cutoff = score_terminal_space(trace(sample(1000, report(0), start=1000)), 15)
+    after_cutoff = score_terminal_space(trace(sample(1001, report(0), start=1000)), 15)
+    assert at_cutoff["room_calls_with_terminal_zero"] == 0
+    assert after_cutoff["room_calls_with_terminal_zero"] == 1
+
+
 def test_terminal_space_retained_after_departure_does_not_extend_coverage():
     polls = trace(
         sample(1010, report(72)),

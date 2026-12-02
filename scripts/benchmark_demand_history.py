@@ -12,6 +12,7 @@ from pathlib import Path
 from backend.drive_on import forecast, forecast_with_evidence, outcome
 from backend.drive_on_evaluation import PAIRS
 from backend.fill_risk_shadow import VERSION, features, probabilities
+from backend.inbound_dwell import zoned_epoch_sql
 from backend.replay import PT
 
 
@@ -33,21 +34,42 @@ def previous_space(previous, cutoff):
     return "unknown"
 
 
-def examples(db, lead, test_start, *, include_issue=False, room_window_seconds=None):
+def examples(
+    db,
+    lead,
+    test_start,
+    *,
+    include_issue=False,
+    room_window_seconds=None,
+    include_context=False,
+    strict_receipts=False,
+):
     # Reconstruct training labels using only evidence received before testing.
     freeze = int(datetime.combine(test_start, datetime.min.time(), PT).timestamp())
+
+    def seconds(column):
+        return zoned_epoch_sql(column) if strict_receipts else f"unixepoch({column})"
+
+    if strict_receipts:
+        left_before_receipt = "julianday(left_dock) <= julianday(collected_at)"
+    else:
+        left_before_receipt = "unixepoch(left_dock) <= unixepoch(collected_at)"
     events = defaultdict(set)
-    for origin, dest, scheduled, vessel, actual, receipt in db.execute("""
-        SELECT departing_terminal_id, arriving_terminal_id, unixepoch(scheduled_departure),
-               vessel_name, unixepoch(left_dock), unixepoch(collected_at)
-        FROM vessel_snapshots WHERE in_service AND NOT at_dock
-          AND unixepoch(left_dock) <= unixepoch(collected_at) AND scheduled_departure IS NOT NULL
+    for origin, dest, scheduled, vessel, actual, receipt in db.execute(f"""
+        SELECT departing_terminal_id, arriving_terminal_id, {seconds("scheduled_departure")},
+               vessel_name, {seconds("left_dock")}, {seconds("collected_at")}
+        FROM vessel_snapshots WHERE in_service AND NOT at_dock AND {left_before_receipt}
+            AND {seconds("scheduled_departure")} IS NOT NULL
+            AND {seconds("left_dock")} IS NOT NULL AND {seconds("collected_at")} IS NOT NULL
         """):
         if scheduled >= freeze or receipt < freeze:
             events[origin, dest, scheduled, vessel].add(actual)
-    records = db.execute("""SELECT departing_terminal_id,arriving_terminal_id,
-        unixepoch(departure_time),unixepoch(collected_at),vessel_name,drive_up_space_count,max_space_count
-        FROM sailing_space_snapshots WHERE unixepoch(collected_at) IS NOT NULL ORDER BY 1,2,3,4""")
+    records = db.execute(f"""
+        SELECT departing_terminal_id, arriving_terminal_id, {seconds("departure_time")},
+               {seconds("collected_at")}, vessel_name, drive_up_space_count, max_space_count
+        FROM sailing_space_snapshots WHERE {seconds("collected_at")} IS NOT NULL
+        ORDER BY 1,2,3,4
+    """)
     previous = defaultdict(deque)
     for (a, b, scheduled), group in groupby(records, key=lambda r: r[:3]):
         if scheduled is None or (a, b) not in PAIRS:
@@ -57,7 +79,11 @@ def examples(db, lead, test_start, *, include_issue=False, room_window_seconds=N
             (stamp, set(r[4:] for r in rows))
             for stamp, rows in groupby(group, key=lambda r: r[3])
         ]
-        past = [(t, rows) for t, rows in frames if t <= cutoff]
+        past = [
+            (t, rows)
+            for t, rows in frames
+            if t < cutoff or (not strict_receipts and t == cutoff)
+        ]
         issue = past[-1][0] if past else cutoff
         preceding = previous[a, b]
         while preceding and preceding[0][0] < cutoff - 90 * 60 - 360:
@@ -92,7 +118,15 @@ def examples(db, lead, test_start, *, include_issue=False, room_window_seconds=N
             points.clear()
         trend, _ = forecast(points, stamp, scheduled)
         label = None
-        if actual and actual > cutoff and (scheduled >= freeze or actual < freeze):
+        boundary_uncertain = strict_receipts and any(
+            t in (cutoff, actual) for t, _ in frames
+        )
+        if (
+            actual
+            and actual > cutoff
+            and (scheduled >= freeze or actual < freeze)
+            and not boundary_uncertain
+        ):
             future = []
             missing_count = False
             for t, rows in frames:
@@ -117,10 +151,14 @@ def examples(db, lead, test_start, *, include_issue=False, room_window_seconds=N
         if include_issue:
             row = (*row, issue)
         if room_window_seconds is not None:
-            widened, _, _ = forecast_with_evidence(
+            widened, _, evidence = forecast_with_evidence(
                 points, stamp, scheduled, room_window_seconds=room_window_seconds
             )
             row = (*row, widened)
+        if include_context:
+            if room_window_seconds is None:
+                _, _, evidence = forecast_with_evidence(points, stamp, scheduled)
+            row = (*row, (b, scheduled, vessel, spaces / capacity, evidence))
         yield row
 
 

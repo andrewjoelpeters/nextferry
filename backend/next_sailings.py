@@ -84,8 +84,9 @@ def get_cached_delay(vessel: Vessel) -> timedelta | None:
     return None
 
 
-def get_vessels_with_delays():
-    vessel_positions = get_vessel_positions()
+def get_vessels_with_delays(vessel_positions=None):
+    if vessel_positions is None:
+        vessel_positions = get_vessel_positions()
     now = current_time()
     for v in vessel_positions:
         vessel_delay = (

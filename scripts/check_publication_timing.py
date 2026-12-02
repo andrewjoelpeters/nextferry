@@ -76,6 +76,24 @@ def timing(outlook, meta, previous):
         r2_uploaded_at=stored,
         interval=payload.get("interval"),
     )
+    if "terminal_space_received_at" in payload:
+        space_received = payload["terminal_space_received_at"]
+        if space_received is None:
+            row["terminal_space_status"] = "poll_failed"
+        elif (
+            type(space_received) in (int, float)
+            and generated is not None
+            and 0 < space_received <= generated <= outlook["received"]
+        ):
+            row.update(
+                terminal_space_status="received",
+                terminal_space_received_at=space_received,
+                terminal_space_to_generation_seconds=round(
+                    generated - space_received, 3
+                ),
+            )
+        else:
+            row["terminal_space_status"] = "invalid_clock"
     if isinstance(payload.get("release_sha"), str) and payload["release_sha"]:
         row["collector_sha"] = payload["release_sha"]
     elif meta_clock is not None:

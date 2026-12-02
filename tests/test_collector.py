@@ -127,7 +127,9 @@ def test_missing_drive_up_count_keeps_other_reports_available(
         monkeypatch.setattr(collector, "get_sailing_space", request_space)
     else:
         replay._scenario_data["sailing_space"] = terminal_data
-    published = collect_once()["outlook.json"]["sailings"]
+    outlook = collect_once()["outlook.json"]
+    assert outlook["terminal_space_received_at"] == outlook["now"]
+    published = outlook["sailings"]
     if recover_poll:
         assert fetch.call_count == 2
     by_slot = {(row["origin"], row["scheduled"]): row for row in published}
@@ -148,6 +150,19 @@ def test_missing_drive_up_count_keeps_other_reports_available(
             "SELECT departing_terminal_id, drive_up_space_count FROM sailing_space_snapshots"
         ).fetchall()
     assert [tuple(row) for row in rows] == [(second["origin"], 0)]
+
+
+def test_failed_terminal_space_poll_publishes_a_null_receipt(
+    replay_collector, monkeypatch
+):
+    def fail():
+        raise RuntimeError("WSF terminal-space poll failed")
+
+    monkeypatch.setattr("backend.collector.get_sailing_space", fail)
+    outlook = collect_once(persist_history=False)["outlook.json"]
+    assert outlook["terminal_space_received_at"] is None
+    assert outlook["sailings"]
+    assert all(row["availability"] == "missing" for row in outlook["sailings"])
 
 
 def test_write_local_writes_all_objects(artifacts, tmp_path):

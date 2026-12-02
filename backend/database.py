@@ -58,6 +58,18 @@ def init_db():
                 PRIMARY KEY(origin,destination,scheduled,vessel,observed,version)
             ) WITHOUT ROWID;
 
+            CREATE TABLE IF NOT EXISTS delay_fill_shadow (
+                observed INTEGER NOT NULL,
+                origin INTEGER NOT NULL, destination INTEGER NOT NULL,
+                scheduled INTEGER NOT NULL, vessel TEXT NOT NULL, version TEXT NOT NULL,
+                generated REAL NOT NULL,
+                space_received REAL NOT NULL, fleet_received REAL NOT NULL,
+                forecast_state TEXT NOT NULL, widened_state TEXT NOT NULL,
+                calendar REAL NOT NULL, space_trend REAL NOT NULL, vessel_risk REAL NOT NULL,
+                phase TEXT NOT NULL, additional_minutes REAL, inputs TEXT NOT NULL,
+                PRIMARY KEY(observed,origin,destination,scheduled,vessel,version)
+            ) WITHOUT ROWID;
+
             CREATE TABLE IF NOT EXISTS drive_on_history (
                 origin INTEGER, destination INTEGER, scheduled INTEGER, vessel TEXT,
                 observed INTEGER, departure INTEGER, remaining INTEGER, capacity INTEGER,

@@ -16,6 +16,14 @@ import numpy as np
 from sklearn.ensemble import HistGradientBoostingClassifier
 
 from backend.config import TRACKED_DIRECTIONS
+from backend.delay_fill_shadow import (
+    PHASES,
+    VERSION,
+    route_for,
+    space_features,
+    tree_probability,
+    vessel_phase,
+)
 from backend.fill_risk_shadow import probabilities
 from backend.replay import PT
 from scripts.benchmark_demand_history import examples, fit_counts
@@ -23,13 +31,6 @@ from scripts.benchmark_room_horizon import FORECAST_WINDOW
 
 MODELS = ("calendar", "space_trend", "space_and_vessel")
 RISK_LIMIT = 0.05
-PHASES = (
-    "unknown",
-    "target_dock",
-    "opposite_dock",
-    "inbound_eta",
-    "inbound_typical_crossing",
-)
 
 
 class Example(NamedTuple):
@@ -47,10 +48,6 @@ def epoch(value):
         if clock.utcoffset() is not None:
             return clock.timestamp()
     return None
-
-
-def route_for(a, b):
-    return "sea-bi" if {a, b} == {3, 7} else "ed-king"
 
 
 def vessels_by_receipt(db):
@@ -132,40 +129,11 @@ def fit_timing(polls, before):
 
 
 def vessel_context(polls, receipts, slot, vessel, issue, timing):
-    """Use only the preceding fleet receipt and preserve unknown assignments."""
     index = bisect_left(receipts, issue) - 1
-    unknown = (0, np.nan)
-    if index < 0 or issue - receipts[index] > 360:
-        return unknown
+    if index < 0:
+        return 0, None
     received = receipts[index]
-    poll = polls[received].get(vessel)
-    if not poll:
-        return unknown
-    a, b, scheduled = slot
-    origin, destination, previous, active, docked, eta, left_dock = poll
-    if not active:
-        return unknown
-    if (origin, destination, previous) == slot and docked:
-        return 1, 0.0
-    if (
-        (origin, destination) != (b, a)
-        or not previous
-        or not 0 < scheduled - previous <= 5400
-    ):
-        return unknown
-    route = timing[route_for(a, b)]
-    crossing = route["crossing_seconds"]
-    turn = route["fast_turn_seconds"]
-    if docked:
-        phase, ready = 2, max(issue, previous) + crossing + turn
-    elif left_dock and previous - 300 <= left_dock <= received:
-        if eta and eta > left_dock and issue <= eta <= issue + crossing + 900:
-            phase, ready = 3, eta + turn
-        else:
-            phase, ready = 4, max(issue, left_dock + crossing) + turn
-    else:
-        return unknown
-    return phase, max(0.0, ready - scheduled) / 60
+    return vessel_phase(slot, issue, received, polls[received].get(vessel), timing)
 
 
 def read(path, test_start, timing):
@@ -196,16 +164,8 @@ def read(path, test_start, timing):
             ) = row
             b, scheduled, vessel, fraction, evidence = context
             slot = a, b, scheduled
-            space = (
-                a,
-                fraction,
-                weekend,
-                period,
-                {"unknown": 0, "positive": 1, "zero": 2}[carryover],
-                (scheduled - issue) / 60,
-                evidence.get("readings", 0),
-                evidence.get("spaces_per_minute", np.nan),
-            )
+            key = a, bucket, weekend, period
+            space = space_features(key, fraction, issue, scheduled, carryover, evidence)
             yield Example(
                 (day, a, bucket, weekend, period, trend, carryover, label),
                 slot,
@@ -341,6 +301,53 @@ def paired_day_comparison(day_losses):
     return result
 
 
+def export_artifact(path, calendar, models, timing, train_end, training, rows):
+    def model_data(model):
+        if any(any(tree.nodes["is_categorical"]) for (tree,) in model._predictors):
+            raise ValueError("The frozen scorer supports numerical tree splits only")
+        return dict(
+            base=float(model._baseline_prediction[0, 0]),
+            trees=[
+                [
+                    [float(node["value"])]
+                    if node["is_leaf"]
+                    else [
+                        int(node["feature_idx"]),
+                        float(node["num_threshold"]),
+                        int(node["left"]),
+                        int(node["right"]),
+                        bool(node["missing_go_to_left"]),
+                    ]
+                    for node in tree.nodes
+                ]
+                for (tree,) in model._predictors
+            ],
+        )
+
+    artifact = dict(
+        version=VERSION,
+        train_end=train_end.isoformat(),
+        training=dict(training),
+        timing=timing,
+        calendar=[
+            [list(key), *value]
+            for key, value in sorted(calendar.items(), key=lambda item: repr(item[0]))
+        ],
+    )
+    for name, model, vectors in (
+        ("space_trend", models[0], [r.space for r in rows]),
+        ("space_and_vessel", models[1], [r.space + r.vessel_context for r in rows]),
+    ):
+        data = model_data(model)
+        target = model.predict_proba(vectors)[:, 1]
+        deployed = [tree_probability(data, vector) for vector in vectors]
+        np.testing.assert_allclose(deployed, target, atol=1e-12, rtol=0)
+        artifact[name] = data
+    with path.open("x") as output:
+        json.dump(artifact, output, separators=(",", ":"), allow_nan=False)
+        output.write("\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("seasonal", type=Path)
@@ -350,6 +357,9 @@ def main():
     )
     parser.add_argument(
         "--holdout-start", type=date.fromisoformat, default=date(2026, 6, 19)
+    )
+    parser.add_argument(
+        "--export", type=Path, help="Verify and write the frozen shadow model"
     )
     args = parser.parse_args()
     if args.holdout_start < args.test_start:
@@ -368,6 +378,10 @@ def main():
         for row in read(args.holdout, args.holdout_start, timing)
         if row.demand[0] >= args.holdout_start
     ]
+    if args.export:
+        export_artifact(
+            args.export, calendar, models, timing, train_end, training, rows + summer
+        )
     print(
         json.dumps(
             dict(

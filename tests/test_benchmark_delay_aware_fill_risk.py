@@ -39,13 +39,13 @@ def test_fleet_context_uses_only_a_fresh_receipt_strictly_before_forecast():
     phase, slack = vessel_context(
         {ISSUE - 361: polls[ISSUE - 10]}, [ISSUE - 361], SLOT, "Tacoma", ISSUE, TIMING
     )
-    assert phase == 0 and np.isnan(slack)
+    assert phase == 0 and slack is None
 
 
 def test_missing_or_conflicting_latest_vessel_cannot_use_an_older_candidate():
     polls = {ISSUE - 20: {"Tacoma": (7, 3, SLOT[2], 1, 1, None, None)}, ISSUE - 10: {}}
     phase, delay = vessel_context(polls, sorted(polls), SLOT, "Tacoma", ISSUE, TIMING)
-    assert phase == 0 and np.isnan(delay)
+    assert phase == 0 and delay is None
 
 
 def test_vessel_phase_distinguishes_terminal_and_bad_inbound_clock():

@@ -163,16 +163,48 @@ def test_upstream_clear_requires_overlapping_capture_minutes():
     assert report["labeled_upstream"]["issue"] == {"unknown": 1}
 
 
+def add_outlook(db, scheduled, observed, vessel, count, receipt):
+    forecast = {
+        "origin": 12,
+        "destination": 8,
+        "vessel": vessel,
+        "scheduled": scheduled,
+        "observed": observed,
+        "availability": "reported",
+        "remaining": count,
+        "capacity": 100,
+        "state": "observed",
+    }
+    save_replay(db, "outlook", observed, {"now": observed, "sailings": [forecast]})
+    db.execute(
+        "INSERT INTO outlook_clocks VALUES (?, ?, ?)",
+        (observed, observed + 0.25, receipt),
+    )
+
+
+@pytest.fixture
+def deck_db():
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.executescript("""
+            CREATE TABLE drive_on_replays(
+                artifact, observed, payload, PRIMARY KEY(artifact, observed)
+            );
+            CREATE TABLE outlook_clocks(observed, generated, space_received);
+        """)
+        yield db
+
+
 @pytest.mark.parametrize(
-    ("zero_vessel", "zero_offset", "outcome"),
+    ("issue_vessel", "zero_vessel", "zero_offset", "outcome"),
     [
-        ("A", 1000, "reported_zero"),
-        ("B", 1000, "assignment_conflict"),
-        ("A", 1800, "insufficient_space_evidence"),
+        ("A", "A", 1000, "reported_zero"),
+        ("A", "B", 1000, "assignment_conflict"),
+        ("B", "A", 1000, "assignment_conflict"),
+        ("A", "A", 1800, "insufficient_space_evidence"),
     ],
 )
 def test_join_fill_uses_the_same_cutoff_and_keeps_later_counts_out_of_inputs(
-    zero_vessel, zero_offset, outcome
+    deck_db, issue_vessel, zero_vessel, zero_offset, outcome
 ):
     scheduled = epoch("2026-11-29T10:00:00-08:00")
     cutoff = scheduled - 1800
@@ -190,51 +222,51 @@ def test_join_fill_uses_the_same_cutoff_and_keeps_later_counts_out_of_inputs(
         assert not report["has_exact_outlook_tables"]
         assert report["deck_at_issue_coverage"] == {"no_recent_outlook": 1}
 
-        db.executescript("""
-            CREATE TABLE drive_on_replays(
-                artifact, observed, payload, PRIMARY KEY(artifact, observed)
-            );
-            CREATE TABLE outlook_clocks(observed, generated, space_received);
-        """)
-        for offset, vessel, remaining in (
-            (-40, "A", 30),
-            (0, "B", 15),
-            (zero_offset, zero_vessel, 0),
-        ):
-            observed = cutoff + offset
-            forecast = {
-                "origin": 12,
-                "destination": 8,
-                "vessel": vessel,
-                "scheduled": scheduled,
-                "observed": observed,
-                "availability": "reported",
-                "remaining": remaining,
-                "capacity": 100,
-                "state": "observed",
-            }
-            save_replay(
-                db, "outlook", observed, {"now": observed, "sailings": [forecast]}
-            )
-            db.execute(
-                "INSERT INTO outlook_clocks VALUES (?, ?, ?)",
-                (observed, observed + 0.25, observed - 5),
-            )
-
-        # A later saved board without a record of this slot does not refresh the count.
-        # In particular, the same-second post-cutoff outlook remains an outcome input.
-        if zero_vessel == "A":
-            save_replay(db, "outlook", cutoff, {"now": cutoff, "sailings": []})
-        join_fill(report, db)
+    for offset, vessel, remaining in (
+        (-40, issue_vessel, 30),
+        (zero_offset, zero_vessel, 0),
+    ):
+        observed = cutoff + offset
+        add_outlook(deck_db, scheduled, observed, vessel, remaining, observed - 5)
+    # A board generated later in the cutoff second cannot replace the deck at cutoff.
+    save_replay(deck_db, "outlook", cutoff, {"now": cutoff, "sailings": []})
+    deck_db.execute(
+        "INSERT INTO outlook_clocks VALUES (?, ?, ?)",
+        (cutoff, cutoff + 0.25, cutoff - 5),
+    )
+    join_fill(report, deck_db)
 
     assert report["has_exact_outlook_tables"]
     assert row["deck_at_issue"]["remaining"] == 30
-    assert row["deck_at_issue"]["vessel"] == "A"
+    assert row["deck_at_issue"]["vessel"] == issue_vessel
     assert row["deck_at_issue"]["generated"] == cutoff - 39.75
     assert row["deck_outcome"] == outcome
     assert report["deck_outcomes_with_labeled_issue_queue"] == (
         {"reported_zero": 1} if outcome == "reported_zero" else {}
     )
-    assert report["queue_outcomes_with_deck_and_labeled_issue_queue"] == {
-        "clear_in_both_views": 1
+    assert report["queue_outcomes_with_deck_and_labeled_issue_queue"] == (
+        {"clear_in_both_views": 1} if issue_vessel == "A" else {}
+    )
+
+
+def test_first_eligible_board_rejects_a_receipt_conflict_before_lookback(deck_db):
+    scheduled = epoch("2026-11-29T10:00:00-08:00")
+    cutoff = scheduled - 1800
+    earliest_issue = cutoff - 360
+    receipt = earliest_issue - 120
+    report = {
+        "departures": [
+            {
+                "scheduled": scheduled,
+                "cutoff": cutoff,
+                "actual": scheduled,
+                "vessel": "A",
+            }
+        ]
     }
+    add_outlook(deck_db, scheduled, earliest_issue - 30, "A", 25, receipt)
+    add_outlook(deck_db, scheduled, earliest_issue, "A", 30, receipt)
+    join_fill(report, deck_db)
+
+    assert report["deck_at_issue_coverage"] == {"conflicting_starting_receipt": 1}
+    assert report["deck_outcome_coverage"] == {"no_issue_count": 1}

@@ -294,7 +294,11 @@ def join_fill(report, db):
             ):
                 paired[outcome] += 1
             outcome_queue = row.get("outcome_upstream", "unknown")
-            if issue_queue != "unknown" and outcome_queue != "unknown":
+            if (
+                deck["vessel"] == row["vessel"]
+                and issue_queue != "unknown"
+                and outcome_queue != "unknown"
+            ):
                 paired_queue[outcome_queue] += 1
         row["deck_outcome"] = outcome
         outcomes[outcome] += 1

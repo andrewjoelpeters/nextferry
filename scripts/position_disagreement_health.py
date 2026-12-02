@@ -26,6 +26,8 @@ CSS = """
 .departure-details summary:focus-visible { outline:2px solid #216780; outline-offset:3px; }
 .departure-details th:first-child { text-align:left; }
 .departure-details table { width:100%; }
+.departure-details-scroll { overflow-x:auto; }
+.departure-details-scroll:focus-visible { outline:2px solid #216780; outline-offset:3px; }
 @media (max-width:35rem) {
   .departure-results th, .departure-results td { padding:.45rem .25rem; }
 }
@@ -113,10 +115,11 @@ def details(summary, dimension, rows):
         )
     return (
         f'<details class="departure-details"><summary>{summary}</summary>'
-        f'<main><table><thead><tr><th scope="col">{dimension}</th>'
+        f'<div class="departure-details-scroll" role="region" aria-label="{summary}" tabindex="0">'
+        f'<table><thead><tr><th scope="col">{dimension}</th>'
         '<th scope="col">Shadow issues / eligible departures</th>'
         '<th scope="col">Resolved changes / changes</th><th scope="col">Invalid pairs</th>'
-        f"</tr></thead><tbody>{''.join(body)}</tbody></table></main></details>"
+        f"</tr></thead><tbody>{''.join(body)}</tbody></table></div></details>"
     )
 
 
@@ -160,14 +163,23 @@ def position_disagreement_section(report, days):
 
     changed = counts.get("changed", 0)
     resolved = counts.get("scored_changed", 0)
-    if not counts.get("shadow_issues"):
+    paired = counts.get("shadow_issues", 0)
+    invalid = counts.get("invalid_shadow", 0)
+    gaps = counts.get("no_shadow_issue", 0) + invalid
+    if not paired:
         status = "No matching shadow issues during this period."
-    elif not changed:
-        status = "The shadow offered no earlier estimates during this period."
-    else:
+    elif paired == invalid:
+        status = "No usable shadow pairs during this period."
+    elif changed:
         status = (
             f"{resolved:,} of {changed:,} changed forecasts have a recorded departure."
         )
+    elif gaps:
+        status = "No earlier estimates in the usable pairs."
+    else:
+        status = "The shadow offered no earlier estimates during this period."
+    if gaps and paired:
+        status += f" Eligible departures without a usable pair · {gaps:,}."
     summary = f'<p class="departure-note">{report["lead_minutes"]} minutes before schedule · {status}</p>'
     daily_details = details(
         "Daily coverage and outcomes",

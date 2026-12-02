@@ -329,3 +329,33 @@ def test_position_disagreement_distinguishes_zero_changes_and_missing_history(tm
         "No matching position-disagreement shadow issues on 2026-11-29."
     ]
     assert 'title="2026-11-29 · 0 / 2" style="height:0.0000%"' in html
+
+
+def test_position_disagreement_does_not_describe_invalid_or_partial_period_as_healthy_zero(
+    tmp_path,
+):
+    from scripts.position_disagreement_health import position_disagreement_section
+
+    last = date(2026, 11, 29)
+    days = load_days(tmp_path, last)
+    invalid = dict(issued=1, shadow_issues=1, invalid_shadow=1)
+    report = dict(
+        by_day={str(last): invalid}, by_direction={}, total=invalid, lead_minutes=15
+    )
+    html, warnings = position_disagreement_section(report, days)
+    assert "No usable shadow pairs during this period." in html
+    assert "offered no earlier estimates during this period" not in html
+    assert any("Invalid position-disagreement pairs" in warning for warning in warnings)
+
+    good = dict(issued=1, shadow_issues=1, scored=1)
+    report.update(
+        by_day={str(last): good, str(last - timedelta(days=1)): invalid},
+        total=dict(
+            issued=3, shadow_issues=2, invalid_shadow=1, no_shadow_issue=1, scored=1
+        ),
+    )
+    html, warnings = position_disagreement_section(report, days)
+    assert warnings == []
+    assert "No earlier estimates in the usable pairs." in html
+    assert "Eligible departures without a usable pair · 2." in html
+    assert "offered no earlier estimates during this period" not in html

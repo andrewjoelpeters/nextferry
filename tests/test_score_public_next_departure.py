@@ -1,0 +1,110 @@
+from datetime import UTC, datetime
+
+from scripts.score_public_next_departure import score
+
+
+def stamp(value):
+    return datetime.fromtimestamp(value, UTC).isoformat()
+
+
+def vessel(name, scheduled, actual, timestamp):
+    return {
+        "VesselID": 1 if name == "A" else 2,
+        "VesselName": name,
+        "DepartingTerminalID": 12,
+        "ArrivingTerminalID": 8,
+        "InService": True,
+        "AtDock": actual is None,
+        "ScheduledDeparture": stamp(scheduled),
+        "LeftDock": stamp(actual) if actual else None,
+        "TimeStamp": stamp(timestamp),
+    }
+
+
+def poll(now, receipt, rows, fleet):
+    return {
+        "outlook": {
+            "started": receipt - 0.5,
+            "received": receipt,
+            "data": {
+                "now": now,
+                "sailings": [
+                    {
+                        "origin": 12,
+                        "destination": 8,
+                        "observed": now,
+                        "vessel": name,
+                        "scheduled": scheduled,
+                        "departure": estimate,
+                        "state": "unknown",
+                        "availability": "reported",
+                    }
+                    for name, scheduled, estimate in rows
+                ],
+            },
+        },
+        "fleet": {"received": receipt + 0.2, "data": fleet},
+    }
+
+
+def reversal(*, gap=False, missing=False, estimates=(1040, 1020)):
+    board = [("A", 720, estimates[0]), ("B", 960, estimates[1])]
+    docked = [vessel("A", 720, None, 880), vessel("B", 960, None, 880)]
+    underway = [vessel("B", 960, 1010, 1120)]
+    if not missing:
+        underway.append(vessel("A", 720, 1110, 1120))
+    polls = [
+        poll(889, 895, board, docked),
+        # A board generated just before the decision but received too late.
+        poll(899, 900.3, [("A", 720, 980), ("B", 960, 1080)], docked),
+        poll(1120, 1125, [], underway),
+    ]
+    if not gap:
+        polls.insert(2, poll(978, 980, board, docked))
+    return polls
+
+
+def kingston(result):
+    return next(row for row in result["decisions"] if row["direction"] == "12-8")
+
+
+def test_delayed_first_slot_can_leave_after_the_next_boat():
+    result = score(reversal())
+    decision = kingston(result)
+    assert decision["decision"] == 900
+    assert decision["board_received"] == 895
+    assert decision["truth"] == {
+        "status": "observed_next",
+        "scheduled": 960,
+        "vessel": "B",
+        "actual": 1010,
+    }
+    assert decision["forecasts"]["outlook"]["vessel"] == "B"
+    assert decision["forecasts"]["schedule_order"]["vessel"] == "A"
+    assert result["summary"]["paired_decisions"] == 1
+    assert result["directions"]["12-8"]["outlook"]["wrong_vessel"] == 0
+    assert result["directions"]["12-8"]["schedule_order"]["wrong_vessel"] == 1
+
+
+def test_an_earlier_plausible_sailing_without_a_clock_leaves_order_unresolved():
+    result = score(reversal(missing=True))
+    assert kingston(result)["truth"]["status"] == "possible_unobserved_competitor"
+    assert result["summary"]["paired_decisions"] == 0
+
+
+def test_no_order_is_certified_across_a_fleet_outage():
+    polls = reversal(gap=True)
+    off_route = dict(
+        vessel("A", 720, None, 975), DepartingTerminalID=3, ArrivingTerminalID=7
+    )
+    polls.insert(2, poll(978, 980, [], [off_route]))
+    result = score(polls)
+    assert kingston(result)["truth"]["status"] == "fleet_coverage_gap"
+    assert result["summary"]["paired_decisions"] == 0
+
+
+def test_equal_predicted_times_abstain_even_with_a_known_actual_order():
+    result = score(reversal(estimates=(1020, 1020)))
+    assert kingston(result)["truth"]["status"] == "observed_next"
+    assert kingston(result)["forecasts"]["outlook"]["status"] == "ambiguous_order"
+    assert result["summary"]["paired_decisions"] == 0

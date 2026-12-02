@@ -1,0 +1,228 @@
+"""Compare the next ferry implied by a public outlook with observed departures."""
+
+import argparse
+import json
+from bisect import bisect_left, bisect_right
+from collections import Counter, defaultdict
+from math import ceil
+from pathlib import Path
+
+from backend.config import TRACKED_DIRECTIONS
+from backend.timetable_coverage import MAX_FORECAST_AGE
+from scripts.check_publication_timing import epoch
+from scripts.score_public_predictions import (
+    MAX_POSITION_AGE,
+    departure_clocks,
+    public_boards,
+)
+
+STEP = 5 * 60
+OUTCOME_HORIZON = 4 * 3600
+
+
+def active_rows(board, direction):
+    _, _, issue, _, rows = board
+    return [
+        row
+        for slot, candidates in rows.items()
+        if slot[:2] == direction
+        for row in candidates
+        if row.get("state") != "cancelled" and row.get("observed") == issue
+    ]
+
+
+def first_forecast(rows, clock):
+    if not rows:
+        return {"status": "no_rankable_forecast"}
+    if any(type(row.get(clock)) is not int for row in rows):
+        return {"status": "ambiguous_order"}
+    first = min(rows, key=lambda row: row[clock])
+    if (
+        not first.get("vessel")
+        or first.get("availability") in ("ambiguous", "reassigned")
+        or sum(row[clock] == first[clock] for row in rows) != 1
+        or sum(row["scheduled"] == first["scheduled"] for row in rows) != 1
+    ):
+        return {"status": "ambiguous_order"}
+    return {
+        "status": "issued",
+        "estimate": first[clock],
+        "scheduled": first["scheduled"],
+        "vessel": first["vessel"],
+    }
+
+
+def observed_next(direction, minute, rows, departures, operations, conflicts, fleet):
+    candidates, clocks = departures.get(direction, ([], []))
+    index = bisect_right(clocks, minute)
+    if index == len(clocks) or clocks[index] - minute > OUTCOME_HORIZON:
+        return {"status": "no_observed_next"}
+    actual, slot, vessel = candidates[index]
+    if (
+        clocks[index : index + 2] == [actual, actual]
+        or slot in conflicts
+        or len(operations[slot]) != 1
+    ):
+        return {"status": "ambiguous_next"}
+    begin = bisect_right(fleet, minute) - 1
+    end = bisect_left(fleet, actual)
+    if (
+        begin < 0
+        or end >= len(fleet)
+        or any(
+            stop - start > MAX_POSITION_AGE
+            for start, stop in zip(
+                fleet[begin:end], fleet[begin + 1 : end + 1], strict=True
+            )
+        )
+    ):
+        return {"status": "fleet_coverage_gap"}
+    for row in rows:
+        estimate = row.get("departure")
+        rival = *direction, row["scheduled"]
+        if min(
+            row["scheduled"], estimate if type(estimate) is int else float("-inf")
+        ) <= actual and (rival in conflicts or len(operations.get(rival, ())) != 1):
+            return {"status": "possible_unobserved_competitor"}
+    return {
+        "status": "observed_next",
+        "actual": actual,
+        "scheduled": slot[2],
+        "vessel": vessel,
+    }
+
+
+def fleet_receipts(polls):
+    routes = defaultdict(set)
+    for poll in polls:
+        fleet = poll["fleet"]
+        for vessel in fleet.get("data") or ():
+            if not isinstance(vessel, dict):
+                continue
+            direction = (
+                vessel.get("DepartingTerminalID"),
+                vessel.get("ArrivingTerminalID"),
+            )
+            if (
+                any(type(terminal) is not int for terminal in direction)
+                or direction not in TRACKED_DIRECTIONS
+                or vessel.get("InService") is not True
+            ):
+                continue
+            timestamp = epoch(vessel.get("TimeStamp"))
+            if (
+                timestamp is not None
+                and 0 <= fleet["received"] - timestamp <= MAX_POSITION_AGE
+            ):
+                routes[tuple(sorted(direction))].add(fleet["received"])
+    return {route: sorted(receipts) for route, receipts in routes.items()}
+
+
+def summarize(rows):
+    paired = [
+        row
+        for row in rows
+        if row["truth"]["status"] == "observed_next"
+        and all(model["status"] == "issued" for model in row["forecasts"].values())
+    ]
+    counts = {
+        "decisions": len(rows),
+        "truth_coverage": Counter(row["truth"]["status"] for row in rows),
+        "paired_decisions": len(paired),
+        "distinct_paired_sailings": len(
+            {(row["direction"], row["truth"]["scheduled"]) for row in paired}
+        ),
+    }
+    for name in ("outlook", "schedule_order"):
+        selected = Counter(row["forecasts"][name]["status"] for row in rows)
+        for row in paired:
+            truth, model = row["truth"], row["forecasts"][name]
+            error = model["estimate"] - truth["actual"]
+            selected.update(
+                wrong_sailing=(model["scheduled"], model["vessel"])
+                != (truth["scheduled"], truth["vessel"]),
+                wrong_vessel=model["vessel"] != truth["vessel"],
+                estimate_over_10_minutes_after_actual=error > 600,
+                estimate_over_10_minutes_before_actual=error < -600,
+                absolute_error_seconds=abs(error),
+            )
+        counts[name] = selected
+    return counts
+
+
+def score(polls):
+    boards = list(public_boards(polls))
+    times = [board[0] for board in boards]
+    operations, conflicts = departure_clocks(polls)
+    by_direction = defaultdict(list)
+    for slot, events in operations.items():
+        by_direction[slot[:2]].extend(
+            (actual, slot, vessel) for vessel, actual in events
+        )
+    departures = {}
+    for direction, candidates in by_direction.items():
+        candidates.sort()
+        departures[direction] = candidates, [item[0] for item in candidates]
+    fleet = fleet_receipts(polls)
+    start = min((poll["outlook"]["started"] for poll in polls), default=0)
+    end = max((poll["outlook"]["received"] for poll in polls), default=-1)
+    decisions = []
+    for minute in range(ceil(start / STEP) * STEP, int(end) + 1, STEP):
+        index = bisect_right(times, minute) - 1
+        for direction in sorted(TRACKED_DIRECTIONS):
+            rows = []
+            board_received = None
+            if index >= 0 and minute - boards[index][1] <= MAX_FORECAST_AGE:
+                board_received = boards[index][0]
+                rows = active_rows(boards[index], direction)
+                forecasts = {
+                    "outlook": first_forecast(rows, "departure"),
+                    "schedule_order": first_forecast(rows, "scheduled"),
+                }
+            else:
+                forecasts = dict.fromkeys(
+                    ("outlook", "schedule_order"), {"status": "no_recent_outlook"}
+                )
+            decisions.append(
+                {
+                    "decision": minute,
+                    "direction": f"{direction[0]}-{direction[1]}",
+                    "board_received": board_received,
+                    "forecasts": forecasts,
+                    "truth": observed_next(
+                        direction,
+                        minute,
+                        rows,
+                        departures,
+                        operations,
+                        conflicts,
+                        fleet.get(tuple(sorted(direction)), []),
+                    ),
+                }
+            )
+    return {
+        "decision_interval_seconds": STEP,
+        "summary": summarize(decisions),
+        "directions": {
+            f"{a}-{b}": summarize(
+                [row for row in decisions if row["direction"] == f"{a}-{b}"]
+            )
+            for a, b in sorted(TRACKED_DIRECTIONS)
+        },
+        "decisions": decisions,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("capture", type=Path)
+    args = parser.parse_args()
+    with args.capture.open() as source:
+        polls = [json.loads(line) for line in source if line.strip()]
+    if len({poll["source"] for poll in polls}) > 1:
+        parser.error("Use a capture from one public endpoint")
+    print(json.dumps(score(polls), indent=2))
+
+
+if __name__ == "__main__":
+    main()

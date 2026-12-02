@@ -37,6 +37,17 @@ uv run python -m scripts.score_public_predictions /tmp/nextferry-public-observer
 
 The scorecard counts slots in the captured timetables whose decision cutoff falls inside the attempted observation window. It selects the latest board received by cutoff and requires its forecast to be fresh and the slot to appear in that board's timetable. The WSF position timestamp must be within three minutes of its public receipt. Multiple vessel assignments or conflicting WSF departure clocks remain unresolved. The app forecast and schedule baseline use the same resolved departures, and the primary count measures estimates more than ten minutes after the recorded departure. Later boards can supply a new zero only when observed before the recorded departure on the same assignment. The fill totals show observations and remaining unknowns among resolved departures. They cannot estimate the false-room rate without stronger positive labels. This is a scheduled-sailing scorecard. It does not check which sailing actually left next or establish that the public capture spans an entire service day.
 
+## Score which ferry leaves next
+
+```sh
+uv run python -m scripts.score_public_next_departure /tmp/nextferry-public-observer.ndjson \
+  > /tmp/nextferry-public-next-score.json
+```
+
+This scorecard uses wall-clock decisions every five minutes for all four directions during the captured window. It ranks the same active outlook rows by predicted departure and by schedule time. Schedule ordering uses the app's active roster and therefore isolates the effect of ETA ordering. The app can still show a previously scheduled sailing when it has yet to depart.
+
+The label is the first eligible WSF-recorded departure after the decision, within four hours. A plausible earlier competitor with unresolved evidence, a tie or clock conflict, or a gap over three minutes between fresh route fleet receipts keeps the order unresolved. Successful responses for the other route cannot fill that gap. The output counts wrong boats and sailing slots, timing error against the first observed departure, and the number of distinct departures underlying the paired decisions. The public feed can omit departures even when refreshing, so this measures observed order on decisions with usable evidence.
+
 ## Check the first completed Pacific service day
 
 On a read-only export, check that [minute-level vessel evidence](minute-departure-positions.md), [exact outlook clocks and fill scores](vessel-aware-fill-shadow.md), and official WSF service-post polling are advancing. The service-post command shows attempted and successful receipts separately. Repeated posts add no new revision.

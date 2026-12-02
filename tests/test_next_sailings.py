@@ -715,8 +715,9 @@ def test_late_boat_recovers_across_linked_turns_and_midnight(monkeypatch):
     assert all(s.inbound_vessel_name is None for s in rows[2:])
 
 
+@pytest.mark.parametrize("naive_feed_eta", [False, True])
 def test_archived_walla_walla_eta_outlier_uses_the_crossing_estimate(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, naive_feed_eta
 ):
     from contextlib import closing
     from types import SimpleNamespace
@@ -734,7 +735,12 @@ def test_archived_walla_walla_eta_outlier_uses_the_crossing_estimate(
         at_dock=False, scheduled_departure=now - timedelta(minutes=40)
     )
     vessel.left_dock = now.replace(hour=16, minute=7, second=58)
-    vessel.eta = datetime(2025, 11, 6, 10, 58, tzinfo=PT)
+    reported = (
+        now + timedelta(hours=3)
+        if naive_feed_eta
+        else datetime(2025, 11, 6, 10, 58, tzinfo=PT)
+    )
+    vessel.eta = reported.replace(tzinfo=None) if naive_feed_eta else reported
     vessel.delay = vessel.left_dock - vessel.scheduled_departure
     current = _make_directional_sailing(0).model_copy(
         update={
@@ -757,7 +763,7 @@ def test_archived_walla_walla_eta_outlier_uses_the_crossing_estimate(
     assert trace.arrival_source == "estimated_crossing"
     assert trace.predicted_arrival == now.replace(minute=48, second=58)
     assert trace.predicted_departure == now.replace(hour=17, minute=2)
-    assert trace.rejected_wsdot_eta == vessel.eta
+    assert trace.rejected_wsdot_eta == reported
     assert following.inbound_vessel_eta is None
     assert "crossing estimate" in trace.explanation
     with closing(get_connection()) as db:
@@ -778,7 +784,7 @@ def test_archived_walla_walla_eta_outlier_uses_the_crossing_estimate(
             int(now.timestamp()),
         )
     assert rows[0]["departure"] == int(trace.predicted_departure.timestamp())
-    assert rows[0]["rejected_wsdot_eta"] == int(vessel.eta.timestamp())
+    assert rows[0]["rejected_wsdot_eta"] == int(reported.timestamp())
 
 
 @pytest.mark.parametrize(

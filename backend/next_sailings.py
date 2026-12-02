@@ -191,13 +191,12 @@ def _inbound_eta_fallback(reported, left, now, route):
     """Reject an extreme ETA even after an observed crossing runs long."""
     if left is None:
         return None
-    usual = 60 * CROSSING_TIME_MINUTES[route]
-    departed = left.timestamp()
-    expected = max(departed + usual, now.timestamp())
-    if departed <= now.timestamp() and reported.timestamp() > expected + usual:
-        return datetime.fromtimestamp(
-            expected + 60 * _ETA_FALLBACK_RESERVE_MINUTES, left.tzinfo
-        )
+    usual = timedelta(minutes=CROSSING_TIME_MINUTES[route])
+    departed = as_utc(left)
+    now_clock = as_utc(now)
+    expected = max(departed + usual, now_clock)
+    if departed <= now_clock and as_utc(reported) > expected + usual:
+        return add_elapsed(expected, timedelta(minutes=_ETA_FALLBACK_RESERVE_MINUTES))
     return None
 
 
@@ -357,7 +356,7 @@ def _predict_return(
                     following.inbound_vessel_eta = eta
                 else:
                     eta = fallback
-                    rejected_wsdot_eta = previous.vessel_eta
+                    rejected_wsdot_eta = as_utc(previous.vessel_eta).astimezone(PT)
                     following.inbound_vessel_eta = None
             else:
                 eta = max(eta, now, key=as_utc)
@@ -383,16 +382,16 @@ def _predict_return(
                 (vessel.latitude, vessel.longitude),
                 vessel.speed,
                 vessel.timestamp.timestamp(),
-                previous.vessel_left_dock.timestamp()
+                as_utc(previous.vessel_left_dock).timestamp()
                 if previous.vessel_left_dock
                 else None,
-                vessel_received_at.timestamp()
+                as_utc(vessel_received_at).timestamp()
                 if vessel_received_at is not None
                 else None,
-                now.timestamp(),
+                as_utc(now).timestamp(),
                 CROSSING_TIME_MINUTES[route] * 60,
             )
-            if ceiling is not None and ceiling < eta.timestamp():
+            if ceiling is not None and ceiling < as_utc(eta).timestamp():
                 alternate = predict_eta_bounded_delay(
                     delay,
                     datetime.fromtimestamp(ceiling, UTC),

@@ -1,0 +1,58 @@
+import sqlite3
+from contextlib import closing
+from datetime import datetime
+
+from backend.replay import PT
+from scripts.audit_vesselwatch_crossings import audit, export_minute, near_one_terminal
+
+
+def test_minute_export_crosses_midnight_and_refuses_an_ambiguous_clock():
+    scheduled = datetime(2025, 11, 25, 23, 55)
+    assert (
+        export_minute(scheduled, "00:25")
+        == datetime(2025, 11, 26, 0, 25, tzinfo=PT).timestamp()
+    )
+    assert export_minute(datetime(2025, 11, 2, 0, 50), "01:20") is None
+
+
+def test_audit_keeps_motion_and_live_assignment_as_separate_evidence(tmp_path):
+    start = datetime(2025, 11, 25, 21, 30, tzinfo=PT)
+    scheduled = start.replace(minute=40)
+    actual = scheduled.replace(hour=22, minute=18)
+    watch = tmp_path / "watch.csv"
+    watch.write_text(
+        "Vessel,Departing,Arriving,Scheduled Depart,Actual Depart,Date\nSpokane,Kingston,Edmonds,21:40,22:18,11/25/2025\n"
+    )
+    motion = actual.timestamp()
+    crossing = [
+        (motion, 12),
+        (motion + 60, None),
+        (motion + 420, None),
+        (motion + 600, None),
+        (motion + 720, 8),
+    ]
+    near_kingston = [(motion + step, 12) for step in range(-60, 781, 60)]
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.executescript("""
+            CREATE TABLE sailing_events (departing_terminal_id, arriving_terminal_id,
+                scheduled_departure, vessel_name, actual_departure);
+            CREATE TABLE vessel_snapshots (departing_terminal_id, arriving_terminal_id,
+                scheduled_departure, vessel_name, collected_at, in_service, at_dock);
+        """)
+        db.execute(
+            "INSERT INTO vessel_snapshots VALUES (12,8,?,'Puyallup',?,1,1)",
+            (scheduled.isoformat(), actual.replace(minute=13).isoformat()),
+        )
+        tracks = {"SPOKANE": crossing, "PUYALLUP": near_kingston}
+        result = audit(
+            db, [watch], tracks, "Spokane", start, start.replace(hour=23), "Puyallup"
+        )
+    assert result["counts"]["missing_index_with_unique_crossing"] == 1
+    assert result["counts"]["different_docked_vessel"] == 1
+    [record] = result["rows"]
+    assert record["other_vessel_near_terminal_during_crossing"] == 12
+    assert "Puyallup" in record["docked_reports_before_export_minute"]
+    assert (
+        near_one_terminal(near_kingston[:2] + near_kingston[-2:], motion, motion + 720)
+        is None
+    )

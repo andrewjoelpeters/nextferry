@@ -119,7 +119,7 @@
       "</span>"
     );
   }
-  function serviceDay(seconds) {
+  function serviceDay(seconds, dayStart = 3) {
     const parts = new Intl.DateTimeFormat("en-US", {
       timeZone: "America/Los_Angeles",
       year: "numeric",
@@ -133,7 +133,7 @@
       Date.UTC(
         value("year"),
         value("month") - 1,
-        value("day") - (value("hour") < 3 ? 1 : 0),
+        value("day") - (value("hour") < dayStart ? 1 : 0),
       ),
     )
       .toISOString()
@@ -157,7 +157,16 @@
     const choices = Object.fromEntries(
       Object.entries(week).filter(([d]) => d >= yesterday),
     );
-    if (live?.day === today) choices[today] = live.today;
+    if (live?.day === today) {
+      if (serviceDay(live.now, 0) === today) {
+        choices[today] = live.today;
+      } else {
+        const direction = (trip) => trip.origin + "-" + trip.destination;
+        const liveDirections = new Set(live.today.map(direction));
+        const weekly = (choices[today] || []).filter(trip => !liveDirections.has(direction(trip)));
+        choices[today] = [...live.today, ...weekly];
+      }
+    }
     const sameDayBoard = board && serviceDay(board.now) === today;
     if (sameDayBoard) choices[today] ??= [];
     day = requestedDay && choices[requestedDay] ? requestedDay
@@ -214,7 +223,10 @@
       signals.find((r) => r.scheduled === s.scheduled && r.vessel === s.vessel);
     const id = (s) => s.scheduled + "-" + (s.vessel || "");
     const sourceCards = day === today && sameDayBoard
-      ? board.byOrigin.get(origin) || [] : [];
+      ? (board.byOrigin.get(origin) || []).filter(card => {
+          const scheduled = Date.parse(card.dataset.departure) / 1000;
+          return Number.isFinite(scheduled) && serviceDay(scheduled) === day;
+        }) : [];
     const published = new Map(trips.map(t => [id(t), t]));
     const cards = new Map();
     for (const card of sourceCards) {

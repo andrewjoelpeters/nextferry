@@ -87,14 +87,20 @@ def get_schedule_today(route_id, *, now=None) -> list[RawDirectionalSchedule]:
             if trip.scheduled_departure
             and trip.scheduled_departure.utcoffset() is not None
         }
-        overnight = []
+        candidates = {}
+        conflicts = set()
         for trip in earlier.times:
             departure = trip.scheduled_departure
             if departure is None or departure.utcoffset() is None:
                 continue
             stamp = departure.timestamp()
-            if start <= stamp < end and stamp not in seen:
-                overnight.append(trip)
+            if not start <= stamp < end or stamp in seen:
+                continue
+            if candidates.setdefault(stamp, trip) != trip:
+                conflicts.add(stamp)
+        overnight = [
+            trip for stamp, trip in candidates.items() if stamp not in conflicts
+        ]
         if overnight:
             by_direction[key] = (newer or earlier).model_copy(
                 update={"times": overnight + times}

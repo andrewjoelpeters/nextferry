@@ -91,3 +91,79 @@ def test_dated_fetch_failure_keeps_morning_and_daytime_avoids_extra_fetch(
     daytime = get_schedule_today(5, now=datetime(2026, 12, 2, 3, tzinfo=replay.PT))
     assert daytime == early
     assert calls == [(5, date(2026, 12, 1))]
+
+
+@pytest.mark.parametrize("conflicting", [False, True])
+def test_dated_supplement_deduplicates_and_rejects_conflicts(overnight, conflicting):
+    prior = overnight["dated_schedules"]["2026-12-01"]["5"]["TerminalCombos"]
+    direction = next(d for d in prior if d["DepartingTerminalID"] == 3)
+    original = next(
+        r
+        for r in direction["Times"]
+        if parse_ms_date(r["DepartingTime"]).strftime("%H:%M") == "00:55"
+    )
+    direction["Times"].append(
+        dict(original, VesselName="Extra boat") if conflicting else dict(original)
+    )
+    merged = get_schedule_today(5)
+    matching = [
+        trip
+        for d in merged
+        if d.departing_terminal_id == 3
+        for trip in d.times
+        if trip.scheduled_departure.timestamp()
+        == parse_ms_date(original["DepartingTime"]).timestamp()
+    ]
+    assert [trip.vessel_name for trip in matching] == (
+        [] if conflicting else ["Tacoma"]
+    )
+
+
+def test_fall_back_assigns_live_vessel_to_the_actual_instant(overnight, monkeypatch):
+    from backend.next_sailings import (
+        get_next_sailings_by_boat,
+        get_route_schedule_by_boat,
+    )
+    from backend.serializers import Vessel
+    from tests.scenarios import _ms_date
+
+    first = datetime(2026, 11, 1, 1, 35, tzinfo=replay.PT, fold=0)
+    second = first.replace(fold=1)
+    now = second.replace(minute=40)
+    prior = overnight["dated_schedules"]["2026-12-01"]["5"]["TerminalCombos"]
+    direction = next(d for d in prior if d["DepartingTerminalID"] == 7)
+    base = direction["Times"][0]
+    direction["Times"] = [
+        dict(base, DepartingTime=_ms_date(stamp), ArrivingTime=None)
+        for stamp in (first, second)
+    ]
+    overnight["schedules"] = {}
+    overnight["dated_schedules"] = {
+        "2026-10-31": {"5": {"TerminalCombos": [direction]}}
+    }
+    monkeypatch.setattr(replay, "_replay_time", now)
+    schedule = get_route_schedule_by_boat(get_schedule_today(5))
+    assert [
+        trip.scheduled_departure.timestamp()
+        for trip in schedule[base["VesselPositionNum"]]
+    ] == [
+        first.timestamp(),
+        second.timestamp(),
+    ]
+
+    tacoma = next(
+        vessel for vessel in overnight["vessels"] if vessel["VesselName"] == "Tacoma"
+    )
+    vessel = Vessel(
+        **dict(
+            tacoma,
+            ScheduledDeparture=_ms_date(second),
+            LeftDock=_ms_date(second.replace(minute=37)),
+            TimeStamp=_ms_date(now),
+            Eta=None,
+        )
+    )
+    matched = get_next_sailings_by_boat(schedule, [vessel])[base["VesselPositionNum"]]
+    assert len(matched) == 1
+    assert matched[0].departed
+    assert matched[0].scheduled_departure.timestamp() == second.timestamp()

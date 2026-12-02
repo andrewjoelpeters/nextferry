@@ -215,6 +215,42 @@ def check_wenatchee_history(page, base):
         expect(cards.nth(2).locator("space-history .plot")).to_have_count(0)
 
 
+def check_overnight_service_day(page, base):
+    overnight = '[data-departure="2026-12-02T00:55:00-08:00"]'
+    morning = '[data-departure="2026-12-02T04:45:00-08:00"]'
+    page.goto(f"{base}/?replay=overnight")
+    terminal = page.locator('.terminal-card[data-origin="3"]')
+    expect(terminal.locator(overnight)).to_be_visible()
+    expect(terminal.locator(morning)).to_be_visible()
+    terminal.locator(".full-timetable").click()
+    expect(page.locator("#rows " + overnight)).to_be_visible()
+    expect(page.locator("#rows " + morning)).to_have_count(0)
+
+    def without_bainbridge(route):
+        response = route.fetch()
+        data = response.json()
+        data["today"] = [trip for trip in data["today"] if trip["origin"] != 3]
+        route.fulfill(response=response, json=data)
+
+    page.route("**/live/outlook.json", without_bainbridge)
+    try:
+        page.goto(f"{base}/drive-on?replay=overnight&origin=3")
+        expect(page.locator("#rows " + overnight)).to_be_visible()
+        expect(page.locator("#rows " + morning)).to_have_count(0)
+        page.get_by_role("button", name=re.compile(r"^Earlier sailings")).click()
+        expect(page.locator("#rows")).to_contain_text("11:30 PM")
+        page.route(
+            "**/next-sailings",
+            lambda route: route.fulfill(body="", content_type="text/html"),
+        )
+        page.goto(f"{base}/drive-on?replay=crossing&origin=3")
+        expect(page.get_by_text("No published sailings for this date.")).to_be_visible()
+        expect(page.locator("#rows .sailing-item")).to_have_count(0)
+    finally:
+        page.unroute("**/live/outlook.json")
+        page.unroute("**/next-sailings")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", default="http://127.0.0.1:8765")
@@ -229,6 +265,7 @@ def main():
             for scenario in ("crossing", "filling", "overdue", "departed", "missing"):
                 check(page, args.base.rstrip("/"), scenario)
             check_wenatchee_history(page, args.base.rstrip("/"))
+            check_overnight_service_day(page, args.base.rstrip("/"))
             check_boat_at_opposite_terminal(page, args.base.rstrip("/"))
             check_map_timeline(page, args.base.rstrip("/"))
             check_space_readings(page, args.base.rstrip("/"))

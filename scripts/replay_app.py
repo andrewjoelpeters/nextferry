@@ -33,12 +33,21 @@ from tests.scenarios import (
     scenario_wenatchee_late_night,
 )
 
+
+def overnight_case():
+    fixture = (
+        Path(__file__).resolve().parents[1] / "tests/fixtures/overnight-2026-12-02.json"
+    )
+    return json.loads(fixture.read_text())
+
+
 CASES = {
     "overdue": ("At dock · 50 min late", scenario_at_dock_overdue),
     "filling": ("Loading · filling quickly", scenario_multi_route),
     "crossing": ("Underway · delayed crossing", scenario_en_route_delayed),
     "departed": ("Just departed · on time", scenario_just_departed),
     "missing": ("Underway · timing unavailable", scenario_null_fields),
+    "overnight": ("Tacoma · Dec 2 after midnight", overnight_case),
     "wenatchee": (
         "Wenatchee · Nov 28 late-night reconstruction",
         scenario_wenatchee_late_night,
@@ -119,7 +128,7 @@ def snapshot(case, folder):
     CACHED_DELAYS.clear()
     result = collect_once(persist_history=False)
     live = result["outlook.json"]
-    if case == "wenatchee":
+    if case in {"wenatchee", "overnight"}:
         result["timetable.json"] = {"days": {live["day"]: live["today"]}}
         return result
     # The integration fixtures describe one service day. Repeat that service
@@ -185,7 +194,7 @@ def preview_app(folder, vendor=None):
                     [part async for part in response.body_iterator]
                 ).decode()
                 now = sample["outlook.json"]["now"]
-                bainbridge_origin = case in {"crossing", "wenatchee"}
+                bainbridge_origin = case in {"crossing", "wenatchee", "overnight"}
                 clock = f"""<script>window.NEXTFERRY_REPLAY_NOW={now};
 if (new URLSearchParams(location.search).has("replay") || sessionStorage.getItem("replay-case") !== "{case}") {{
   const dirs = JSON.parse(localStorage.getItem("nextferry_direction") || "{{}}");

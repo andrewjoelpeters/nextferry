@@ -171,7 +171,7 @@ def get_route_schedule_by_boat(
                 )
             )
     for sailings in schedule_by_boat.values():
-        sailings.sort(key=lambda x: x.scheduled_departure)
+        sailings.sort(key=lambda x: x.scheduled_departure.timestamp())
 
     return schedule_by_boat
 
@@ -354,7 +354,9 @@ def _predict_assigned_sailings(sailings, vessel):
             if vessel
             and vessel.in_service
             and vessel.scheduled_departure
-            and trip.scheduled_departure == vessel.scheduled_departure
+            and trip.scheduled_departure
+            and trip.scheduled_departure.timestamp()
+            == vessel.scheduled_departure.timestamp()
             and trip.vessel_name == vessel.vessel_name
             and trip.departing_terminal_id == vessel.departing_terminal_id
             and trip.arriving_terminal_id == vessel.arriving_terminal_id
@@ -363,7 +365,10 @@ def _predict_assigned_sailings(sailings, vessel):
     )
     if current_index is None:
         return [
-            s for s in sailings if s.scheduled_departure and s.scheduled_departure > now
+            s
+            for s in sailings
+            if s.scheduled_departure
+            and s.scheduled_departure.timestamp() > now.timestamp()
         ]
 
     # The schedule may be reused with updated vessel observations on the next poll.
@@ -492,7 +497,7 @@ def get_directional_schedules(
                 arriving_terminal_name=arriving_name,
                 times=sorted(
                     [sailing.to_route_sailing() for sailing in sailings],
-                    key=lambda x: x.scheduled_departure,
+                    key=lambda x: x.scheduled_departure.timestamp(),
                 ),
             )
         )

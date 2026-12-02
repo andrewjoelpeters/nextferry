@@ -12,6 +12,26 @@ from .wsdot_client import APIAccessCode, requests
 logger = logging.getLogger(__name__)
 
 
+class ConflictingBulletinIdentity(ValueError):
+    pass
+
+
+def unique_bulletins(items):
+    by_id = {}
+    for item in items:
+        if not isinstance(item, dict) or type(item.get("BulletinID")) is not int:
+            raise ValueError("missing bulletin identity")
+        number = item["BulletinID"]
+        previous = by_id.setdefault(number, item)
+        if previous is not item and json.dumps(previous, sort_keys=True) != json.dumps(
+            item, sort_keys=True
+        ):
+            raise ConflictingBulletinIdentity(
+                f"Conflicting copies of WSF bulletin {number}"
+            )
+    return by_id.values()
+
+
 def fetch_bulletins():
     response = requests.get(
         "https://www.wsdot.wa.gov/ferries/api/schedule/rest/alerts",
@@ -24,9 +44,7 @@ def fetch_bulletins():
         raise ValueError("invalid bulletin list")
     route_ids = {route["route_id"] for route in ROUTES}
     selected = []
-    for item in items:
-        if not isinstance(item, dict) or type(item.get("BulletinID")) is not int:
-            raise ValueError("missing bulletin identity")
+    for item in unique_bulletins(items):
         all_routes = item.get("AllRoutesFlag", False)
         affected = item.get("AffectedRouteIDs")
         if not isinstance(all_routes, bool) or (

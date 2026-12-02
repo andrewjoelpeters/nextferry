@@ -110,3 +110,23 @@ def test_capture_checks_payload_shape_without_treating_empty_service_as_missing(
         assert row["outlook"]["error"] == "InvalidOutlook"
         assert row["fleet"]["data"] is None
         assert row["fleet"]["error"] == "InvalidFleet"
+
+
+def test_cli_archives_bulletins_alongside_public_capture(tmp_path, monkeypatch, capsys):
+    base = "https://example.test"
+    archive = tmp_path / "bulletins.db"
+    monkeypatch.setattr(
+        "sys.argv",
+        ["capture", "--url", base, "--polls", "1", "--bulletins", str(archive)],
+    )
+    monkeypatch.setattr(capture_public_predictions, "APIAccessCode", "test-key")
+    monkeypatch.setattr(
+        capture_public_predictions, "capture", lambda url: {"source": url}
+    )
+    write = Mock()
+    monkeypatch.setattr(capture_public_predictions, "archive_bulletins", write)
+
+    capture_public_predictions.main()
+
+    write.assert_called_once_with(archive)
+    assert json.loads(capsys.readouterr().out) == {"source": base}

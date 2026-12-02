@@ -33,6 +33,10 @@ uv run python -m scripts.score_next_departure reference.db candidate.db \
 
 The report keeps the existing recorded order and shared totals. It adds slices for decisions before a supported departure interval, decisions inside that interval, nearby clocks, disputed clocks, and missing position evidence. The sidecar joins on direction, schedule, vessel and the exact recorded departure.
 
+The `late_clock_sensitivity` diagnostic uses shared scored decisions strictly before a supported departure interval. It keeps the recorded next sailing fixed and varies its departure time across the closed interval. Both forecasts and all repeated decisions for a sailing use the same possible clock. The reported bounds are for the candidate rate of estimates more than ten minutes late minus one tenth of the reference rate. A positive lower bound puts the candidate rate above the target throughout this sample. If the lower bound is zero or below and the upper bound is positive, changing the clocks within the windows could change the comparison. Exactly ten minutes late does not count as a miss.
+
+On the August 21 schedule reconstruction, 502 of 933 shared scored decisions were before a supported window, covering 46 sailings. Comparing the schedule forecast with itself as a control put the margin between +7.17 and +8.78 percentage points. Both copies had 49 recorded late estimates on this subset. The bounds quantify clock uncertainty only. They do not assess missing positions, verify which boat left next, or account for variation across future days. The wall-clock decision grid is distinct from the 15-minute scheduled cutoff used for the release target.
+
 For new collector databases, omit the capture directory. This uses the timestamp and receipt columns added by the [position clock collector PR](https://github.com/andrewjoelpeters/nextferry/pull/152).
 
 ```sh

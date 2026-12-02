@@ -36,6 +36,7 @@ from .data_collector import (
     store_vessels_to_db,
 )
 from .database import extract_sailing_events, get_connection, get_db_path, init_db
+from .delay_fill_shadow import record_delay_fill
 from .display_processing import process_routes_for_display
 from .drive_on import build_outlook, record_outlook, save_replay
 from .drive_on_evaluation import daily_report
@@ -46,7 +47,7 @@ from .queue_cameras import archive_cameras
 from .replay import PT, activate_replay, current_time, get_replay_time
 from .sailing_space import build_sailing_space_lookup
 from .timetable import build_week, timetable_rows
-from .wsdot_client import get_sailing_space, get_schedule_today
+from .wsdot_client import get_sailing_space, get_schedule_today, get_vessel_positions
 
 logger = logging.getLogger(__name__)
 
@@ -113,7 +114,7 @@ def poll_interval(now, vessels, schedules_by_route, schedule_requested_at):
 
 
 def collect_once(*, persist_history: bool = True) -> dict[str, Any]:
-    artifacts, _, history_written = _collect_cycle(persist_history)
+    artifacts, _, history_written, _ = _collect_cycle(persist_history)
     if history_written:
         extract_sailing_events()
     return artifacts
@@ -125,10 +126,14 @@ def _collect_cycle(persist_history, interval_override=None):
     Raises if vessel or sailing data cannot be fetched so the caller can keep
     serving the previous R2 objects instead of publishing a broken snapshot.
     """
-    vessels = get_vessels_with_delays()
+    positions = get_vessel_positions()
+    vessel_received_at = current_time()
+    vessels = get_vessels_with_delays(positions)
 
+    space_received_at = None
     try:
         terminals = get_sailing_space()
+        space_received_at = current_time().timestamp()
     except Exception as e:
         logger.warning(f"Failed to fetch sailing space: {e}")
         terminals = []
@@ -212,6 +217,12 @@ def _collect_cycle(persist_history, interval_override=None):
         artifacts,
         interval,
         history_written,
+        (
+            positions,
+            vessel_received_at.timestamp(),
+            space_received_at,
+            generated_at.timestamp(),
+        ),
     )
 
 
@@ -431,8 +442,10 @@ def main(argv: list[str] | None = None) -> None:
         if timetable_job is None and started >= next_timetable and not args.once:
             timetable_job = timetable_executor.submit(publish_week)
         try:
-            artifacts, suggested_interval, history_written = _collect_cycle(
-                not args.no_history and started >= next_history, args.interval
+            artifacts, suggested_interval, history_written, delay_inputs = (
+                _collect_cycle(
+                    not args.no_history and started >= next_history, args.interval
+                )
             )
             if history_written:
                 next_history = started + HISTORY_SECONDS
@@ -465,6 +478,11 @@ def main(argv: list[str] | None = None) -> None:
                             record_fill_risk(conn, outlook["sailings"])
                     except Exception:
                         logger.exception("Drive-on probability shadow log failed")
+                    try:
+                        with closing(get_connection()) as conn, conn:
+                            record_delay_fill(conn, outlook["sailings"], *delay_inputs)
+                    except Exception:
+                        logger.exception("Vessel-aware fill shadow log failed")
             if history_written:
                 try:
                     extract_sailing_events()

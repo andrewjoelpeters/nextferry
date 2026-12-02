@@ -162,6 +162,7 @@ def test_history_uses_elapsed_time_through_idle_and_active_polls(monkeypatch, tm
             },
             next(intervals),
             due,
+            ([], 0, None, 0),
         )
 
     def sleep(seconds):
@@ -189,7 +190,7 @@ def test_history_uses_elapsed_time_through_idle_and_active_polls(monkeypatch, tm
 def test_forecast_fragment_expires_with_configured_cadence(replay_collector):
     from backend.collector import _collect_cycle
 
-    artifacts, interval, _ = _collect_cycle(False, interval_override=27)
+    artifacts, interval, _, _ = _collect_cycle(False, interval_override=27)
     outlook = artifacts["outlook.json"]
     assert interval == outlook["interval"] == 27
     assert f'data-snapshot-time="{outlook["now"]}"' in artifacts["next-sailings.html"]
@@ -436,7 +437,9 @@ def test_collector_isolates_shadow_writes_from_published_outlook(
         "outlook.json": outlook,
         "meta.json": {"route_count": 1, "vessel_count": 1},
     }
-    monkeypatch.setattr(collector, "_collect_cycle", lambda *_: (artifacts, 60, False))
+    monkeypatch.setattr(
+        collector, "_collect_cycle", lambda *_: (artifacts, 60, False, ([], 0, None, 0))
+    )
     if fail_shadow:
         write_shadow = collector.record_fill_risk
 
@@ -459,3 +462,89 @@ def test_collector_isolates_shadow_writes_from_published_outlook(
     else:
         [(baseline, candidate)] = measurements
         assert 0 <= baseline == candidate <= 1
+
+
+@pytest.mark.parametrize("fail_shadow", (False, True))
+def test_vessel_aware_fill_scores_follow_saved_outlook_and_are_private(
+    tmp_path, monkeypatch, fail_shadow
+):
+    from contextlib import closing
+
+    from backend import collector
+    from backend.database import get_connection
+    from backend.drive_on import read_replay_artifact
+    from tests.test_delay_fill_shadow import inbound, outlook
+
+    monkeypatch.delenv("NEXTFERRY_SCENARIO", raising=False)
+    monkeypatch.setattr("backend.database.get_db_path", lambda: tmp_path / "ferry.db")
+    row = outlook()
+    when = row["observed"]
+    saved = {"now": when, "sailings": [row]}
+    artifacts = {
+        "outlook.json": saved,
+        "meta.json": {"route_count": 1, "vessel_count": 1},
+    }
+    clocks = ([inbound(when)], when - 8, when - 5, when + 0.2)
+    monkeypatch.setattr(
+        collector, "_collect_cycle", lambda *_: (artifacts, 60, False, clocks)
+    )
+
+    if fail_shadow:
+        write_shadow = collector.record_delay_fill
+
+        def write_then_fail(*args):
+            write_shadow(*args)
+            raise RuntimeError("simulated write failure")
+
+        monkeypatch.setattr(collector, "record_delay_fill", write_then_fail)
+
+    output = tmp_path / "out"
+    collector.main(["--once", "--no-upload", "--output-dir", str(output)])
+    assert json.loads((output / "outlook.json").read_text()) == json.loads(
+        json.dumps(saved)
+    )
+    assert {p.name for p in output.iterdir()} == {"outlook.json", "meta.json"}
+    with closing(get_connection()) as db:
+        assert read_replay_artifact(db, "outlook", when) == json.loads(
+            json.dumps(saved)
+        )
+        assert db.execute("SELECT COUNT(*) FROM delay_fill_shadow").fetchone()[
+            0
+        ] == int(not fail_shadow)
+
+
+def test_shadow_uses_existing_api_calls_and_keeps_receipt_order(
+    replay_collector, monkeypatch
+):
+    from datetime import timedelta
+
+    from backend import collector
+
+    now = replay.current_time()
+    clocks = iter(now + timedelta(seconds=n) for n in (1, 3, 5, 9))
+    calls = []
+    get_positions = collector.get_vessel_positions
+    get_space = collector.get_sailing_space
+
+    def positions():
+        calls.append("vessel")
+        return get_positions()
+
+    def space():
+        calls.append("space")
+        return get_space()
+
+    monkeypatch.setattr(collector, "current_time", lambda: next(clocks))
+    monkeypatch.setattr(collector, "get_vessel_positions", positions)
+    monkeypatch.setattr(collector, "get_sailing_space", space)
+
+    artifacts, _, _, (fleet, fleet_receipt, space_receipt, generation) = (
+        collector._collect_cycle(False)
+    )
+
+    assert calls == ["vessel", "space"]
+    assert len(fleet) == artifacts["meta.json"]["vessel_count"]
+    assert (fleet_receipt, space_receipt, generation) == tuple(
+        now.timestamp() + n for n in (1, 3, 9)
+    )
+    assert "delay_fill_shadow" not in artifacts["outlook.json"]

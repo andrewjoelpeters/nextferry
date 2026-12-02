@@ -34,6 +34,12 @@ The diagnostic replay used raw WSF counts received before the missing issues at 
 
 All four boats still had positive WSF space reports close to departure. This pilot measures coverage and the interaction between input continuity and the forecast window. It supplies no observed fills to test the reliability of the two additional calls.
 
+To reproduce the diagnostic from the public capture, select the latest board received by 7:40 a.m. Pacific. Its issue time is 7:39:04. Use the first receipt of each earlier distinct issue and keep the points and gap markers that were visible by that cutoff.
+
+1. For the missing issues at 7:19:06 and 7:34:03, take the latest valid terminal-space response received before the issue. The matching raw responses arrived at 7:18:47 and 7:33:47. Substitute the same-sailing, same-deck count at the original issue time. Remove the break at the next valid count only if its assignment and deck are still the same. Keep every other break.
+2. Pass the retained segment to `forecast_with_evidence` with the original issue time and published departure estimate. Use the 15-minute window for the restore-only comparison and 21 minutes for the widened comparison when the 15-minute rule abstains outside its window.
+3. Apply `earlier_room_model.json` without refitting. Use the selected board's count and capacity, the original schedule and the preceding-slot evidence available within the capture. Accept an added room call only when the widened rule offers room and the internal risk passes the frozen 5% gate.
+
 ## Collect live cases with a chance of reaching zero
 
 Rank prospective capture windows by how often eligible sailings later showed a zero across two historical periods. Here an eligible sailing had a usable positive report at the 15-minute cutoff. The counts retain unresolved outcomes in the denominator. Use these windows to deliberately seek fill events and track those results separately from a representative service-day sample.

@@ -3,11 +3,13 @@
 import argparse
 import json
 import sqlite3
+import zlib
 from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
+from backend.position_disagreement_shadow import ARTIFACT, VERSION
 from backend.replay import PT
 from scripts.materialize_position_eta_shadow import position_departure
 from scripts.score_vessel_fill_shadow import (
@@ -20,8 +22,25 @@ from scripts.score_vessel_fill_shadow import (
 LEAD = 15 * 60
 
 
-def score(db, start, end):
+def score(db, start, end, *, disagreement=False):
     timeline, outlooks, clocks, slots = saved_issues(db, start, end, end)
+    shadows = {}
+    if disagreement:
+        for issue, payload in db.execute(
+            """SELECT observed, payload FROM drive_on_replays
+            WHERE artifact=? AND observed BETWEEN ? AND ?""",
+            (ARTIFACT, timeline[0] if timeline else start, end),
+        ):
+            shadow = json.loads(zlib.decompress(payload))
+            receipt = shadow.get("receipt")
+            if (
+                clocks.get(issue) is not None
+                and shadow.get("generated") == clocks[issue][0]
+                and shadow.get("version") == VERSION
+                and isinstance(receipt, (int, float))
+                and 0 <= clocks[issue][0] - receipt <= 180
+            ):
+                shadows[issue] = receipt, shadow["candidates"]
     operations = defaultdict(set)
     for (*slot, vessel), stamps in recorded_departures(db, slots, start, end).items():
         operations[tuple(slot)].update((vessel, stamp) for stamp in stamps)
@@ -31,7 +50,14 @@ def score(db, start, end):
     for slot in sorted(slots):
         origin, destination, scheduled = slot
         day = (datetime.fromtimestamp(scheduled, PT) - timedelta(hours=3)).date()
-        tally = slot_counts(slot, timeline, outlooks, clocks, operations[slot])
+        tally = slot_counts(
+            slot,
+            timeline,
+            outlooks,
+            clocks,
+            operations[slot],
+            shadows=shadows if disagreement else None,
+        )
         for group in (
             total,
             by_day[day.isoformat()],
@@ -46,7 +72,7 @@ def score(db, start, end):
     )
 
 
-def slot_counts(slot, timeline, outlooks, clocks, operations):
+def slot_counts(slot, timeline, outlooks, clocks, operations, *, shadows=None):
     cutoff = slot[2] - LEAD
     counts = Counter(slots=1)
     issue = latest_as_of(timeline, clocks, cutoff)
@@ -71,7 +97,40 @@ def slot_counts(slot, timeline, outlooks, clocks, operations):
         counts["no_eligible_departure_estimate"] = 1
         return counts
     counts["issued"] = 1
-    alternate = position_departure(row, issue)
+    if shadows is None:
+        alternate = position_departure(row, issue)
+    else:
+        if issue not in shadows:
+            counts["no_shadow_issue"] = 1
+            return counts
+        counts["shadow_issues"] = 1
+        receipt, proposals = shadows[issue]
+        matches = [
+            candidate
+            for candidate in proposals
+            if (
+                candidate["origin"],
+                candidate["destination"],
+                candidate["scheduled"],
+                candidate["vessel"],
+            )
+            == (*slot, row["vessel"])
+        ]
+        alternate = None
+        if len(matches) == 1:
+            item = matches[0]
+            departure = item["departure"]
+            if (
+                item["baseline"] == baseline
+                and type(departure) is int
+                and max(slot[2], clocks[issue][0]) <= departure < baseline
+                and item["reported_at"] <= receipt
+                and 0 <= clocks[issue][0] - item["reported_at"] <= 180
+            ):
+                alternate = departure
+        if matches and alternate is None:
+            counts["invalid_shadow"] = 1
+            return counts
     counts["changed"] = int(alternate is not None)
     candidate = baseline if alternate is None else alternate
     vessel, actual = next(iter(operations)) if len(operations) == 1 else (None, None)
@@ -98,6 +157,11 @@ def main():
     parser.add_argument("--start", type=date.fromisoformat, required=True)
     parser.add_argument("--through", type=date.fromisoformat, required=True)
     parser.add_argument(
+        "--position-disagreement",
+        action="store_true",
+        help="Score the private position-disagreement candidate",
+    )
+    parser.add_argument(
         "--check",
         action="store_true",
         help="Require a scored departure on the last requested day",
@@ -111,7 +175,7 @@ def main():
         sqlite3.connect(args.database.resolve().as_uri() + "?mode=ro", uri=True)
     ) as db:
         db.execute("BEGIN")
-        report = score(db, start, end)
+        report = score(db, start, end, disagreement=args.position_disagreement)
     print(json.dumps(report, indent=2))
     if args.check and not report["by_day"].get(args.through.isoformat(), {}).get(
         "scored"

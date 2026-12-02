@@ -16,6 +16,7 @@ import logging
 import os
 import subprocess
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import timedelta
@@ -26,6 +27,7 @@ import boto3
 from botocore.config import Config
 from fastapi.templating import Jinja2Templates
 
+from . import position_disagreement_shadow
 from .arrival_alerts import dispatch, public_key, signing_key
 from .bulletin_history import archive_bulletins
 from .config import CROSSING_TIME_MINUTES, ROUTES
@@ -125,15 +127,32 @@ def collect_once(*, persist_history: bool = True) -> dict[str, Any]:
 
 
 def _collect_cycle(
-    persist_history, interval_override=None, *, persist_departure_positions=False
+    persist_history,
+    interval_override=None,
+    *,
+    persist_departure_positions=False,
+    position_history=None,
 ):
     """Fetch WSDOT data and build the live artifacts.
 
     Raises if vessel or sailing data cannot be fetched so the caller can keep
     serving the previous R2 objects instead of publishing a broken snapshot.
     """
+    if position_history is not None:
+        position_history.append(None)
     positions = get_vessel_positions()
     vessel_received_at = current_time()
+    if position_history is not None:
+        receipt = vessel_received_at.timestamp()
+        previous = position_history[-2] if len(position_history) >= 2 else None
+        if previous is None or previous[0] < receipt:
+            try:
+                position_history[-1] = (
+                    receipt,
+                    position_disagreement_shadow.observe(positions, receipt),
+                )
+            except Exception:
+                logger.exception("Position-disagreement observation failed")
     if persist_departure_positions:
         try:
             with closing(get_connection()) as conn, conn:
@@ -167,6 +186,22 @@ def _collect_cycle(
             conn, routes_data, terminals, int(generated_at.timestamp())
         )
 
+    disagreement = None
+    if position_history is not None and position_history[-1] is not None:
+        age = generated_at.timestamp() - vessel_received_at.timestamp()
+        if 0 <= age <= 180:
+            try:
+                disagreement = position_disagreement_shadow.candidates(
+                    routes_data,
+                    outlook,
+                    positions,
+                    [poll[1] if poll is not None else {} for poll in position_history],
+                    generated_at.timestamp(),
+                )
+            except Exception:
+                logger.exception("Position-disagreement shadow failed")
+        else:
+            position_history[-1] = None
     interval = (
         max(1, interval_override)
         if interval_override is not None
@@ -237,6 +272,7 @@ def _collect_cycle(
             vessel_received_at.timestamp(),
             space_received_at,
             generated_at.timestamp(),
+            disagreement,
         ),
     )
 
@@ -429,6 +465,9 @@ def main(argv: list[str] | None = None) -> None:
     public_history_job = None
     next_public_history = 0.0
     next_history = 0.0
+    positions_for_shadow: deque[tuple[float, dict] | None] | None = (
+        deque(maxlen=4) if not args.no_history and not scenario_path else None
+    )
     while True:
         started = time.monotonic()
         interval = ACTIVE_SECONDS
@@ -464,6 +503,7 @@ def main(argv: list[str] | None = None) -> None:
                     args.interval,
                     persist_departure_positions=not args.no_history
                     and not scenario_path,
+                    position_history=positions_for_shadow,
                 )
             )
             if history_written:
@@ -495,13 +535,38 @@ def main(argv: list[str] | None = None) -> None:
                         "DELETE FROM delay_fill_shadow WHERE observed=?",
                         (outlook["now"],),
                     )
+                    positions, receipt, space_received, generated, disagreement = (
+                        delay_inputs
+                    )
+                    conn.execute(
+                        "DELETE FROM drive_on_replays WHERE artifact=? AND observed=?",
+                        (position_disagreement_shadow.ARTIFACT, outlook["now"]),
+                    )
                     if scenario_path:
                         conn.execute(
                             "DELETE FROM outlook_clocks WHERE observed=?",
                             (outlook["now"],),
                         )
                     else:
-                        _, _, space_received, generated = delay_inputs
+                        if disagreement is not None:
+                            conn.execute("SAVEPOINT disagreement_shadow")
+                            try:
+                                save_replay(
+                                    conn,
+                                    position_disagreement_shadow.ARTIFACT,
+                                    outlook["now"],
+                                    dict(
+                                        generated=generated,
+                                        receipt=receipt,
+                                        version=position_disagreement_shadow.VERSION,
+                                        candidates=disagreement,
+                                    ),
+                                )
+                            except Exception:
+                                conn.execute("ROLLBACK TO disagreement_shadow")
+                                logger.exception("Position-disagreement archive failed")
+                            finally:
+                                conn.execute("RELEASE disagreement_shadow")
                         conn.execute(
                             "INSERT OR REPLACE INTO outlook_clocks VALUES (?,?,?)",
                             (outlook["now"], generated, space_received),
@@ -513,7 +578,14 @@ def main(argv: list[str] | None = None) -> None:
                         )
                         conn.execute("SAVEPOINT delay_fill")
                         try:
-                            record_delay_fill(conn, outlook["sailings"], *delay_inputs)
+                            record_delay_fill(
+                                conn,
+                                outlook["sailings"],
+                                positions,
+                                receipt,
+                                space_received,
+                                generated,
+                            )
                         except Exception:
                             conn.execute("ROLLBACK TO delay_fill")
                             logger.exception("Vessel-aware fill shadow log failed")

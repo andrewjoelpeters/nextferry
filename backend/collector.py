@@ -273,6 +273,56 @@ def _collect_cycle(
     )
 
 
+def archive_prediction_issue(
+    outlook, delay_inputs, *, dock_arrival=None, simulated=False
+):
+    """Commit one archived outlook and its private prediction comparisons."""
+    with closing(get_connection()) as conn, conn:
+        record_outlook(conn, outlook["sailings"])
+        save_replay(conn, "outlook", outlook["now"], outlook)
+        conn.execute(
+            "DELETE FROM delay_fill_shadow WHERE observed=?",
+            (outlook["now"],),
+        )
+        conn.execute(
+            "DELETE FROM dock_arrival_shadow WHERE observed=?",
+            (outlook["now"],),
+        )
+        if simulated:
+            conn.execute(
+                "DELETE FROM outlook_clocks WHERE observed=?",
+                (outlook["now"],),
+            )
+        else:
+            _, _, space_received, generated = delay_inputs
+            conn.execute(
+                "INSERT OR REPLACE INTO outlook_clocks VALUES (?,?,?)",
+                (outlook["now"], generated, space_received),
+            )
+            conn.execute(
+                """DELETE FROM outlook_clocks WHERE observed < (
+                    SELECT MIN(observed) FROM drive_on_replays WHERE artifact='outlook'
+                )""",
+            )
+            conn.execute("SAVEPOINT delay_fill")
+            try:
+                record_delay_fill(conn, outlook["sailings"], *delay_inputs[:4])
+            except Exception:
+                conn.execute("ROLLBACK TO delay_fill")
+                logger.exception("Vessel-aware fill shadow log failed")
+            finally:
+                conn.execute("RELEASE delay_fill")
+            if dock_arrival is not None:
+                conn.execute("SAVEPOINT dock_arrival")
+                try:
+                    dock_arrival.record(conn, outlook, generated)
+                except Exception:
+                    conn.execute("ROLLBACK TO dock_arrival")
+                    logger.exception("Dock arrival shadow log failed")
+                finally:
+                    conn.execute("RELEASE dock_arrival")
+
+
 def _artifact_body(content: Any) -> bytes:
     if isinstance(content, str):
         return content.encode("utf-8")
@@ -522,53 +572,12 @@ def main(argv: list[str] | None = None) -> None:
                         dispatch, publisher, push_key, artifacts["meta.json"], time.time
                     )
             if not args.no_history:
-                with closing(get_connection()) as conn, conn:
-                    outlook = artifacts["outlook.json"]
-                    record_outlook(conn, outlook["sailings"])
-                    save_replay(conn, "outlook", outlook["now"], outlook)
-                    conn.execute(
-                        "DELETE FROM delay_fill_shadow WHERE observed=?",
-                        (outlook["now"],),
-                    )
-                    conn.execute(
-                        "DELETE FROM dock_arrival_shadow WHERE observed=?",
-                        (outlook["now"],),
-                    )
-                    if scenario_path:
-                        conn.execute(
-                            "DELETE FROM outlook_clocks WHERE observed=?",
-                            (outlook["now"],),
-                        )
-                    else:
-                        _, _, space_received, generated = delay_inputs
-                        conn.execute(
-                            "INSERT OR REPLACE INTO outlook_clocks VALUES (?,?,?)",
-                            (outlook["now"], generated, space_received),
-                        )
-                        conn.execute(
-                            """DELETE FROM outlook_clocks WHERE observed < (
-                                SELECT MIN(observed) FROM drive_on_replays WHERE artifact='outlook'
-                            )""",
-                        )
-                        conn.execute("SAVEPOINT delay_fill")
-                        try:
-                            record_delay_fill(
-                                conn, outlook["sailings"], *delay_inputs[:4]
-                            )
-                        except Exception:
-                            conn.execute("ROLLBACK TO delay_fill")
-                            logger.exception("Vessel-aware fill shadow log failed")
-                        finally:
-                            conn.execute("RELEASE delay_fill")
-                        if dock_arrival is not None:
-                            conn.execute("SAVEPOINT dock_arrival")
-                            try:
-                                dock_arrival.record(conn, outlook, generated)
-                            except Exception:
-                                conn.execute("ROLLBACK TO dock_arrival")
-                                logger.exception("Dock arrival shadow log failed")
-                            finally:
-                                conn.execute("RELEASE dock_arrival")
+                archive_prediction_issue(
+                    artifacts["outlook.json"],
+                    delay_inputs,
+                    dock_arrival=dock_arrival,
+                    simulated=bool(scenario_path),
+                )
             if history_written:
                 try:
                     extract_sailing_events()

@@ -142,3 +142,191 @@ def test_collectors_use_saved_fleet_receipt_and_later_generation(tmp_path, monke
     assert forecast.call_args.kwargs["vessel_received_at"].timestamp() == now - 15
     assert replayed["outlook.json"]["now"] == int(now)
     assert cycles[0][1:] == (now - 15, now - 5, now)
+
+
+def combined_capture(start):
+    from datetime import timedelta
+
+    from tests.scenarios import _BI, _ED, _KING, _SEA, _make_sailing, _scenario, _vessel
+
+    def at(minutes):
+        return start + timedelta(minutes=minutes)
+
+    def route(origin, destination, dep, vessel, vessel_id, route_id):
+        return {
+            "DepartingTerminalID": origin["id"],
+            "DepartingTerminalName": origin["name"],
+            "ArrivingTerminalID": destination["id"],
+            "ArrivingTerminalName": destination["name"],
+            "SailingNotes": "",
+            "Times": [_make_sailing(dep, vessel, 1, vessel_id, [route_id])],
+        }
+
+    day = header(at(-20).timestamp())
+    day["schedule_receipts"]["5"]["data"] = {
+        "ScheduleName": "Combined replay",
+        "TerminalCombos": [
+            route(_SEA, _BI, at(-38), "Tacoma", 32, 5),
+            route(_BI, _SEA, at(0), "Tacoma", 32, 5),
+        ],
+    }
+    day["schedule_receipts"]["6"]["data"] = {
+        "ScheduleName": "Combined replay",
+        "TerminalCombos": [route(_KING, _ED, at(31), "Spokane", 30, 6)],
+    }
+    rows = [day]
+    for minute, spaces in (
+        (-15, 100),
+        (-10, 91),
+        (-5, 82),
+        (0, 70),
+        (5, 60),
+        (10, 50),
+        (15, 31),
+        (20, 26),
+        (25, 14),
+        (30, 0),
+        (35, 0),
+    ):
+        if minute < 15:
+            tacoma = _vessel(
+                32,
+                "Tacoma",
+                1,
+                _SEA,
+                _BI,
+                47.62109,
+                -122.499347,
+                9.2,
+                None,
+                False,
+                at(-17),
+                None,
+                at(-38),
+                "sea-bi",
+            )
+        else:
+            tacoma = _vessel(
+                32,
+                "Tacoma",
+                1,
+                _BI,
+                _SEA,
+                47.622447,
+                -122.509073,
+                0.1,
+                None,
+                minute < 25,
+                None if minute < 25 else at(22),
+                None,
+                at(0),
+                "sea-bi",
+            )
+        spokane = _vessel(
+            30,
+            "Spokane",
+            1,
+            _KING,
+            _ED,
+            47.795129,
+            -122.494933,
+            0.1,
+            None,
+            minute < 35,
+            None if minute < 35 else at(34),
+            None,
+            at(31),
+            "ed-king",
+        )
+        fleet = _scenario([tacoma, spokane], now=at(minute))["vessels"]
+        terminal = {
+            "TerminalID": _KING["id"],
+            "TerminalName": _KING["name"],
+            "DepartingSpaces": [
+                {
+                    "Departure": _ms_date(at(31)),
+                    "IsCancelled": False,
+                    "VesselID": 30,
+                    "VesselName": "Spokane",
+                    "MaxSpaceCount": 100,
+                    "SpaceForArrivalTerminals": [
+                        {
+                            "TerminalID": _ED["id"],
+                            "TerminalName": _ED["name"],
+                            "ReservableSpaceCount": 0,
+                            "DriveUpSpaceCount": spaces,
+                            "MaxSpaceCount": 100,
+                            "DisplayDriveUpSpace": True,
+                        }
+                    ],
+                }
+            ],
+        }
+        rows.append(poll(at(minute).timestamp(), fleet=fleet, space=[terminal]))
+    return rows
+
+
+def test_full_replay_records_both_private_predictions_without_changing_board(
+    tmp_path, monkeypatch, capsys
+):
+    import sqlite3
+    from contextlib import closing
+
+    from scripts.score_dock_arrival_shadow import score as score_dock
+    from scripts.score_vessel_fill_shadow import score as score_fill
+
+    start = datetime(2026, 7, 2, 12, tzinfo=PT)
+    source = tmp_path / "inputs.ndjson"
+    source.write_text(
+        "".join(json.dumps(row) + "\n" for row in combined_capture(start))
+    )
+    db_path = tmp_path / "shadows.db"
+
+    def run(extra, artifacts):
+        monkeypatch.setattr(
+            "sys.argv",
+            [
+                "replay_public_inputs",
+                str(source),
+                "--artifacts-dir",
+                str(artifacts),
+                *extra,
+            ],
+        )
+        main()
+        return capsys.readouterr().out
+
+    previous_clock = replay.get_replay_time()
+    plain = run([], tmp_path / "plain")
+    paired = run(["--shadow-db", str(db_path)], tmp_path / "paired")
+    assert paired == plain
+    assert replay.get_replay_time() == previous_clock
+    for file in (tmp_path / "plain").rglob("*.html"):
+        assert (
+            file.read_bytes()
+            == (tmp_path / "paired" / file.relative_to(tmp_path / "plain")).read_bytes()
+        )
+
+    t = start.timestamp()
+    with closing(sqlite3.connect(db_path)) as db:
+        dock = score_dock(db, t - 1200, t + 3600)
+        fill = score_fill(db, t - 1200, t + 3600)["total"]["fill_timing"]
+        assert dock["coverage"]["monitored_issues"] == 11
+        assert dock["total"]["scored"] == 1
+        assert (
+            dock["total"]["candidate_abs_seconds"]
+            < dock["total"]["baseline_abs_seconds"]
+        )
+        assert fill["paired"] == fill["bracketed"] == fill["changed"] == 1
+
+
+def test_shadow_export_wont_overwrite_an_existing_database(tmp_path, monkeypatch):
+    path = tmp_path / "existing.db"
+    path.write_text("original")
+    monkeypatch.setattr(
+        "sys.argv",
+        ["replay_public_inputs", str(tmp_path / "inputs"), "--shadow-db", str(path)],
+    )
+    with pytest.raises(SystemExit, match="2"):
+        main()
+    assert path.read_text() == "original"

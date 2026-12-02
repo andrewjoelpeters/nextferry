@@ -25,3 +25,20 @@ The reconstructed issue uses the later of the fleet and terminal-space receipt c
 The old board showed three cancellation cards in the schedule-reset case. The staged release showed the 3:40, 4:25 and 5:10 p.m. operating sailings before the notices. The forecasts in the two outlook JSON objects had the same slot states and point estimates, so the board matters for interpreting this change.
 
 In a second controlled case, the inbound vessel feed supplied an ETA three hours ahead. The baseline moved a 2:20 p.m. return trip to 5:10 p.m. The staged release estimated 2:25 p.m. using the same receipts. This demonstrates the guard's behavior under the injected failure. Independent future outcomes are needed to quantify live error reduction.
+
+## Verify the combined private collectors
+
+On the combined checkout, add `--shadow-db` to exercise the same prediction archive writer used by the live collector. Use a new destination file. The replay publishes no artifacts or reminders, uses captured receipt clocks for history and resets the previous vessel observation after a failed fleet request.
+
+```sh
+uv run python -m scripts.replay_public_inputs /tmp/ferry-inputs.ndjson \
+  --shadow-db /tmp/replayed-ferry.db --artifacts-dir /tmp/replayed-board \
+  > /tmp/replayed-outlooks.ndjson
+uv run python -m scripts.forecast_health /path/to/backtests \
+  --through 2026-12-02 --shadow-db /tmp/replayed-ferry.db \
+  --vessel-fill-db /tmp/replayed-ferry.db --output /tmp/replayed-health.html
+```
+
+Use the capture's Pacific service date for the score window. The export contains replay evidence only. Both studies need prospective live outcomes. On the December 2 capture, all 42 paired public NDJSON outputs and all four artifacts per issue matched the staged checkout byte for byte. The private dock watcher monitored all 42 issues. The capture contained no eligible dock-arrival changes or timed fill forecasts at the cutoff.
+
+The controlled combined replay in `tests/test_replay_public_inputs.py` exercises both models in one process and exports one SQLite database. The dock comparison saved matched errors of seven minutes and two minutes. The fill comparison saved a changed time, and both point estimates fell inside its observed positive-to-zero interval. Prediction Health displayed both comparisons from that export.

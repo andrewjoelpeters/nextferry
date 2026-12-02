@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import sqlite3
 from contextlib import ExitStack, closing
 from datetime import datetime, timedelta
 from math import isfinite
@@ -10,7 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from backend import collector
+from backend import collector, database, next_sailings, replay
 from backend.database import get_connection, init_db
 from backend.drive_on import record_outlook
 from backend.replay import PT, activate_replay, current_time
@@ -75,7 +76,9 @@ def scenarios(header, polls):
         )
 
 
-def replay_artifacts(path, scenario, fleet, space, persist_history):
+def replay_artifacts(
+    path, scenario, fleet, space, persist_history, *, dock_arrival=None
+):
     path.write_text(json.dumps(scenario))
     activate_replay(str(path))
     generated = current_time()
@@ -116,7 +119,35 @@ def replay_artifacts(path, scenario, fleet, space, persist_history):
                     observed(collector.get_vessel_positions, fleet),
                 )
             )
-        return collector.collect_once(persist_history=persist_history)
+        from backend import data_collector
+
+        # Snapshot bookkeeping in production normally uses the wall clock.
+        class ReplayDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                captured = datetime.fromtimestamp(fleet["received"], PT)
+                return captured.astimezone(tz) if tz else captured.replace(tzinfo=None)
+
+        stack.enter_context(patch.object(data_collector, "datetime", ReplayDateTime))
+        if dock_arrival is None:
+            return collector.collect_once(persist_history=persist_history)
+        artifacts, _, history_written, inputs = collector._collect_cycle(
+            persist_history, persist_departure_positions=True, dock_arrival=dock_arrival
+        )
+        collector.archive_prediction_issue(
+            artifacts["outlook.json"], inputs, dock_arrival=dock_arrival
+        )
+        if history_written:
+            collector.extract_sailing_events()
+        return artifacts
+
+
+def export_shadow_db(destination):
+    with TemporaryDirectory(dir=destination.parent) as temp:
+        path = Path(temp) / "shadows.db"
+        with closing(get_connection()) as source, closing(sqlite3.connect(path)) as db:
+            source.backup(db)
+        os.link(path, destination)
 
 
 def main():
@@ -127,12 +158,31 @@ def main():
         type=Path,
         help="Write each replayed board and other artifacts by issue",
     )
+    parser.add_argument(
+        "--shadow-db",
+        type=Path,
+        help="Write a new SQLite export of the private shadow replay",
+    )
     args = parser.parse_args()
+    dock_arrival = None
+    if args.shadow_db is not None:
+        if args.shadow_db.exists():
+            parser.error("Choose a new shadow database path")
+        if not hasattr(collector, "archive_prediction_issue"):
+            parser.error("This checkout cannot replay the private shadow writers")
+        from backend.dock_arrival_shadow import DockArrivalShadow
+
+        dock_arrival = DockArrivalShadow()
     with (
         TemporaryDirectory(prefix="nextferry-input-replay-") as temp,
         args.capture.open() as source,
+        patch.object(database, "_db_path", None),
+        patch.object(replay, "_replay_time", None),
+        patch.object(replay, "_scenario_data", None),
+        patch.object(next_sailings, "CACHED_DELAYS", {}),
+        patch.object(next_sailings, "_last_predictions", {}, create=True),
+        patch.dict(os.environ, RAILWAY_VOLUME_MOUNT_PATH=temp),
     ):
-        os.environ["RAILWAY_VOLUME_MOUNT_PATH"] = temp
         path = Path(temp) / "scenario.json"
         init_db()
         header = json.loads(next(source))
@@ -145,7 +195,12 @@ def main():
             if scenario is not None:
                 persist_history = received >= next_history
                 artifacts = replay_artifacts(
-                    path, scenario, fleet, space, persist_history
+                    path,
+                    scenario,
+                    fleet,
+                    space,
+                    persist_history,
+                    dock_arrival=dock_arrival,
                 )
                 if persist_history:
                     next_history = received + collector.HISTORY_SECONDS
@@ -155,8 +210,11 @@ def main():
                     collector.write_local(
                         artifacts, args.artifacts_dir / str(outlook["now"])
                     )
-                with closing(get_connection()) as db, db:
-                    record_outlook(db, outlook["sailings"])
+                if dock_arrival is None:
+                    with closing(get_connection()) as db, db:
+                        record_outlook(db, outlook["sailings"])
+            elif dock_arrival is not None:
+                dock_arrival.reset()
             print(
                 json.dumps(
                     dict(
@@ -176,6 +234,8 @@ def main():
                     separators=(",", ":"),
                 )
             )
+        if args.shadow_db is not None:
+            export_shadow_db(args.shadow_db)
 
 
 if __name__ == "__main__":

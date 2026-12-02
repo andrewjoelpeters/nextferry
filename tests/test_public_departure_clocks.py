@@ -95,3 +95,21 @@ def test_conflicting_export_only_slot_never_enters_space_cohort(tmp_path):
         result = audit(db, [path], "Puyallup", date(2026, 11, 29), date(2026, 11, 29))
     assert result["export_only_slots"] == result["with_valid_count"] == 0
     assert result["excluded_conflicting_export_only_slots"] == 1
+
+
+def test_vesselwatch_uses_colman_for_seattle(tmp_path):
+    from scripts.compare_departure_history import read_exports
+
+    path = tmp_path / "Puyallup.csv"
+    path.write_text(
+        "Vessel,Departing,Arriving,Scheduled Depart,Actual Depart,Date\n"
+        "Puyallup,Colman,Bainbridge,22:40,22:47,10/24/2026\n"
+        "Puyallup,Bainbridge,Colman,20:10,20:09,10/24/2026\n"
+    )
+    day = date(2026, 10, 24)
+    records, excluded = read_exports([path], "Puyallup", day, day)
+    assert {pair: clocks for (pair, _), clocks in records.items()} == {
+        (7, 3): {"22:47"},
+        (3, 7): {"20:09"},
+    }
+    assert not excluded

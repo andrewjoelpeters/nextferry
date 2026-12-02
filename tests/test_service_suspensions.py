@@ -81,6 +81,15 @@ def test_archive_requires_receipt_exact_revision_and_explicit_route(
     all_routes = dict(bulletin, AllRoutesFlag=True)
     revised = dict(bulletin, AlertFullTitle="Service restored")
     case["windows"][0].update(bulletin_id=4, bulletin_sha256=bulletin_digest(bulletin))
+    case["named_cancellations"] = [
+        dict(
+            case["slots"][0],
+            known_at="2026-10-05T06:54:00-07:00",
+            source="named example",
+            bulletin_id=4,
+            bulletin_sha256=bulletin_digest(bulletin),
+        )
+    ]
     wrong_route = dict(
         case,
         windows=[
@@ -122,6 +131,17 @@ def test_archive_requires_receipt_exact_revision_and_explicit_route(
             for i in (-1, 0, 1, 2, 3, 900, 901, 902)
         ]
         assert archive_decisions(db, wrong_route, cutoff)["matched_windows"] == 0
+        without_digest = dict(
+            case,
+            named_cancellations=[
+                dict(case["named_cancellations"][0], bulletin_sha256=None)
+            ],
+        )
+        digest_audit = archive_decisions(
+            db, without_digest, cutoff + timedelta(seconds=1)
+        )
+        assert digest_audit["matched_named_cancellations"] == 0
+        assert not digest_audit["decisions"][0]["suppressed"]
         assert (
             archive_decisions(db, systemwide, cutoff + timedelta(seconds=901))[
                 "matched_windows"
@@ -137,6 +157,26 @@ def test_archive_requires_receipt_exact_revision_and_explicit_route(
 
     assert [r["archive_status"] for r in audits] == ["no_poll"] + ["fresh"] * 7
     assert [r["matched_windows"] for r in audits] == [0, 0, 1, 0, 1, 0, 0, 0]
+    assert [r["matched_named_cancellations"] for r in audits] == [
+        0,
+        0,
+        1,
+        0,
+        1,
+        0,
+        0,
+        0,
+    ]
+    assert [r["decisions"][0]["suppressed"] for r in audits] == [
+        False,
+        False,
+        True,
+        False,
+        True,
+        False,
+        False,
+        False,
+    ]
     assert [r["decisions"][1]["suppressed"] for r in audits] == [
         False,
         False,
@@ -225,3 +265,37 @@ def test_published_audit_counts_a_departure_on_a_would_be_hidden_slot(
         unresolved = audit_published(archive, history, case, cutoff)
         assert unresolved["counts"]["unresolved_timestamp"] == 1
         assert "departed_after_issue" not in unresolved["counts"]
+
+
+def test_public_schedule_reset_removes_only_the_named_slots():
+    from scripts.replay_service_suspension import score_reviewed
+
+    path = Path(__file__).parent / "fixtures/wsf-bainbridge-2026-10-24-reset.json"
+    case = json.loads(path.read_text())
+    report_time = instant(case["published_notices"][-1]["public_indexed_at"])
+    before = replay(case, instant("2026-10-24T22:20:07.235-07:00"))
+    after = replay(case, report_time)
+
+    assert score_reviewed(before) == {
+        "cancelled_still_eligible": 2,
+        "cancelled_excluded": 0,
+        "operated_still_eligible": 6,
+        "operated_excluded": 0,
+        "unresolved": 1,
+    }
+    assert score_reviewed(after) == {
+        "cancelled_still_eligible": 0,
+        "cancelled_excluded": 2,
+        "operated_still_eligible": 6,
+        "operated_excluded": 0,
+        "unresolved": 1,
+    }
+    assert {row["origin"] for row in after if row["suppressed"]} == {3, 7}
+    extra_slots = [
+        {"origin": 8, "destination": 12, "scheduled": "2026-10-24T21:45:00-07:00"},
+        {"origin": 3, "destination": 7, "scheduled": "2026-10-24T21:45:01-07:00"},
+        {"origin": 3, "destination": 7, "scheduled": "2026-10-25T21:45:00-07:00"},
+    ]
+    untouched = replay(dict(case, slots=extra_slots), report_time)
+    assert not any(row["suppressed"] for row in untouched)
+    assert score_reviewed(untouched)["unresolved"] == 3

@@ -35,7 +35,7 @@ def archive_decisions(db, case, cutoff):
     receipt = snapshot[0] if snapshot else None
     age = (cutoff_ms - receipt) / 1000 if receipt is not None else None
     status = "no_poll" if age is None else "stale" if age > 600 else "fresh"
-    matched = []
+    matched = {}
     if status == "fresh" and snapshot:
         rows = json.loads(snapshot[1])
         id_counts = Counter(row["BulletinID"] for row in rows)
@@ -45,25 +45,43 @@ def archive_decisions(db, case, cutoff):
             if id_counts[row["BulletinID"]] == 1 and not row.get("AllRoutesFlag")
         }
         route_by_terminals = {frozenset(r["terminals"]): r["route_id"] for r in ROUTES}
-        for window in case["windows"]:
-            source = available.get(
-                (window.get("bulletin_id"), window.get("bulletin_sha256"))
-            )
-            route_id = route_by_terminals.get(
-                frozenset((window["origin"], window["destination"]))
-            )
-            if (
-                source
-                and route_id is not None
-                and route_id in (source.get("AffectedRouteIDs") or [])
-            ):
-                matched.append(window)
+        for kind in ("windows", "named_cancellations"):
+            matched[kind] = []
+            for directive in case.get(kind, ()):
+                source = available.get(
+                    (directive.get("bulletin_id"), directive.get("bulletin_sha256"))
+                )
+                route_id = route_by_terminals.get(
+                    frozenset((directive["origin"], directive["destination"]))
+                )
+                if (
+                    source
+                    and route_id is not None
+                    and route_id in (source.get("AffectedRouteIDs") or [])
+                ):
+                    if kind == "named_cancellations":
+                        # The exact API revision can precede the public social post.
+                        directive = dict(
+                            directive,
+                            known_at=datetime.fromtimestamp(
+                                receipt / 1000, UTC
+                            ).isoformat(),
+                        )
+                    matched[kind].append(directive)
     return dict(
         archive_status=status,
         latest_success_ms=receipt,
         age_seconds=age,
-        matched_windows=len(matched),
-        decisions=replay(dict(case, windows=matched), cutoff),
+        matched_windows=len(matched.get("windows", ())),
+        matched_named_cancellations=len(matched.get("named_cancellations", ())),
+        decisions=replay(
+            {
+                "slots": case["slots"],
+                "windows": matched.get("windows", ()),
+                "named_cancellations": matched.get("named_cancellations", ()),
+            },
+            cutoff,
+        ),
     )
 
 
@@ -78,22 +96,49 @@ def replay(case, cutoff):
             instant(row["known_at"]),
             row["source"],
         )
-        for row in case["windows"]
+        for row in case.get("windows", ())
     ]
+    cancellations = {}
+    for row in case.get("named_cancellations", ()):
+        known = instant(row["known_at"])
+        key = (row["origin"], row["destination"], instant(row["scheduled"]))
+        if known <= cutoff and (
+            key not in cancellations or known > cancellations[key][0]
+        ):
+            cancellations[key] = (known, row["source"])
     results = []
     for slot in case["slots"]:
         scheduled = instant(slot["scheduled"])
         window = suspension_for(
             windows, slot["origin"], slot["destination"], scheduled, cutoff
         )
+        named = cancellations.get((slot["origin"], slot["destination"], scheduled))
         results.append(
             dict(
                 **slot,
-                suppressed=window is not None,
-                source=window.source if window else None,
+                suppressed=bool(window or named),
+                source=named[1] if named else window.source if window else None,
             )
         )
     return results
+
+
+def score_reviewed(decisions):
+    counts = Counter(
+        cancelled_still_eligible=0,
+        cancelled_excluded=0,
+        operated_still_eligible=0,
+        operated_excluded=0,
+        unresolved=0,
+    )
+    for decision in decisions:
+        outcome = decision.get("reviewed_outcome")
+        if outcome in ("cancelled", "operated"):
+            action = "excluded" if decision["suppressed"] else "still_eligible"
+            counts[f"{outcome}_{action}"] += 1
+        else:
+            counts["unresolved"] += 1
+    return dict(counts)
 
 
 def audit_published(archive, history, case, cutoff):
@@ -207,6 +252,9 @@ if __name__ == "__main__":
         type=Path,
         help="Compare against an exact issue from the collector database",
     )
+    parser.add_argument(
+        "--reviewed", action="store_true", help="Score manually reviewed slot outcomes"
+    )
     args = parser.parse_args()
     if args.history and not args.archive:
         parser.error("--history requires --archive")
@@ -233,4 +281,9 @@ if __name__ == "__main__":
             result = archive_decisions(archive, case, args.at)
         else:
             result = replay(case, args.at)
+    if args.reviewed:
+        if isinstance(result, dict):
+            result["reviewed_scores"] = score_reviewed(result["decisions"])
+        else:
+            result = {"decisions": result, "reviewed_scores": score_reviewed(result)}
     print(json.dumps(result, indent=2))

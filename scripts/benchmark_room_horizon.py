@@ -53,10 +53,14 @@ def read(path, test_start, lead):
 
 def compare(primary, test_start, holdout=None, holdout_start=None):
     train_end = test_start - timedelta(days=7)
-    result = {"winter": {}, "summer": {}}
+    result = {"winter": {}, "summer": {}, "training_resolved": {}}
     for lead in LEADS:
         rows = read(primary, test_start, lead)
         counts = fit_calendar((row[:-1] for row in rows), train_end)
+        _, training_resolved = counts.get((), (0, 0))
+        if training_resolved == 0:
+            raise ValueError(f"No resolved training examples at the {lead}-minute lead")
+        result["training_resolved"][lead] = training_resolved
         result["winter"][lead] = score(rows, counts, test_start)
         if holdout:
             result["summer"][lead] = score(

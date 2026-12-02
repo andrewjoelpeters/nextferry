@@ -1,6 +1,9 @@
 from datetime import date
 
+import pytest
+
 from backend.drive_on import forecast_with_evidence
+from scripts import benchmark_room_horizon
 from scripts.benchmark_room_horizon import FORECAST_WINDOW, score
 
 
@@ -32,3 +35,18 @@ def test_room_calls_preserve_unknown_labels_and_do_not_override_tight_cases():
     assert result[f"{safe}_resolved"] == 1
     assert result[f"{safe}_false_room"] == 1
     assert result[f"{safe}_observed_open_left_out"] == 1
+
+
+def test_comparison_requires_resolved_training_data(monkeypatch):
+    day = date(2026, 1, 5)
+    no_labels_before_cutoff = [
+        (date(2025, 12, 20), 3, 5, False, 3, "space", "unknown", None, "space"),
+        (day, 3, 5, False, 3, "space", "unknown", False, "space"),
+    ]
+    monkeypatch.setattr(
+        benchmark_room_horizon, "read", lambda *_: no_labels_before_cutoff
+    )
+    with pytest.raises(
+        ValueError, match="No resolved training examples at the 5-minute lead"
+    ):
+        benchmark_room_horizon.compare(None, day)

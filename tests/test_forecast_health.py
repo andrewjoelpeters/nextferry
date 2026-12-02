@@ -9,6 +9,92 @@ def test_missing_history_is_not_zero(tmp_path):
     assert len(alerts) == 3 and "0/28 days measured" in html and "No score" in html
 
 
+def test_paired_comparison_uses_shared_denominator_and_leaves_gaps(tmp_path):
+    end = date(2026, 11, 28)
+    days = load_days(tmp_path, end)
+    day = dict(
+        decisions=100,
+        paired_issues=49,
+        shared_scored=40,
+        known_next=80,
+        shared_sailings=8,
+        shared_reference=dict(scored=40, wrong_next_sailing=8, late_over_10=4),
+        shared_candidate=dict(scored=40, wrong_next_sailing=2, late_over_10=0),
+    )
+    report = dict(
+        truth="next_recorded_departure",
+        daily={(end - timedelta(days=2)).isoformat(): day, end.isoformat(): day},
+    )
+    html, alerts = render(days, next_departure=report)
+    assert "Which ferry leaves next?" in html
+    assert "40 of 80 decisions" in html
+    assert "2 of 28 service days scored" in html
+    assert "20.0% of 40 shared decisions" in html
+    assert "5.0% of 40 shared decisions" in html
+    assert "M45.00,15.00 M430.00,15.00" in html
+    assert "<td>8 / 2</td>" in html and "<td>4 / 0</td>" in html
+    assert html.count('<td colspan="5">No report</td>') == 26
+    assert all("No shared next-departure outcomes" not in warning for warning in alerts)
+    del report["daily"][end.isoformat()]
+    html, alerts = render(days, next_departure=report)
+    assert f"No shared next-departure outcomes for {end}." in alerts
+    assert "Latest scored day 2026-11-26" in html
+    report["daily"][end.isoformat()] = dict(
+        day,
+        shared_scored=0,
+        shared_sailings=0,
+        shared_reference=dict(scored=0, wrong_next_sailing=0, late_over_10=0),
+        shared_candidate=dict(scored=0, wrong_next_sailing=0, late_over_10=0),
+    )
+    html, _ = render(days, next_departure=report)
+    assert html.count('<td colspan="5">No report</td>') == 26
+    assert "<td>No shared scores</td>" in html
+
+
+def test_paired_examples_preserve_fractional_clock_and_escape_vessel(tmp_path):
+    end = date(2026, 11, 28)
+    days = load_days(tmp_path, end)
+    sample = dict(scored=1, wrong_next_sailing=1, late_over_10=0)
+    report = dict(
+        truth="next_recorded_departure",
+        loading_order_shadow=True,
+        daily={
+            end.isoformat(): dict(
+                decisions=1,
+                paired_issues=1,
+                shared_scored=1,
+                known_next=1,
+                shared_sailings=1,
+                shared_reference=sample,
+                shared_candidate=sample,
+            )
+        },
+        examples={
+            end.isoformat(): [
+                dict(
+                    direction=[3, 7],
+                    decision=1795979400,
+                    issue=1795979399,
+                    recorded=(1795980000.5, 1795979950, "<Vessel>"),
+                    reference=(1795980002, 1795979960, "Tacoma"),
+                    candidate=(1795980003, 1795979960, "Tacoma"),
+                    flags=dict(reference=["wrong_next_sailing"], candidate=[]),
+                )
+            ]
+        },
+    )
+    html, _ = render(days, next_departure=report)
+    assert "<summary>Bainbridge to Seattle" in html
+    assert ".5 AM PST" in html and "&lt;Vessel&gt;" in html
+    assert html.count('<text x="237.5" y="141" text-anchor="middle">Nov 28</text>') == 2
+    assert "Loading-order shadow" in html
+    report["daily"][end.isoformat()]["shared_candidate"] = dict(sample, scored=0)
+    import pytest
+
+    with pytest.raises(ValueError, match="Invalid paired departure counts"):
+        render(days, next_departure=report)
+
+
 def test_monitor_compares_costly_errors_only_at_matching_lead(tmp_path):
     days = load_days(tmp_path, date(2026, 11, 28))
     last = max(days)

@@ -77,6 +77,11 @@ def test_scores_vessel_order_and_clock_on_shared_issues_during_long_delay():
     assert late["candidate"]["wrong_next_vessel"] == 0
     assert late["candidate"]["absolute_error_seconds"] == 60
     assert report["groups"]["next_two_within_15m"]["shared_scored"] == 1
+    (example,) = report["examples"][DAY.isoformat()]
+    assert example["issue"] == example["decision"] == START
+    assert example["recorded"] == (START + 300, START - 10800, "Delayed")
+    assert example["flags"]["reference"] == ["wrong_next_sailing", "late_over_10"]
+    assert example["flags"]["candidate"] == []
 
 
 def test_does_not_skip_ambiguous_earliest_event_or_score_through_a_cancellation():

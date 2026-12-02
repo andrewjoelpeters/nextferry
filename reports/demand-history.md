@@ -49,3 +49,11 @@ The frozen 30-minute model uses the same pre-embargo training rows as the benchm
 The collector writes the `fill_risk_shadow` rows separately from published outlook history. The table keys both probabilities to the same assignment, forecast generation time and model version. A prospective accuracy evaluation needs a single paired issue per sailing and later observed zero or continuously observed space.
 
 A January 10 Kingston smoke replay used raw public space observations as logger inputs. It wrote 25 pairs, including an 11:23 a.m. observation that moved from 43.4% to 52.0% risk when the preceding count was included. This exercises recording on public data. The smoke test did not score the outcome.
+
+## Score the paired shadow forecasts
+
+Run `uv run python -m scripts.score_fill_risk_shadow /path/to/ferry.db --day 2026-12-01` using a collector export. Score while the complete outlooks are still retained. The report chooses the latest saved outlook no later than 30 minutes before schedule and at most six minutes old. It uses one matched probability pair per scheduled direction and departure. A newer outlook can withhold a count or omit an assignment. Those cases do not fall back to an older probability pair.
+
+Both probabilities are scored on the same observed departures. A stable assignment reaching a reported zero supplies a positive outcome. An open outcome requires continuous positive evidence through departure. An outcome stays unresolved if the boat already left by cutoff, departure labels conflict, the boat or its capacity changes, or the necessary readings are missing. A space count without deck capacity cannot resolve the outcome. The result lists coverage and squared probability error by direction.
+
+A June 20 replay reconstructed outlooks from raw public observations. It matched 85 pairs and resolved 29 outcomes, of which 24 reported zero. This exercises the join on real measurements. The archival replay is selective and supplies no prospective production performance evidence.

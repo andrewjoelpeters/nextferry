@@ -108,7 +108,7 @@ def record_fill_risk(conn, rows):
         preceding = preceding_report(conn, row)
         baseline, candidate = probabilities(frozen_counts(), key, preceding)
         conn.execute(
-            """INSERT OR IGNORE INTO fill_risk_shadow
+            """INSERT OR REPLACE INTO fill_risk_shadow
                (origin,destination,scheduled,vessel,observed,baseline,candidate,preceding,version)
                VALUES (:origin,:destination,:scheduled,:vessel,:observed,:baseline,:candidate,:preceding,:model_version)""",
             dict(

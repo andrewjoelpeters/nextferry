@@ -2,12 +2,15 @@
 
 import argparse
 import json
+import re
 from bisect import bisect_right
 from collections import Counter, defaultdict
+from datetime import datetime
 from pathlib import Path
 
 from backend.config import TRACKED_DIRECTIONS
 from backend.timetable_coverage import MAX_FORECAST_AGE
+from backend.utils import parse_ms_date
 from scripts.capture_wsf_departure_history import history_departures
 from scripts.check_publication_timing import epoch
 from scripts.score_vessel_fill_shadow import exact_count
@@ -42,7 +45,13 @@ def public_boards(polls):
         generated = issue
         if "generated_at" in payload:
             generated = epoch(payload["generated_at"])
-            if generated is None or int(generated) != issue or generated > received:
+            # ISO generation clocks have microsecond precision. A replay
+            # generation at the raw receipt may round up on serialization.
+            if (
+                generated is None
+                or int(generated) != issue
+                or generated > round(received, 6)
+            ):
                 continue
         schedule = payload.get("today")
         slots = (
@@ -56,6 +65,23 @@ def public_boards(polls):
             if slot:
                 rows[slot].append(row)
         yield received, generated, issue, slots, rows
+
+
+def fleet_epoch(value):
+    """Read clocks from both raw WSF and the public NextFerry fleet JSON."""
+    if not isinstance(value, str):
+        return None
+    if not value.startswith("/Date("):
+        return epoch(value)
+    if not re.fullmatch(
+        r"/Date\([0-9]+(?:[+-](?:[01][0-9]|2[0-3])[0-5][0-9])?\)/", value
+    ):
+        return None
+    try:
+        parsed = parse_ms_date(value)
+    except (ValueError, OverflowError, OSError):
+        return None
+    return parsed.timestamp() if isinstance(parsed, datetime) else None
 
 
 def departure_clocks(polls, history=()):
@@ -82,7 +108,7 @@ def departure_clocks(polls, history=()):
                 or not row.get("VesselName")
             ):
                 continue
-            scheduled = epoch(row.get("ScheduledDeparture"))
+            scheduled = fleet_epoch(row.get("ScheduledDeparture"))
             # The published timetable keys name whole seconds.
             if scheduled is None or not scheduled.is_integer():
                 continue
@@ -91,8 +117,8 @@ def departure_clocks(polls, history=()):
             docked = row["AtDock"]
             if not docked:
                 owners[slot].add(identity)
-            actual = epoch(row.get("LeftDock"))
-            observed = epoch(row.get("TimeStamp"))
+            actual = fleet_epoch(row.get("LeftDock"))
+            observed = fleet_epoch(row.get("TimeStamp"))
             if (
                 observed is None
                 or not 0 <= fleet["received"] - observed <= MAX_POSITION_AGE

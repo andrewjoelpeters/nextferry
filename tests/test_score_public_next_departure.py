@@ -1,6 +1,9 @@
 from datetime import UTC, datetime
 
-from scripts.score_public_next_departure import score
+import pytest
+
+from scripts.score_public_next_departure import paired_replays, score, wsf_timetable
+from scripts.score_public_predictions import fleet_epoch, public_boards
 
 
 def stamp(value):
@@ -150,3 +153,148 @@ def test_equal_predicted_times_abstain_even_with_a_known_actual_order():
     assert kingston(result)["truth"]["status"] == "observed_next"
     assert kingston(result)["forecasts"]["outlook"]["status"] == "ambiguous_order"
     assert result["summary"]["paired_decisions"] == 0
+
+
+def test_paired_scores_use_one_departure_and_disclose_dropped_calls():
+    reference = reversal(estimates=(980, 1080))
+    candidate = reversal(estimates=(1040, 1020))
+    result = score(reference, candidate=candidate, timetable={(12, 8, 960)})
+    decision = kingston(result)
+    assert decision["board_received"] == {"reference": 895, "candidate": 895}
+    assert decision["truth"]["vessel"] == "B"
+    assert decision["forecasts"]["reference"]["vessel"] == "A"
+    assert decision["forecasts"]["candidate"]["vessel"] == "B"
+    assert result["summary"]["reference"]["wrong_sailing"] == 1
+    assert result["summary"]["candidate"]["wrong_sailing"] == 0
+
+    candidate[0]["outlook"]["data"] = None
+    result = score(reference, candidate=candidate, timetable={(12, 8, 960)})
+    assert kingston(result)["truth"] == decision["truth"]
+    assert result["summary"]["paired_decisions"] == 0
+    assert result["summary"]["reference"]["issued_with_observed_next"] == 1
+    assert result["summary"]["candidate"]["issued_with_observed_next"] == 0
+
+
+def test_paired_truth_does_not_drop_a_timetable_slot_the_forecasts_cancel():
+    reference, candidate = reversal(), reversal()
+    for polls in (reference, candidate):
+        polls[0]["outlook"]["data"]["sailings"][0]["state"] = "cancelled"
+    result = score(
+        reference, candidate=candidate, timetable={(12, 8, 920), (12, 8, 960)}
+    )
+    assert kingston(result)["truth"]["status"] == "possible_unobserved_competitor"
+
+
+def test_paired_truth_checks_an_overdue_vessel_still_reported_at_dock():
+    reference, candidate = reversal(missing=True), reversal(missing=True)
+    for polls in (reference, candidate):
+        polls[0]["outlook"]["data"]["sailings"].pop(0)
+    result = score(reference, candidate=candidate, timetable={(12, 8, 960)})
+    assert kingston(result)["truth"]["status"] == "possible_unobserved_competitor"
+
+
+def test_replay_pair_joins_raw_wsf_clocks_and_rejects_different_receipts():
+    reference, candidate = reversal(), reversal()
+    raw = []
+    for left, right in zip(reference, candidate, strict=True):
+        receipt = left["outlook"]["received"]
+        start = receipt - 0.5
+        space = {"started": receipt - 0.1, "received": receipt, "data": []}
+        fleet = {
+            "started": start,
+            "received": receipt - 0.2,
+            "data": [row.copy() for row in left["fleet"]["data"]],
+        }
+        for row in fleet["data"]:
+            for field in ("ScheduledDeparture", "LeftDock", "TimeStamp"):
+                if row[field] is not None:
+                    ms = int(datetime.fromisoformat(row[field]).timestamp() * 1000)
+                    row[field] = f"/Date({ms}-0800)/"
+        for poll in (left, right):
+            payload = poll["outlook"]["data"]
+            payload["now"] = int(receipt)
+            for row in payload["sailings"]:
+                row["observed"] = payload["now"]
+            poll.update(
+                source="local-wsf-replay",
+                terminal_space=space,
+                fleet={"started": start, "received": receipt - 0.2, "data": []},
+            )
+        raw.append(dict(vessels_wsf=fleet, terminal_space=space))
+
+    baseline, variant = paired_replays(reference, candidate, raw)
+    result = score(baseline, candidate=variant, timetable={(12, 8, 960)})
+    assert kingston(result)["truth"]["actual"] == 1010
+    assert result["summary"]["paired_decisions"] == 1
+    with pytest.raises(ValueError):
+        paired_replays(reference, candidate[:-1], raw)
+    candidate[0]["outlook"]["data"]["now"] -= 1
+    with pytest.raises(ValueError, match="generation"):
+        paired_replays(reference, candidate, raw)
+    candidate[0]["outlook"]["data"]["now"] += 1
+    candidate[-1]["terminal_space"] = dict(raw[-1]["terminal_space"], data=None)
+    with pytest.raises(ValueError, match="do not match"):
+        paired_replays(reference, candidate, raw)
+
+
+def test_replay_generation_can_round_up_to_receipt_precision():
+    raw_receipt = 1796235971.0991108
+    generated = 1796235971.099111
+    frame = poll(int(generated), raw_receipt, [], [])
+    frame["outlook"]["data"]["generated_at"] = stamp(generated)
+    assert list(public_boards([frame]))[0][:2] == (raw_receipt, generated)
+    frame["outlook"]["data"]["generated_at"] = stamp(generated + 0.000001)
+    assert not list(public_boards([frame]))
+
+
+def test_paired_truth_accounts_for_an_overdue_boat_first_seen_after_the_query():
+    reference = reversal(missing=True)
+    candidate = reversal(missing=True)
+    for frame in reference:
+        frame["fleet"]["data"] = [
+            row for row in frame["fleet"]["data"] if row["VesselName"] != "A"
+        ]
+    reference[2]["fleet"]["data"].append(vessel("A", 720, None, 977))
+    result = score(reference, candidate=candidate, timetable={(12, 8, 960)})
+    assert kingston(result)["truth"]["status"] == "possible_unobserved_competitor"
+
+    reference.insert(-1, poll(1020, 1025, [], [vessel("A", 720, None, 1015)]))
+    result = score(reference, candidate=candidate, timetable={(12, 8, 960)})
+    assert kingston(result)["truth"]["status"] == "observed_next"
+
+
+def test_raw_clocks_require_full_wsf_dates():
+    assert fleet_epoch("/Date(1100000-0800)/") == 1100
+    assert fleet_epoch("/Date(1100000-0800)/BAD") is None
+    assert fleet_epoch("/Date(1100000+2460)/") is None
+
+
+def test_paired_timetable_requires_current_pacific_service_day_coverage():
+    current = datetime(2026, 12, 2, 19, tzinfo=UTC).timestamp()
+    receipts = {
+        key: {
+            "started": current - 400,
+            "received": current - 300,
+            "data": {
+                "TerminalCombos": [
+                    {
+                        "DepartingTerminalID": origin,
+                        "ArrivingTerminalID": destination,
+                        "Times": [{"DepartingTime": stamp(current + 300)}],
+                    }
+                    for origin, destination in ((first, second), (second, first))
+                ]
+            },
+        }
+        for key, first, second in (("5", 3, 7), ("6", 8, 12))
+    }
+    assert len(wsf_timetable(receipts, current, current + 600)) == 4
+    with pytest.raises(ValueError, match="one Pacific service day"):
+        wsf_timetable(receipts, current, current + 86400)
+    times = receipts["5"]["data"]["TerminalCombos"][0]["Times"]
+    times[0]["DepartingTime"] = stamp(current - 86400)
+    with pytest.raises(ValueError, match="all tracked directions"):
+        wsf_timetable(receipts, current, current + 600)
+    times[0]["DepartingTime"] = "/Date(1100000-0800)/BAD"
+    with pytest.raises(ValueError, match="scheduled departure clock"):
+        wsf_timetable(receipts, current, current + 600)

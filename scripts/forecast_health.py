@@ -10,6 +10,8 @@ from pathlib import Path
 
 from backend.replay import PT
 from scripts.backtest_overdue_dock import prospective
+from scripts.vessel_fill_health import CSS as VESSEL_FILL_CSS
+from scripts.vessel_fill_health import load_vessel_fill, vessel_fill_section
 
 METRICS = {
     "scored_fraction": "Drive-on calls with known outcomes / eligible assignments",
@@ -140,7 +142,7 @@ def load_shadow(path, days):
         return prospective(db, int(start.timestamp()), int(end.timestamp()))
 
 
-def render(days, shadow=None):
+def render(days, shadow=None, *, vessel_fill=None):
     sources = {
         row.get("source", "unspecified")
         for leads in days.values()
@@ -150,7 +152,7 @@ def render(days, shadow=None):
         raise ValueError("Cannot compare different forecast sources in one report")
     source = escape(next(iter(sources), "no reports"))
     last = max(days)
-    alerts = []
+    fill_html, alerts = vessel_fill_section(vessel_fill, days)
     unassessed = []
     for lead in (5, 15, 30):
         row = days[last].get(lead)
@@ -265,11 +267,12 @@ def render(days, shadow=None):
             rows.append("<tr>" + "".join(f"<td>{v}</td>" for v in cells) + "</tr>")
     return (
         f"""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>NextFerry forecast health</title>
-    <style>body{{max-width:70rem;margin:auto;padding:2rem 1rem;font:16px system-ui;color:#183544;background:#fbfcfc}}h1,h2,figure{{margin:1rem 0}}section{{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:2rem}}figure{{border-top:2px solid #216780;padding-top:.6rem}}strong{{display:block;font-size:1.8rem}}small{{color:#435767}}table{{border-collapse:collapse;font-variant-numeric:tabular-nums}}td,th{{padding:.45rem;text-align:right;border-bottom:1px solid #d4dadd}}main{{overflow-x:auto}}li{{color:#933d13}}</style>
+    <style>body{{max-width:70rem;margin:auto;padding:2rem 1rem;font:16px system-ui;color:#183544;background:#fbfcfc}}h1,h2,figure{{margin:1rem 0}}section{{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:2rem}}figure{{border-top:2px solid #216780;padding-top:.6rem}}strong{{display:block;font-size:1.8rem}}small{{color:#435767}}table{{border-collapse:collapse;font-variant-numeric:tabular-nums}}td,th{{padding:.45rem;text-align:right;border-bottom:1px solid #d4dadd}}main{{overflow-x:auto}}li{{color:#933d13}}{VESSEL_FILL_CSS if fill_html else ""}</style>
     <h1>Prediction health</h1><p>Completed service days {min(days)} through {last} · Pacific · {source} forecasts</p>
     <ul>{"".join(f"<li>{a}</li>" for a in alerts)}</ul><h2>15 minutes before schedule</h2>
     <section>{"".join(chart(days, key) for key in METRICS)}</section>
     {("<details><summary>Comparisons with insufficient data</summary><ul>" + "".join(f"<li>{v}</li>" for v in unassessed) + "</ul></details>") if unassessed else ""}
+    {fill_html}
     {shadow_section(shadow)}
     <h2>Outcomes by lead time</h2><p>Timetable coverage counts a direction-minute when a dated schedule available at the cutoff listed service in that direction for the day. Gaps can hide sailings. Outlook calls use the collector generation clock. Late misses are predictions over ten minutes after actual departure. Dashes indicate missing measurements.</p>
     <main><table><thead><tr>{"".join(f"<th>{v}</th>" for v in ["Service day", "Lead (min)", "Calls / timetable slots", "Timetable direction-minutes covered / possible", "Slots without recent outlook", "Slots absent from latest outlook", "Eligible", "Fill scored", "Conditional warnings resolved / issued", "False room / room", "Late misses / departures", "Departure MAE (min)", "Fill times bracketed / issued", "Median minimum fill error (min)", "Median observation interval (min)", "Fill estimates early / late"])}</tr></thead>
@@ -295,10 +298,19 @@ if __name__ == "__main__":
         type=Path,
         help="Collector SQLite export for matched overdue departure forecasts",
     )
+    parser.add_argument(
+        "--vessel-fill-db",
+        type=Path,
+        help="Collector SQLite export for the vessel-aware drive-on scorecard",
+    )
     args = parser.parse_args()
     days = load_days(args.directory, args.through)
     html, warnings = render(
-        days, load_shadow(args.shadow_db, days) if args.shadow_db else None
+        days,
+        load_shadow(args.shadow_db, days) if args.shadow_db else None,
+        vessel_fill=load_vessel_fill(args.vessel_fill_db, days)
+        if args.vessel_fill_db
+        else None,
     )
     args.output.write_text(html)
     print(json.dumps({"through": args.through.isoformat(), "warnings": warnings}))

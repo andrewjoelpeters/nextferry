@@ -11,7 +11,7 @@ Fit the historical median on July and August. Compare on the same September reco
 | Edmonds | 672 | 48.97 | 24.59 | 24.36 |
 | Kingston | 673 | 44.98 | 29.84 | 25.57 |
 
-Both exports had full date coverage and reconciled to the published vehicle-category totals. At least one vehicle cell was present in 2,114 Edmonds and 2,115 Kingston sailing slots. The audit treats a date and sailing with every vehicle cell blank as unobserved. It also excludes multiple or unnamed vessel assignments for a scheduled slot.
+Both exports had full date coverage and reconciled to the published vehicle-category totals. At least one vehicle cell was present in 2,114 Edmonds and 2,115 Kingston sailing slots. The audit treats a date and sailing with every vehicle cell blank as unobserved. It also excludes multiple or unnamed vessel assignments for a scheduled slot, including competitors visible only in passenger fare counts.
 
 The September test measures how well earlier dates in the same export predicted the later fare counts. The public crosstabs were first observed by this project in December. This is retrospective demand evidence from one quarter. It has yet to show that the prior improves a future zero-space forecast or transfers into winter.
 
@@ -26,7 +26,7 @@ uv run python -m scripts.benchmark_fare_demand build \
   > fare-demand-q3.json
 ```
 
-The output contains the date-split evaluation and a separate profile fitted on all 92 dates. Lookups accept that profile from the recorded receipt time onward, and report the matching group and how many fare records support it. Use the receipt time of your own source exports when building a new profile.
+The output contains the date-split evaluation and a separate profile fitted on all 92 dates. Lookups accept that profile from the recorded receipt time onward, and report the matching group and how many fare records support it. The export's dates follow the sailing's service day. For example, the summer Friday service includes Edmonds' 12:45 a.m. sailing on Saturday morning. Lookups use NextFerry's 3 a.m. Pacific service-day boundary for the weekday/weekend group and keep the civil clock time for the slot. Use the receipt time of your own source exports when building a new profile. [WSF summer timetable](https://wsdot.com/Ferries/Schedule/scheduledetailbyroute.aspx?route=ed-king&schedrouteid=2333)
 
 ```sh
 uv run python -m scripts.benchmark_fare_demand lookup fare-demand-q3.json \

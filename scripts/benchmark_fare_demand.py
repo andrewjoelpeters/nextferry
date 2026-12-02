@@ -5,7 +5,7 @@ import csv
 import hashlib
 import json
 from collections import defaultdict
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from io import StringIO
 from pathlib import Path
 from statistics import mean, median
@@ -42,15 +42,19 @@ def read_crosstab(raw):
     ):
         raise ValueError("Expected the WSF Ridership by Sailing crosstab")
     columns = defaultdict(dict)
-    for index, label in enumerate(rows[2]):
+    fare_columns = defaultdict(list)
+    for index, label in enumerate(rows[2][2:], start=2):
+        day = datetime.strptime(rows[0][index], "%a %m/%d/%y").date()
+        fare_columns[day].append(index)
         if label not in VEHICLE_CLASSES:
             continue
-        day = datetime.strptime(rows[0][index], "%a %m/%d/%y").date()
         if label in columns[day]:
             raise ValueError(f"Duplicate vehicle class on {day}")
         columns[day][label] = index
-    if not columns or any(
-        classes.keys() != VEHICLE_CLASSES for classes in columns.values()
+    if (
+        not columns
+        or columns.keys() != fare_columns.keys()
+        or any(classes.keys() != VEHICLE_CLASSES for classes in columns.values())
     ):
         raise ValueError("Expected all five vehicle fare classes on each date")
 
@@ -62,7 +66,10 @@ def read_crosstab(raw):
         vessel = row[1].strip()
         for day, classes in columns.items():
             indices = classes.values()
+            if not any(row[index] for index in fare_columns[day]):
+                continue
             if not any(row[index] for index in indices):
+                sailings[day, slot].append((vessel, None))
                 continue
             counts = {index: fare_count(row[index]) for index in indices}
             for index, value in counts.items():
@@ -79,6 +86,8 @@ def read_crosstab(raw):
     eligible = []
     ambiguous = 0
     for (day, slot), matches in sorted(sailings.items()):
+        if all(count is None for _, count in matches):
+            continue
         if len(matches) != 1 or matches[0][0] in ("", "*"):
             ambiguous += 1
             continue
@@ -96,6 +105,10 @@ def read_crosstab(raw):
 
 def day_type(day):
     return "weekend" if day.weekday() >= 5 else "weekday"
+
+
+def service_day(stamp):
+    return (stamp.astimezone(PT) - timedelta(hours=3)).date()
 
 
 def profile(samples):
@@ -169,11 +182,8 @@ def build_prior(exports, received_at, test_start):
     directions = {}
     for origin, path in exports.items():
         rows, audit = read_crosstab(path.read_bytes())
-        if (
-            date.fromisoformat(audit["last_export_date"])
-            >= received_at.astimezone(PT).date()
-        ):
-            raise ValueError("The export contains dates on or after its receipt day")
+        if date.fromisoformat(audit["last_export_date"]) >= service_day(received_at):
+            raise ValueError("The export contains an incomplete service day at receipt")
         directions[origin] = {
             "source_audit": audit,
             "evaluation": evaluate(rows, test_start),
@@ -200,7 +210,9 @@ def lookup(manifest, origin, scheduled, issued):
         return {"status": "no_direction"}
     local = scheduled.astimezone(PT)
     terminal, time, group = estimates(
-        manifest["directions"][origin]["prior"], local.date(), local.strftime("%H:%M")
+        manifest["directions"][origin]["prior"],
+        service_day(local),
+        local.strftime("%H:%M"),
     )
     method = "time_and_day_type" if group else "sailing_time" if time else "terminal"
     return {"status": "available", "method": method, **(group or time or terminal)}

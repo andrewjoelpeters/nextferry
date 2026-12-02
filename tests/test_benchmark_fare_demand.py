@@ -4,23 +4,40 @@ from io import StringIO
 
 import pytest
 
-from scripts.benchmark_fare_demand import evaluate, fit, lookup, read_crosstab
+from scripts.benchmark_fare_demand import (
+    build_prior,
+    evaluate,
+    fit,
+    lookup,
+    read_crosstab,
+)
 
 
-def crosstab(total=9):
-    header = ["Motorcycle", "Veh < 14 ft", "Veh 14-22 ft", "Veh 22-50 ft", "Veh 50+ ft"]
+def crosstab(total=9, passenger_rival=False):
+    header = [
+        "Motorcycle",
+        "Veh < 14 ft",
+        "Veh 14-22 ft",
+        "Veh 22-50 ft",
+        "Veh 50+ ft",
+        "Walk-ons",
+    ]
     source = StringIO()
-    csv.writer(source, delimiter="\t").writerows(
-        [
-            ["", ""] + ["Wed 7/1/26"] * 5 + ["Thu 7/2/26"] * 5,
-            ["", ""] + ["Vehicles"] * 10,
-            ["Sailing", "Actual Vessel Name"] + header * 2,
-            ["Grand Total", "Total", "", "1", total, "", ""] + [""] * 5,
-            ["05:30", "Puyallup", "", "1", "6", "", ""] + [""] * 5,
-            ["05:35", "*", "", "", "3", "", ""] + [""] * 5,
-            ["05:45", "Spokane", "", "", "0", "", ""] + [""] * 5,
-        ]
-    )
+    rows = [
+        ["", ""] + ["Wed 7/1/26"] * 6 + ["Thu 7/2/26"] * 6,
+        ["", ""] + (["Vehicles"] * 5 + ["Passengers"]) * 2,
+        ["Sailing", "Actual Vessel Name"] + header * 2,
+        ["Grand Total", "Total", "", "1", total, "", "", "3" if passenger_rival else ""]
+        + [""] * 5
+        + ["7"],
+        ["05:30", "Puyallup", "", "1", "6", "", "", ""] + [""] * 6,
+        ["05:35", "*", "", "", "3", "", "", ""] + [""] * 6,
+        ["05:45", "Spokane", "", "", "0", "", "", ""] + [""] * 6,
+        ["05:55", "Spokane"] + [""] * 11 + ["7"],
+    ]
+    if passenger_rival:
+        rows.append(["05:30", "Spokane"] + [""] * 5 + ["3"] + [""] * 6)
+    csv.writer(source, delimiter="\t").writerows(rows)
     return source.getvalue().encode("utf-16")
 
 
@@ -33,6 +50,14 @@ def test_export_uses_reconciled_vehicle_counts_and_preserves_coverage():
 
     with pytest.raises(ValueError, match="do not reconcile"):
         read_crosstab(crosstab(total=10))
+
+
+def test_passenger_only_competitor_disqualifies_a_vehicle_observation():
+    rows, audit = read_crosstab(crosstab(passenger_rival=True))
+
+    assert rows == [(date(2026, 7, 1), "05:45", 0)]
+    assert audit["dates_with_vehicle_cells"] == 1
+    assert audit["ambiguous_slots"] == 2
 
 
 def test_fit_uses_the_training_dates_and_records_support_for_fallbacks():
@@ -64,3 +89,30 @@ def test_lookup_refuses_a_future_source_and_uses_the_sailing_in_pacific_time():
         "median_vehicle_fares": 24,
         "samples": 4,
     }
+
+
+def test_after_midnight_lookup_uses_the_previous_service_day():
+    prior = fit(
+        [(date(2026, 7, day), "00:45", 30) for day in (3, 10, 17, 24)]
+        + [(date(2026, 7, day), "00:45", 90) for day in (4, 11, 18, 25)]
+    )
+    manifest = {
+        "available_at": "2026-12-02T05:00:00-08:00",
+        "directions": {"edmonds": {"prior": prior}},
+    }
+    early_saturday = datetime.fromisoformat("2026-12-05T00:45:00-08:00")
+    late_friday = datetime.fromisoformat("2026-12-04T23:30:00-08:00")
+    result = lookup(manifest, "edmonds", early_saturday, late_friday)
+    assert result["method"] == "time_and_day_type"
+    assert result["median_vehicle_fares"] == 30
+
+
+def test_receipt_after_midnight_cannot_claim_the_current_service_day(tmp_path):
+    export = tmp_path / "edmonds.csv"
+    export.write_bytes(crosstab())
+    with pytest.raises(ValueError, match="incomplete service day"):
+        build_prior(
+            {"edmonds": export},
+            datetime.fromisoformat("2026-07-03T00:10:00-07:00"),
+            date(2026, 7, 2),
+        )

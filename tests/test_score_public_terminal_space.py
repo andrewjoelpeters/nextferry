@@ -80,7 +80,12 @@ def test_raw_reports_bracket_the_first_zero_and_record_a_later_reopening(
 
 @pytest.mark.parametrize(
     "middle",
-    [sample(1020), sample(1020, report(0, display=False)), sample(1020, failure=True)],
+    [
+        sample(1020),
+        sample(1020, report(0, display=False)),
+        sample(1020, report(None)),
+        sample(1020, failure=True),
+    ],
 )
 def test_positive_to_zero_bracket_cannot_cross_an_omission_or_failure(middle):
     polls = trace(sample(1010, report(12)), middle, sample(1030, report(0)))
@@ -155,7 +160,7 @@ def test_fractional_fleet_assignment_does_not_certify_a_different_slot():
     polls[-1]["fleet"]["data"][0]["ScheduledDeparture"] = "1970-01-01T00:31:40.500Z"
     result = score_terminal_space(polls, 15)
     assert result["departure_coverage"] == {"no_departure_evidence": 1}
-    assert evidence(result) == {"status": "no_scored_departure_with_reported_deck"}
+    assert evidence(result) == {"status": "fleet_capture_ends_before_schedule"}
 
 
 @pytest.mark.parametrize("bad_departure", [42, True, {}])
@@ -176,3 +181,26 @@ def test_zero_already_visible_on_selected_board_is_attributed_to_that_board():
     polls[0]["outlook"]["data"]["sailings"][0].update(remaining=0, state="full")
     result = score_terminal_space(polls, 15)
     assert evidence(result) == {"status": "board_already_zero_at_cutoff"}
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_withheld_count_on_other_sailing_preserves_valid_zero_and_bracket(missing):
+    other_sailing = dict(report(None), Departure="/Date(2000000-0800)/")
+    if missing:
+        del other_sailing["SpaceForArrivalTerminals"][0]["DriveUpSpaceCount"]
+    result = score_terminal_space(
+        trace(sample(1010, report(12)), sample(1030, report(0), other_sailing)), 15
+    )
+    assert result["usable_terminal_space_polls"] == 2
+    assert evidence(result)["observed_transition"] == [1010, 1030]
+
+
+def test_capture_ending_before_schedule_is_separate_from_no_usable_outcome():
+    initial = poll(960, 970, 40)
+    later = sample(1030, report(30))
+    later["fleet"]["data"] = []
+    result = score_terminal_space([initial, later], 15)
+    assert evidence(result) == {"status": "fleet_capture_ends_before_schedule"}
+    after_schedule = poll(SLOT["scheduled"], SLOT["scheduled"] + 1, 40, fleet=[])
+    result = score_terminal_space([initial, later, after_schedule], 15)
+    assert evidence(result) == {"status": "no_scored_departure_with_reported_deck"}

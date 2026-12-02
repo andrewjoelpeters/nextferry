@@ -153,14 +153,28 @@ def observed_space(sailing, frames):
 def score_terminal_space(polls, lead):
     result = score(polls, lead)
     frames = terminal_frames(polls)
+    last_fleet_receipt = max(
+        (
+            fleet["received"]
+            for poll in polls
+            if isinstance((fleet := poll["fleet"]).get("data"), list)
+            and clock(fleet.get("received"))
+        ),
+        default=None,
+    )
     coverage, timing = Counter(), Counter()
     room_calls_with_zero = board_zero_terminal_positive = 0
     for sailing in result["sailings"]:
-        evidence = (
-            observed_space(sailing, frames)
-            if frames
-            else dict(status="no_terminal_space_capture")
-        )
+        if not frames:
+            evidence = dict(status="no_terminal_space_capture")
+        elif (
+            sailing["status"] == "no_departure_evidence"
+            and last_fleet_receipt is not None
+            and last_fleet_receipt < sailing["scheduled"]
+        ):
+            evidence = dict(status="fleet_capture_ends_before_schedule")
+        else:
+            evidence = observed_space(sailing, frames)
         sailing["terminal_space_evidence"] = evidence
         coverage[evidence["status"]] += 1
         if value := evidence.get("point_vs_observed_transition"):

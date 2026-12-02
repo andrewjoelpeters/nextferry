@@ -20,3 +20,16 @@ The report compares the public board at 5, 15 or 30 minutes before schedule to s
 | Gaps, inconsistent assignment, or no eligible departure | Unresolved coverage, retained in the denominator. |
 
 The positive-coverage status requires usable reads from the cutoff through the last pre-departure positive, with no observed gap over two minutes. The intervals bound changes in observed API responses. The terminal-space records lack a per-sailing measurement timestamp, and the feed can miss changes between polls. A positive count close to departure leaves boarding eligibility and the count at actual departure unresolved.
+
+## December 2, 2026 field test
+
+The pilot collected 94 usable public boards, fleet responses and raw terminal-space responses, plus 62 direct vessel responses. The public board issued room forecasts for all four 7:55 a.m. Pacific sailings at the five-minute cutoff and gave no room forecast for any of the four at 15 or 30 minutes. The direct WSF vessel feed and NextFerry's public fleet response agreed on the vessel and recorded departure in each direction. Both reads originate from the same agency telemetry. [WSF vessel-location fields](https://www.wsdot.wa.gov/ferries/api/vessels/documentation/rest.html#vessellocations)
+
+| Direction | Recorded departure (Pacific) | Last spaces reported | Seconds before departure |
+| --- | --- | ---: | ---: |
+| Seattle → Bainbridge | 7:57:29 a.m. | 135 | 11 |
+| Bainbridge → Seattle | 7:57:15 a.m. | 44 | 27 |
+| Edmonds → Kingston | 7:56:35 a.m. | 105 | 17 |
+| Kingston → Edmonds | 7:56:54 a.m. | 48 | 6 |
+
+Across these same four sailings, mean absolute departure error was 86 seconds at the 30-minute cutoff, 101 seconds at the 15-minute cutoff and 123 seconds at the five-minute cutoff. The schedule-only error averaged 123 seconds. No zero was observed for these four sailings. This cycle verifies the joins and shows when the published board began answering the room question. Measuring missed fills requires cycles with observed zeros, and comparing model accuracy requires more service days and shared outcomes.

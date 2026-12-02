@@ -610,6 +610,12 @@ def test_same_second_replacement_never_inherits_old_vessel_score(
         assert read_replay_artifact(db, "outlook", when) == json.loads(
             json.dumps(next_outlook)
         )
+        assert tuple(
+            db.execute(
+                "SELECT generated, space_received FROM outlook_clocks WHERE observed=?",
+                (when,),
+            ).fetchone()
+        ) == (when + 0.6, when - 5)
         scores = db.execute(
             "SELECT forecast_state,generated FROM delay_fill_shadow"
         ).fetchall()

@@ -8,11 +8,12 @@ from math import ceil
 from pathlib import Path
 
 from backend.config import TRACKED_DIRECTIONS
+from backend.serializers import RawRouteSchedule
 from backend.timetable_coverage import MAX_FORECAST_AGE
-from scripts.check_publication_timing import epoch
 from scripts.score_public_predictions import (
     MAX_POSITION_AGE,
     departure_clocks,
+    fleet_epoch,
     public_boards,
 )
 
@@ -52,7 +53,7 @@ def first_forecast(rows, clock):
     }
 
 
-def competing_slots(direction, minute, rows, schedule, positions):
+def competing_slots(direction, minute, rows, schedule, positions, *, waiting=False):
     rivals = {
         slot: slot[2]
         for slot in schedule
@@ -67,6 +68,13 @@ def competing_slots(direction, minute, rows, schedule, positions):
         if slot[:2] != direction:
             continue
         for samples in vessels.values():
+            if waiting:
+                latest = max(
+                    ((stamp, docked) for stamp, docked in samples if stamp <= minute),
+                    default=None,
+                )
+                if latest and latest[1] and minute - latest[0] <= MAX_POSITION_AGE:
+                    rivals[slot] = min(rivals.get(slot, minute), minute)
             first_underway = min(
                 (stamp for stamp, docked in samples if not docked and stamp >= minute),
                 default=None,
@@ -142,7 +150,7 @@ def fleet_receipts(polls):
                 or vessel.get("InService") is not True
             ):
                 continue
-            timestamp = epoch(vessel.get("TimeStamp"))
+            timestamp = fleet_epoch(vessel.get("TimeStamp"))
             if (
                 timestamp is not None
                 and 0 <= fleet["received"] - timestamp <= MAX_POSITION_AGE
@@ -151,7 +159,7 @@ def fleet_receipts(polls):
     return {route: sorted(receipts) for route, receipts in routes.items()}
 
 
-def summarize(rows):
+def summarize(rows, models):
     paired = [
         row
         for row in rows
@@ -166,8 +174,13 @@ def summarize(rows):
             {(row["direction"], row["truth"]["scheduled"]) for row in paired}
         ),
     }
-    for name in ("outlook", "schedule_order"):
+    for name in models:
         selected = Counter(row["forecasts"][name]["status"] for row in rows)
+        selected["issued_with_observed_next"] = sum(
+            row["truth"]["status"] == "observed_next"
+            and row["forecasts"][name]["status"] == "issued"
+            for row in rows
+        )
         for row in paired:
             truth, model = row["truth"], row["forecasts"][name]
             error = model["estimate"] - truth["actual"]
@@ -183,9 +196,22 @@ def summarize(rows):
     return counts
 
 
-def score(polls, history=()):
+def fresh_board(boards, times, minute):
+    index = bisect_right(times, minute) - 1
+    if index >= 0 and minute - boards[index][1] <= MAX_FORECAST_AGE:
+        return boards[index]
+    return None
+
+
+def score(polls, history=(), *, candidate=None, timetable=None):
     boards = list(public_boards(polls))
     times = [board[0] for board in boards]
+    comparison = candidate is not None
+    if comparison and timetable is None:
+        raise ValueError("Paired scoring requires the independent WSF timetable")
+    models = ("reference", "candidate") if comparison else ("outlook", "schedule_order")
+    alternate = list(public_boards(candidate)) if comparison else []
+    alternate_times = [board[0] for board in alternate]
     operations, conflicts, positions = departure_clocks(polls, history)
     by_direction = defaultdict(list)
     for slot, events in operations.items():
@@ -201,14 +227,31 @@ def score(polls, history=()):
     end = max((poll["outlook"]["received"] for poll in polls), default=-1)
     decisions = []
     for minute in range(ceil(start / STEP) * STEP, int(end) + 1, STEP):
-        index = bisect_right(times, minute) - 1
+        board = fresh_board(boards, times, minute)
+        other = fresh_board(alternate, alternate_times, minute)
         for direction in sorted(TRACKED_DIRECTIONS):
-            rows = []
-            schedule = ()
-            board_received = None
-            if index >= 0 and minute - boards[index][1] <= MAX_FORECAST_AGE:
-                board = boards[index]
-                board_received, _, issue, timetable, forecast_rows = board
+            rows = active_rows(board, direction) if board else []
+            board_received = board[0] if board else None
+            if comparison:
+                other_rows = active_rows(other, direction) if other else []
+                forecasts = {
+                    name: (
+                        first_forecast(selected, "departure")
+                        if frame
+                        else {"status": "no_recent_outlook"}
+                    )
+                    for name, frame, selected in zip(
+                        models, (board, other), (rows, other_rows), strict=True
+                    )
+                }
+                board_received = {
+                    name: frame[0] if frame else None
+                    for name, frame in zip(models, (board, other), strict=True)
+                }
+                schedule = timetable
+                rows = []
+            elif board:
+                _, _, issue, timetable, forecast_rows = board
                 cancelled = {
                     slot
                     for slot, candidates in forecast_rows.items()
@@ -218,15 +261,13 @@ def score(polls, history=()):
                     )
                 }
                 schedule = timetable - cancelled
-                rows = active_rows(board, direction)
                 forecasts = {
                     "outlook": first_forecast(rows, "departure"),
                     "schedule_order": first_forecast(rows, "scheduled"),
                 }
             else:
-                forecasts = dict.fromkeys(
-                    ("outlook", "schedule_order"), {"status": "no_recent_outlook"}
-                )
+                schedule = ()
+                forecasts = dict.fromkeys(models, {"status": "no_recent_outlook"})
             decisions.append(
                 {
                     "decision": minute,
@@ -236,7 +277,14 @@ def score(polls, history=()):
                     "truth": observed_next(
                         direction,
                         minute,
-                        competing_slots(direction, minute, rows, schedule, positions),
+                        competing_slots(
+                            direction,
+                            minute,
+                            rows,
+                            schedule,
+                            positions,
+                            waiting=comparison,
+                        ),
                         departures,
                         operations,
                         conflicts,
@@ -246,15 +294,72 @@ def score(polls, history=()):
             )
     return {
         "decision_interval_seconds": STEP,
-        "summary": summarize(decisions),
+        "summary": summarize(decisions, models),
         "directions": {
             f"{a}-{b}": summarize(
-                [row for row in decisions if row["direction"] == f"{a}-{b}"]
+                [row for row in decisions if row["direction"] == f"{a}-{b}"], models
             )
             for a, b in sorted(TRACKED_DIRECTIONS)
         },
         "decisions": decisions,
     }
+
+
+def wsf_timetable(receipts, first_poll):
+    if set(receipts) != {"5", "6"}:
+        raise ValueError("Expected WSF schedule receipts for routes 5 and 6")
+    directions = set()
+    slots = set()
+    for response in receipts.values():
+        if not 0 < response["started"] <= response["received"] <= first_poll:
+            raise ValueError("WSF timetable must be received before replay starts")
+        for combo in RawRouteSchedule.model_validate(response["data"]).terminal_combos:
+            direction = combo.departing_terminal_id, combo.arriving_terminal_id
+            if direction in TRACKED_DIRECTIONS:
+                directions.add(direction)
+                for departure in combo.times:
+                    clock = departure.scheduled_departure
+                    if clock is None or clock.utcoffset() is None or clock.microsecond:
+                        raise ValueError("Invalid WSF scheduled departure clock")
+                    slots.add((*direction, int(clock.timestamp())))
+    if directions != set(TRACKED_DIRECTIONS):
+        raise ValueError("WSF timetable does not cover all tracked directions")
+    return slots
+
+
+def paired_replays(reference, candidate, raw_polls):
+    """Verify both forecast streams align to the same input receipts."""
+    streams = ([], [])
+    last = 0
+    for first, second, raw in zip(reference, candidate, raw_polls, strict=True):
+        fleet, space = raw["vessels_wsf"], raw["terminal_space"]
+        if (
+            not last
+            < fleet["started"]
+            <= fleet["received"]
+            <= space["started"]
+            <= space["received"]
+        ):
+            raise ValueError("WSF capture receipts must advance")
+        last = space["received"]
+        for stream, poll in zip(streams, (first, second), strict=True):
+            outlook = poll["outlook"]
+            if (
+                poll["source"] != "local-wsf-replay"
+                or outlook["started"] != fleet["started"]
+                or outlook["received"] != space["received"]
+                or poll["fleet"]["started"] != fleet["started"]
+                or poll["fleet"]["received"] != fleet["received"]
+                or poll["terminal_space"] != space
+            ):
+                raise ValueError("Replay receipts do not match the shared WSF capture")
+            stream.append(dict(outlook=outlook, fleet=fleet))
+    return streams
+
+
+def read_ndjson(path):
+    with path.open() as source:
+        return [json.loads(line) for line in source if line.strip()]
 
 
 def main():
@@ -263,16 +368,36 @@ def main():
     parser.add_argument(
         "--wsf-history", type=Path, help="Optional Vessel History receipts"
     )
+    parser.add_argument("--candidate", type=Path, help="Candidate replay NDJSON")
+    parser.add_argument("--wsf-inputs", type=Path, help="Shared original WSF capture")
     args = parser.parse_args()
-    with args.capture.open() as source:
-        polls = [json.loads(line) for line in source if line.strip()]
+    if bool(args.candidate) != bool(args.wsf_inputs):
+        parser.error("--candidate and --wsf-inputs must be supplied together")
+    polls = read_ndjson(args.capture)
     if len({poll["source"] for poll in polls}) > 1:
         parser.error("Use a capture from one public endpoint")
-    history = []
-    if args.wsf_history:
-        with args.wsf_history.open() as source:
-            history = [json.loads(line) for line in source if line.strip()]
-    print(json.dumps(score(polls, history), indent=2))
+    history = read_ndjson(args.wsf_history) if args.wsf_history else []
+    candidate = timetable = None
+    if args.candidate:
+        inputs = read_ndjson(args.wsf_inputs)
+        try:
+            if len(inputs) < 2 or "schedule_receipts" not in inputs[0]:
+                raise ValueError(
+                    "Expected a clocked WSF capture with schedule receipts"
+                )
+            polls, candidate = paired_replays(
+                polls, read_ndjson(args.candidate), inputs[1:]
+            )
+            timetable = wsf_timetable(
+                inputs[0]["schedule_receipts"], polls[0]["fleet"]["started"]
+            )
+        except (KeyError, TypeError, ValueError) as error:
+            parser.error(str(error))
+    print(
+        json.dumps(
+            score(polls, history, candidate=candidate, timetable=timetable), indent=2
+        )
+    )
 
 
 if __name__ == "__main__":

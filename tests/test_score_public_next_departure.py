@@ -1,6 +1,8 @@
 from datetime import UTC, datetime
 
-from scripts.score_public_next_departure import score
+import pytest
+
+from scripts.score_public_next_departure import paired_replays, score
 
 
 def stamp(value):
@@ -150,3 +152,77 @@ def test_equal_predicted_times_abstain_even_with_a_known_actual_order():
     assert kingston(result)["truth"]["status"] == "observed_next"
     assert kingston(result)["forecasts"]["outlook"]["status"] == "ambiguous_order"
     assert result["summary"]["paired_decisions"] == 0
+
+
+def test_paired_scores_use_one_departure_and_disclose_dropped_calls():
+    reference = reversal(estimates=(980, 1080))
+    candidate = reversal(estimates=(1040, 1020))
+    result = score(reference, candidate=candidate, timetable={(12, 8, 960)})
+    decision = kingston(result)
+    assert decision["board_received"] == {"reference": 895, "candidate": 895}
+    assert decision["truth"]["vessel"] == "B"
+    assert decision["forecasts"]["reference"]["vessel"] == "A"
+    assert decision["forecasts"]["candidate"]["vessel"] == "B"
+    assert result["summary"]["reference"]["wrong_sailing"] == 1
+    assert result["summary"]["candidate"]["wrong_sailing"] == 0
+
+    candidate[0]["outlook"]["data"] = None
+    result = score(reference, candidate=candidate, timetable={(12, 8, 960)})
+    assert kingston(result)["truth"] == decision["truth"]
+    assert result["summary"]["paired_decisions"] == 0
+    assert result["summary"]["reference"]["issued_with_observed_next"] == 1
+    assert result["summary"]["candidate"]["issued_with_observed_next"] == 0
+
+
+def test_paired_truth_does_not_drop_a_timetable_slot_the_forecasts_cancel():
+    reference, candidate = reversal(), reversal()
+    for polls in (reference, candidate):
+        polls[0]["outlook"]["data"]["sailings"][0]["state"] = "cancelled"
+    result = score(
+        reference, candidate=candidate, timetable={(12, 8, 920), (12, 8, 960)}
+    )
+    assert kingston(result)["truth"]["status"] == "possible_unobserved_competitor"
+
+
+def test_paired_truth_checks_an_overdue_vessel_still_reported_at_dock():
+    reference, candidate = reversal(missing=True), reversal(missing=True)
+    for polls in (reference, candidate):
+        polls[0]["outlook"]["data"]["sailings"].pop(0)
+    result = score(reference, candidate=candidate, timetable={(12, 8, 960)})
+    assert kingston(result)["truth"]["status"] == "possible_unobserved_competitor"
+
+
+def test_replay_pair_joins_raw_wsf_clocks_and_rejects_different_receipts():
+    reference, candidate = reversal(), reversal()
+    raw = []
+    for left, right in zip(reference, candidate, strict=True):
+        receipt = left["outlook"]["received"]
+        start = receipt - 0.5
+        space = {"started": receipt - 0.1, "received": receipt, "data": []}
+        fleet = {
+            "started": start,
+            "received": receipt - 0.2,
+            "data": [row.copy() for row in left["fleet"]["data"]],
+        }
+        for row in fleet["data"]:
+            for field in ("ScheduledDeparture", "LeftDock", "TimeStamp"):
+                if row[field] is not None:
+                    ms = int(datetime.fromisoformat(row[field]).timestamp() * 1000)
+                    row[field] = f"/Date({ms}-0800)/"
+        for poll in (left, right):
+            poll.update(
+                source="local-wsf-replay",
+                terminal_space=space,
+                fleet={"started": start, "received": receipt - 0.2, "data": []},
+            )
+        raw.append(dict(vessels_wsf=fleet, terminal_space=space))
+
+    baseline, variant = paired_replays(reference, candidate, raw)
+    result = score(baseline, candidate=variant, timetable={(12, 8, 960)})
+    assert kingston(result)["truth"]["actual"] == 1010
+    assert result["summary"]["paired_decisions"] == 1
+    with pytest.raises(ValueError):
+        paired_replays(reference, candidate[:-1], raw)
+    candidate[-1]["terminal_space"] = dict(raw[-1]["terminal_space"], data=None)
+    with pytest.raises(ValueError, match="do not match"):
+        paired_replays(reference, candidate, raw)

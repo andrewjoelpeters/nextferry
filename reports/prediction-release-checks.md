@@ -1,6 +1,22 @@
 # Verify the prediction release
 
-The production workflow activates the collector, checks fresh publication to R2 and verifies the Worker against the release SHA. Use [the workflow](../.github/workflows/test.yml) for deployment status. This release recovers from extreme inbound ETAs and puts the accepted departure estimate next to projected fill. The two prediction challengers collect comparison data in shadow.
+The production workflow activates the collector, checks fresh publication to R2 and verifies the Worker against the release SHA. The final public check requires the outlook itself to carry that SHA and to be newer than the snapshot observed during activation. Use [the workflow](../.github/workflows/test.yml) for deployment status. This release recovers from extreme inbound ETAs and puts the accepted departure estimate next to projected fill. The two prediction challengers collect comparison data in shadow.
+
+## Measure when a forecast appears on the public endpoint
+
+```sh
+uv run python -m scripts.check_publication_timing \
+  --url https://nextferry.nextferry-worker-deploy.workers.dev --polls 26 --every 5 \
+  > /tmp/nextferry-public-publication-timing.ndjson
+```
+
+On a transition to a new issue, the probe uses the start of the last older outlook request and the receipt of the first new one to bracket visibility at this public client. It uses `generated_at` in the outlook when consistent with the whole-second issue key. Older outlooks use their whole-second generation interval. With synchronized clocks and a non-regressing endpoint, the bounds include sampling and request uncertainty. A changed ETag or fractional generation clock within one issue second is tracked as a replacement.
+
+The `X-NextFerry-Uploaded-At` header reports R2's upload time for the returned outlook object. When its clock falls between outlook generation and the observer's receipt, the probe reports `generation_to_r2_seconds` and `r2_to_response_seconds` separately. The second number includes the sampling wait and HTTP request. It can be larger on later reads of the same issue. Compatible standalone metadata remains an approximate age check for older collectors. These are measurements from one observer. An individual rider may see a later refresh. [R2 object metadata](https://developers.cloudflare.com/r2/api/workers/workers-api-reference/#r2object-definition)
+
+The exit status covers running the probe. Inspect the sample statuses for failed reads and require a nonempty `publication_delay_seconds_bounds` field to count a measured transition. A successful poll alone cannot measure publication delay.
+
+The December 2 baseline spot check contained 26 successful paired reads across about two minutes. Two new generations were received by 5.58 and 3.59 seconds after their respective whole-second generation keys. Both lower bounds were zero. This verifies the probe on the pre-release collector from one client and supplies no delivery guarantee.
 
 ## Check the first completed Pacific service day
 

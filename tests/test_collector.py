@@ -217,6 +217,8 @@ def test_vessel_history_keeps_feed_clock_and_receipt_before_schedule_fetch(
     monkeypatch.setattr(collector, "get_schedule_today", delayed_schedule)
     artifacts = collect_once()
     assert artifacts["meta.json"]["generated_at"] == clock.isoformat()
+    assert artifacts["outlook.json"]["generated_at"] == clock.isoformat()
+    assert artifacts["outlook.json"]["now"] == int(clock.timestamp())
     assert clock > received
     with closing(get_connection()) as db:
         clocks = {
@@ -399,6 +401,8 @@ def test_collector_publishes_running_release_sha(replay_collector, tmp_path):
         ["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parents[1], text=True
     ).strip()
     assert meta["release_sha"] == expected
+    outlook = json.loads((output / "outlook.json").read_text())
+    assert outlook["release_sha"] == expected
 
 
 def test_history_extraction_resumes_after_failures_without_rescanning(

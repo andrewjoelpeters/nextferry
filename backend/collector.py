@@ -200,6 +200,7 @@ def _collect_cycle(
     artifacts = {
         "outlook.json": {
             "now": int(generated_at.timestamp()),
+            "generated_at": generated_at.isoformat(),
             "interval": interval,
             "day": service_day,
             "sailings": outlook,
@@ -470,6 +471,7 @@ def main(argv: list[str] | None = None) -> None:
                 next_history = started + HISTORY_SECONDS
             if release_sha:
                 artifacts["meta.json"]["release_sha"] = release_sha
+                artifacts["outlook.json"]["release_sha"] = release_sha
             if push_key:
                 artifacts["meta.json"]["push_key"] = public_key(push_key)
             write_local(artifacts, args.output_dir)

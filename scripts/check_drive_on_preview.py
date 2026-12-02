@@ -34,6 +34,9 @@ def main():
         page.select_option("#replay", "Little room for delay")
         timing = page.locator("#rows details[open] .space-times").first
         expect(timing.locator(".space-time-departure")).to_contain_text("3:00 PM")
+        expect(timing.locator(".space-time-full dt")).to_have_text(
+            "Full if still loading"
+        )
         expect(timing.locator(".space-time-full")).to_contain_text(
             "About 3 min after estimated departure"
         )
@@ -68,6 +71,7 @@ def main():
         expect(figure.locator(".projection")).to_have_text("Projected at recent rate")
         expect(figure).to_contain_text("2.4 spaces/min")
         expect(figure.locator(".space-time-departure")).to_contain_text("3:00 PM")
+        expect(figure.locator(".space-time-full dt")).to_have_text("Projected full")
         expect(figure.locator(".space-time-full")).to_contain_text(
             "About 10 min before estimated departure"
         )

@@ -56,7 +56,7 @@ function spaceHistoryChart(s) {
   const timing = projected
     ? `<dl class="space-times" data-live-space>
       <div class="space-time-departure"><dt>Estimated departure</dt><dd>${clock(s.departure, zone)}</dd></div>
-      ${fillingTime ? `<div class="space-time-full"><dt>Projected full</dt><dd>${clock(s.fill, zone)} <small>${gapLabel}</small></dd></div>` : ""}
+      ${fillingTime ? `<div class="space-time-full"><dt>${tight ? "Full if still loading" : "Projected full"}</dt><dd>${clock(s.fill, zone)} <small>${gapLabel}</small></dd></div>` : ""}
       </dl>`
     : "";
   const minutes = (s.evidence?.last_observed - s.evidence?.first_observed) / 60;

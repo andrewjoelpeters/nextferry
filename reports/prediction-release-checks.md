@@ -30,6 +30,13 @@ This public client saves one JSON line per poll with the outlook and vessel resp
 
 Use the public receipt time to decide whether a forecast was available by a cutoff. Pair a later underway departure by direction, scheduled time, and vessel. Check disagreements and stale or conflicting telemetry before treating a fleet departure clock as a label. The two files are fetched separately and can come from different generations. A reported zero visible before a verified departure is available as a fill observation. A missing reading or positive count without verified continuity through departure leaves the outcome unknown. The private scorecards include raw receipt and assignment evidence when available.
 
+```sh
+uv run python -m scripts.score_public_predictions /tmp/nextferry-public-observer.ndjson \
+  --lead 15 > /tmp/nextferry-public-observer-score.json
+```
+
+The scorecard counts slots in the captured timetables whose decision cutoff falls inside the attempted observation window. It selects the latest board received by cutoff and requires its forecast to be fresh and the slot to appear in that board's timetable. Multiple vessel assignments or conflicting WSF departure clocks remain unresolved. The app forecast and schedule baseline use the same resolved departures. Later boards can supply a new zero only when observed before the recorded departure on the same assignment. The fill totals show observations and remaining unknowns among resolved departures. They cannot estimate the false-room rate without stronger positive labels. This is a scheduled-sailing scorecard. It does not check which sailing actually left next or establish that the public capture spans an entire service day.
+
 ## Check the first completed Pacific service day
 
 On a read-only export, check that [minute-level vessel evidence](minute-departure-positions.md), [exact outlook clocks and fill scores](vessel-aware-fill-shadow.md), and official WSF service-post polling are advancing. The service-post command shows attempted and successful receipts separately. Repeated posts add no new revision.

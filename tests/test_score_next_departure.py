@@ -104,12 +104,12 @@ def test_does_not_skip_ambiguous_earliest_event_or_score_through_a_cancellation(
 
 def test_position_slices_keep_the_same_recorded_order_and_shared_decisions():
     with closing(archive()) as db:
-        event(db, 660, 750, "Spokane")
+        event(db, 660, 750.5, "Spokane")
         event(db, 1260, 1350, "Next")
         outlook(db, 300, [row(660, 750, "Spokane")])
         outlook(db, 600, [row(660, 750, "Spokane")])
         audit = {
-            (3, 7, START + 750, START + 660, "Spokane"): (
+            (3, 7, START + 750.5, START + 660, "Spokane"): (
                 "supported_clock",
                 (START + 550, START + 800, START + 975),
             )

@@ -47,6 +47,21 @@ def test_uses_a_docked_observation_and_two_positions_moving_toward_destination()
         "reported_at_origin_after_clock",
         (500,),
     )
+    assert crosscheck([*samples, position(700, docked=True)], ASSIGNMENT, 200) == (
+        "reported_at_origin_after_clock",
+        (100, 400, 650, 700),
+    )
+
+
+def test_speed_ceiling_uses_the_actual_distance_between_positions():
+    # Radial growth of about 820 m passes the distance-from-terminal check.
+    # The trip between the two points is over 1.6 km in 60 seconds.
+    samples = [
+        position(100, docked=True),
+        Position(400, ASSIGNMENT, False, LATITUDE + 0.010, LONGITUDE - 0.014),
+        Position(460, ASSIGNMENT, False, LATITUDE + 0.000, LONGITUDE - 0.030),
+    ]
+    assert crosscheck(samples, ASSIGNMENT, 200)[0] == "insufficient_position_evidence"
 
 
 def test_loader_uses_fresh_source_clocks_and_marks_conflicts(tmp_path):
@@ -54,7 +69,7 @@ def test_loader_uses_fresh_source_clocks_and_marks_conflicts(tmp_path):
         DepartingTerminalID=7,
         ArrivingTerminalID=3,
         InService=True,
-        TimeStamp="2025-12-16T04:58:28-08:00",
+        TimeStamp="2025-12-16T04:58:28.5-08:00",
         ScheduledDeparture="2025-12-16T05:30:00-08:00",
         Latitude=LATITUDE,
         Longitude=LONGITUDE,
@@ -62,15 +77,24 @@ def test_loader_uses_fresh_source_clocks_and_marks_conflicts(tmp_path):
         VesselID=1,
     )
     for receipt, items in (
-        ("045900", [base, dict(base, VesselID=2)]),
-        ("050000", [base, dict(base, VesselID=2, AtDock=False)]),
+        ("045900", [base, dict(base, VesselID=2), dict(base, VesselID=4)]),
+        (
+            "050000",
+            [
+                base,
+                dict(base, VesselID=2, AtDock=False),
+                dict(base, VesselID=4, InService=False),
+            ],
+        ),
         ("050400", [dict(base, VesselID=3)]),
     ):
         (tmp_path / f"vessels_20251216_{receipt}.jsonl").write_text(
             "".join(json.dumps(row) + "\n" for row in items)
         )
     streams = positions(tmp_path)
-    assert set(streams) == {1, 2}
+    assert set(streams) == {1, 2, 4}
     assert len(streams[1]) == len(streams[2]) == 1
     assert streams[1][0].assignment[:2] == (7, 3)
+    assert streams[1][0].stamp % 1 == 0.5
     assert streams[2][0].assignment == ()
+    assert streams[4][0].assignment == ()

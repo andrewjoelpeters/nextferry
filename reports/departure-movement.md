@@ -1,12 +1,12 @@
 # Cross-checking departure records with vessel movement
 
-Public WSF vessel positions support 8,223 of 18,967 recorded departures in the August 2025–March 2026 archive. Seventy records warrant review. Fifty-nine clocks were more than a minute outside the interval implied by the vessel's movement. In 11 cases the vessel was reported at the origin on the same assignment more than two minutes after the departure clock, and the position sequence did not establish an outbound interval. The next-departure scorer can break out decisions that depend on these records.
+Public WSF vessel positions support 8,222 of 18,967 recorded departures in the August 2025–March 2026 archive. Seventy records warrant review. Fifty-nine clocks were more than a minute outside the interval implied by the vessel's movement. In 11 cases the vessel was reported at the origin on the same assignment more than two minutes after the departure clock, and the position sequence did not establish an outbound interval. The next-departure scorer can break out decisions that depend on these records.
 
 | Reported direction | Clock inside movement interval | Within 60 s of interval | Farther outside interval | Later at origin | Insufficient position evidence |
 |---|---:|---:|---:|---:|---:|
 | Bainbridge → Seattle | 1,743 | 285 | 35 | 0 | 2,544 |
 | Seattle → Bainbridge | 2,254 | 101 | 11 | 0 | 2,281 |
-| Edmonds → Kingston | 2,256 | 58 | 4 | 1 | 2,540 |
+| Edmonds → Kingston | 2,255 | 58 | 4 | 1 | 2,541 |
 | Kingston → Edmonds | 1,970 | 143 | 9 | 10 | 2,722 |
 
 On August 21, Puyallup's 4:00 p.m. Kingston-to-Edmonds assignment had a recorded departure of 4:25:07 p.m. WSF positioned it at Kingston at 4:22:26, near Edmonds at 4:27:27, then back at the Kingston dock at 4:32:30 under the same assignment. The nearly eight-kilometer jump between the last two observations in five minutes is inconsistent with normal service. This case belongs in a telemetry investigation before it is used to promote a next-boat model.
@@ -15,9 +15,9 @@ The August 21 schedule-clock reconstruction produced 933 paired decisions across
 
 ## What the audit requires
 
-- Use an explicit WSF position source clock received within three minutes. Drop receipts during the ambiguous repeated hour and collapse repeated observations. Conflicting positions at the same source clock break the sequence. [WSF Vessel Locations API](https://www.wsdot.wa.gov/ferries/api/vessels/documentation/rest.html)
-- Find a docked observation within 500 meters of the origin, then an underway observation at least 800 meters away on the exact scheduled slot and direction. Require a second underway report for that assignment at least 250 meters farther from the origin and at least 100 meters closer to the destination. Require each step within seven minutes, its implied radial speed at most 18 meters per second, and both underway observations near the route's straight-line corridor. The last docked and first outbound source clocks bound the movement interval. [WSDOT terminal coordinates](https://wsdot.wa.gov/publications/manuals/fulltext/M3082/AppendixX.pdf)
-- Position and departure fields come from the same agency feed. Agreement corroborates a reported clock and can miss bad events shared by both fields. A departure can occur before the first outbound sample. The audit leaves 10,087 records without sufficient evidence. It cannot discover every departure absent from the recorded timeline or resolve the order of all competing boats.
+- Use an explicit WSF position source clock received within three minutes. Drop receipts during the ambiguous repeated hour and collapse repeated observations. Conflicting, out-of-service and off-route reports break the sequence. [WSF Vessel Locations API](https://www.wsdot.wa.gov/ferries/api/vessels/documentation/rest.html)
+- Find a docked observation within 500 meters of the origin, then an underway observation at least 800 meters away on the exact scheduled slot and direction. Require a second underway report for that assignment at least 250 meters farther from the origin and at least 100 meters closer to the destination. Require each step within seven minutes, with point-to-point speed at most 18 meters per second, and both underway observations near the route's straight-line corridor. The last docked and first outbound source clocks bound the movement interval. A later report placing the same assignment at the origin within 18 minutes of the recorded departure makes the evidence conflicting. [WSDOT terminal coordinates](https://wsdot.wa.gov/publications/manuals/fulltext/M3082/AppendixX.pdf)
+- Position and departure fields come from the same agency feed. Agreement corroborates a reported clock and can miss bad events shared by both fields. A departure can occur before the first outbound sample. The audit leaves 10,088 records without sufficient evidence. It cannot discover every departure absent from the recorded timeline or resolve the order of all competing boats.
 
 ## Reproduce and use
 

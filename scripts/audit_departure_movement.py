@@ -12,7 +12,11 @@ from typing import NamedTuple
 
 from backend.config import TRACKED_DIRECTIONS
 from backend.replay import PT
-from scripts.audit_docked_departures import TERMINALS, distance_metres
+from scripts.audit_docked_departures import (
+    TERMINALS,
+    distance_metres,
+    separation_metres,
+)
 
 MAX_GAP = 7 * 60
 SEARCH = 18 * 60
@@ -20,7 +24,7 @@ MAX_SPEED = 18  # metres per second, a generous bound for tracked vessels
 
 
 class Position(NamedTuple):
-    stamp: int
+    stamp: float
     assignment: tuple
     docked: bool
     latitude: float
@@ -31,7 +35,7 @@ def epoch(text):
     if text:
         stamp = datetime.fromisoformat(text)
         if stamp.utcoffset() is not None:
-            return int(stamp.timestamp())
+            return stamp.timestamp()
     return None
 
 
@@ -47,20 +51,23 @@ def positions(captures):
         with path.open() as stream:
             for line in stream:
                 row = json.loads(line)
-                direction = row["DepartingTerminalID"], row["ArrivingTerminalID"]
-                if direction not in TRACKED_DIRECTIONS or not row["InService"]:
-                    continue
                 stamp = epoch(row.get("TimeStamp"))
+                # Filenames store the receipt only to the second.
+                if stamp is None or not -1 < received - stamp <= 180:
+                    continue
+                direction = row["DepartingTerminalID"], row["ArrivingTerminalID"]
                 latitude, longitude = row.get("Latitude"), row.get("Longitude")
+                frames = vessels[row["VesselID"]][stamp]
                 if (
-                    stamp is None
-                    or not 0 <= received - stamp <= 180
+                    direction not in TRACKED_DIRECTIONS
+                    or not row["InService"]
                     or latitude is None
                     or longitude is None
                 ):
+                    frames.add(Position(stamp, (), False, 0, 0))
                     continue
                 assignment = (*direction, epoch(row.get("ScheduledDeparture")))
-                vessels[row["VesselID"]][stamp].add(
+                frames.add(
                     Position(stamp, assignment, row["AtDock"], latitude, longitude)
                 )
     return {
@@ -72,12 +79,24 @@ def positions(captures):
     }
 
 
+def plausible_step(first, second):
+    elapsed = second.stamp - first.stamp
+    return (
+        0 < elapsed <= MAX_GAP
+        and separation_metres(
+            first.latitude, first.longitude, second.latitude, second.longitude
+        )
+        <= MAX_SPEED * elapsed
+    )
+
+
 def crosscheck(samples, assignment, actual):
     origin, destination, _ = assignment
     crossing_distance = distance_metres(*TERMINALS[origin], destination)
     dock = None
     outbound = None
     late_dock = None
+    confirmed = None
     for sample in samples:
         if not sample.assignment:  # A conflicting report breaks the sequence.
             dock = outbound = None
@@ -86,10 +105,15 @@ def crosscheck(samples, assignment, actual):
         from_origin = distance_metres(lat, lon, origin)
         to_destination = distance_metres(lat, lon, destination)
         if docked:
-            dock = stamp if from_origin <= 500 else None
+            dock = sample if from_origin <= 500 else None
             outbound = None
-            if dock is not None and stamp > actual + 120 and slot == assignment:
-                late_dock = stamp
+            if dock is not None and slot == assignment:
+                if confirmed is not None:
+                    return "reported_at_origin_after_clock", (*confirmed[1], stamp)
+                if stamp > actual + 120:
+                    late_dock = stamp
+            continue
+        if confirmed is not None:
             continue
         if (
             slot != assignment
@@ -102,26 +126,25 @@ def crosscheck(samples, assignment, actual):
         if outbound:
             first, first_distance, first_remaining = outbound
             if (
-                stamp - first <= MAX_GAP
-                and 250 <= from_origin - first_distance <= MAX_SPEED * (stamp - first)
+                plausible_step(first, sample)
+                and from_origin - first_distance >= 250
                 and to_destination <= first_remaining - 100
             ):
-                error = max(dock - actual, actual - first, 0)
+                error = max(dock.stamp - actual, actual - first.stamp, 0)
                 if error == 0:
                     status = "supported_clock"
                 elif error <= 60:
                     status = "clock_near_position_bracket"
                 else:
                     status = "movement_outside_clock_bracket"
-                return status, (dock, first, stamp)
-            if stamp - first > MAX_GAP or from_origin <= 500:
+                confirmed = status, (dock.stamp, first.stamp, stamp)
+                continue
+            if stamp - first.stamp > MAX_GAP or from_origin <= 500:
                 outbound = None
-        if (
-            outbound is None
-            and stamp - dock <= MAX_GAP
-            and 800 <= from_origin <= 500 + MAX_SPEED * (stamp - dock)
-        ):
-            outbound = stamp, from_origin, to_destination
+        if outbound is None and from_origin >= 800 and plausible_step(dock, sample):
+            outbound = sample, from_origin, to_destination
+    if confirmed is not None:
+        return confirmed
     if late_dock is not None:
         return "reported_at_origin_after_clock", (late_dock,)
     return "insufficient_position_evidence", ()
@@ -129,7 +152,7 @@ def crosscheck(samples, assignment, actual):
 
 def audit(index, captures):
     streams = positions(captures)
-    if not streams:
+    if not any(position.assignment for rows in streams.values() for position in rows):
         raise ValueError(
             "No fresh positions for tracked routes in the capture directory"
         )

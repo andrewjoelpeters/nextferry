@@ -44,6 +44,7 @@ from .next_sailings import get_next_sailings, get_vessels_with_delays
 from .queue_cameras import archive_cameras
 from .replay import PT, activate_replay, current_time, get_replay_time
 from .sailing_space import build_sailing_space_lookup
+from .service_post_history import archive_service_posts
 from .timetable import build_week, timetable_rows
 from .wsdot_client import get_sailing_space, get_schedule_today
 
@@ -381,6 +382,7 @@ def main(argv: list[str] | None = None) -> None:
         for collect, filename in [
             (archive_bulletins, "wsf-bulletins.db"),
             (archive_cameras, "kingston-cameras.db"),
+            (archive_service_posts, "wsf-service-posts.db"),
         ]:
             try:
                 collect(directory / filename)

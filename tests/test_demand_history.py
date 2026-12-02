@@ -5,7 +5,7 @@ from scripts.benchmark_demand_history import benchmark
 
 def test_frozen_history_excludes_embargo_and_test_labels():
     start = date(2026, 1, 5)
-    key = (3, 7, False, 4, "unknown")
+    key = (3, 7, False, 4, "unknown", "unknown")
     training = (date(2025, 12, 15), *key, True)
     embargo = (date(2026, 1, 2), *key, False)
     test = (start, *key, False)
@@ -43,3 +43,14 @@ def test_missing_count_censors_open_but_preserves_a_confirmed_zero():
     )
     assert list(examples(db, 5, date(2026, 1, 5)))[0][-1] is None
     db.close()
+
+
+def test_previous_sailing_uses_only_the_latest_available_receipt():
+    from scripts.benchmark_demand_history import previous_space
+
+    frames = [(170, {("A", 40, 100)}), (210, {("A", 0, 100)})]
+    assert previous_space((160, frames), 200) == "positive"
+    assert previous_space((160, frames), 210) == "zero"
+    assert previous_space((160, frames), 5000) == "unknown"
+    assert previous_space((210, frames), 200) == "unknown"
+    assert previous_space((160, frames + [(220, {("A", None, 100)})]), 220) == "unknown"

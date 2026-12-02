@@ -14,6 +14,24 @@ from backend.drive_on_evaluation import PAIRS
 from backend.replay import PT
 
 
+def previous_space(previous, cutoff):
+    if previous is None:
+        return "unknown"
+    scheduled, frames = previous
+    if not 0 < cutoff - scheduled <= 90 * 60:
+        return "unknown"
+    for stamp, rows in reversed(frames):
+        if stamp > cutoff:
+            continue
+        if cutoff - stamp > 45 * 60 or len(rows) != 1:
+            break
+        vessel, count, capacity = next(iter(rows))
+        if vessel and count is not None and capacity and 0 <= count <= capacity:
+            return "zero" if count == 0 else "positive"
+        break
+    return "unknown"
+
+
 def examples(db, lead, test_start):
     # Reconstruct training labels using only evidence received before testing.
     freeze = int(datetime.combine(test_start, datetime.min.time(), PT).timestamp())
@@ -29,6 +47,7 @@ def examples(db, lead, test_start):
     records = db.execute("""SELECT departing_terminal_id,arriving_terminal_id,
         unixepoch(departure_time),unixepoch(collected_at),vessel_name,drive_up_space_count,max_space_count
         FROM sailing_space_snapshots ORDER BY 1,2,3,4""")
+    previous = {}
     for (a, b, scheduled), group in groupby(records, key=lambda r: r[:3]):
         if scheduled is None or (a, b) not in PAIRS:
             continue
@@ -37,6 +56,8 @@ def examples(db, lead, test_start):
             (stamp, set(r[4:] for r in rows))
             for stamp, rows in groupby(group, key=lambda r: r[3])
         ]
+        carryover = previous_space(previous.get((a, b)), cutoff)
+        previous[a, b] = (scheduled, frames)
         past = [(t, rows) for t, rows in frames if t <= cutoff]
         if not past:
             continue
@@ -87,6 +108,7 @@ def examples(db, lead, test_start):
             day.weekday() >= 5,
             local.hour // 3,
             trend,
+            carryover,
             label,
         )
 
@@ -96,26 +118,34 @@ def benchmark(rows, test_start, test_rows=None):
     train_end = test_start - timedelta(days=7)
     counts = defaultdict(Counter)
     sums = Counter()
-    totals = Counter(available=0, resolved=0, reported_zero=0)
+    totals = Counter(
+        available=0,
+        resolved=0,
+        reported_zero=0,
+        room_calls=0,
+        previous_sailing_observed=0,
+    )
+    warnings = {
+        name: Counter(flagged=0, resolved=0, later_zero=0)
+        for name in ("calendar", "previous_sailing")
+    }
     weeks = defaultdict(Counter)
     calibration = defaultdict(Counter)
+    conditioned_calibration = defaultdict(Counter)
     ordered = sorted(rows, key=lambda r: r[0])
     if test_rows is not None:
         ordered = [r for r in ordered if r[0] < train_end] + sorted(
             (r for r in test_rows if r[0] >= test_start), key=lambda r: r[0]
         )
-    for day, origin, room, weekend, period, trend, label in ordered:
+    for day, origin, room, weekend, period, trend, carryover, label in ordered:
         keys = ((), (origin,), (origin, room), (origin, room, weekend, period))
         trend_key = (origin, trend)
+        carryover_key = (*keys[-1], carryover)
         if day < train_end and label is not None:
-            for key in (*keys, trend_key):
+            for key in (*keys, trend_key, carryover_key):
                 counts[key][label] += 1
         elif day >= test_start:
             totals["available"] += 1
-            if label is None:
-                continue
-            totals["resolved"] += 1
-            totals["reported_zero"] += int(label)
 
             def smoothed(key, prior):
                 bucket = counts[key]
@@ -125,39 +155,71 @@ def benchmark(rows, test_start, test_rows=None):
             direction = smoothed((origin,), overall)
             capacity = smoothed((origin, room), direction)
             probability = smoothed((origin, room, weekend, period), capacity)
+            conditioned = (
+                smoothed(carryover_key, probability)
+                if carryover != "unknown"
+                else probability
+            )
+            if trend == "space":
+                totals["room_calls"] += 1
+                for name, risk in [
+                    ("calendar", probability),
+                    ("previous_sailing", conditioned),
+                ]:
+                    if risk >= 0.20:
+                        warnings[name]["flagged"] += 1
+                        if label is not None:
+                            warnings[name]["resolved"] += 1
+                            warnings[name]["later_zero"] += int(label)
+            totals["previous_sailing_observed"] += carryover != "unknown"
+            if label is None:
+                continue
+            totals["resolved"] += 1
+            totals["reported_zero"] += int(label)
             rates = dict(
                 overall=overall,
                 direction=direction,
                 capacity=capacity,
                 calendar=probability,
+                previous_sailing=conditioned,
                 trend=smoothed(trend_key, direction),
             )
             for name, predicted in rates.items():
                 sums[name] += (predicted - label) ** 2
-            band = calibration[min(4, int(5 * probability))]
-            band["n"] += 1
-            band["forecast_sum"] += probability
-            band["observed"] += int(label)
+            for risk, bands in (
+                (probability, calibration),
+                (conditioned, conditioned_calibration),
+            ):
+                band = bands[min(4, int(5 * risk))]
+                band["n"] += 1
+                band["forecast_sum"] += risk
+                band["observed"] += int(label)
             week = weeks[day - timedelta(days=day.weekday())]
             week["gain"] += (capacity - label) ** 2 - (probability - label) ** 2
             week["n"] += 1
     if not counts[()].total():
         raise ValueError("No resolved training labels before the embargo")
-    return dict(
-        training_labels=counts[()].total(),
-        **totals,
-        brier={k: round(v / totals["resolved"], 5) for k, v in sums.items()},
-        calendar_winning_weeks=sum(w["gain"] > 0 for w in weeks.values()),
-        scored_weeks=len(weeks),
-        calibration=[
+
+    def reliability(bands):
+        return [
             dict(
                 lower=k / 5,
                 n=v["n"],
                 forecast=round(v["forecast_sum"] / v["n"], 3),
                 observed=round(v["observed"] / v["n"], 3),
             )
-            for k, v in sorted(calibration.items())
-        ],
+            for k, v in sorted(bands.items())
+        ]
+
+    return dict(
+        training_labels=counts[()].total(),
+        **totals,
+        brier={k: round(v / totals["resolved"], 5) for k, v in sums.items()},
+        calendar_winning_weeks=sum(w["gain"] > 0 for w in weeks.values()),
+        scored_weeks=len(weeks),
+        room_warnings={k: dict(v) for k, v in warnings.items()},
+        calibration=reliability(calibration),
+        previous_sailing_calibration=reliability(conditioned_calibration),
     )
 
 

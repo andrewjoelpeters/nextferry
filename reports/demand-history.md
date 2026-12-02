@@ -20,3 +20,22 @@ The three rightmost columns give mean squared probability error (Brier score) on
 **Why rider-facing odds need further validation.** Only 294 of 1,258 summer forecasts at 30 minutes had a usable outcome. A single zero resolves a full outcome, while an open outcome needs continuous positive readings through departure. That asymmetry can bias the scored group. In that sample, 29 forecasts averaging 48.1% risk reached zero 72.4% of the time. Forecasts are for WSF reporting zero at least once between issue and observed departure. A road queue and an individual driver's boarding chance require their own labels. Weekend and time of day have supporting evidence. Season and yesterday's disruptions still need separate tests.
 
 For reproduction, run `uv run python -m scripts.benchmark_demand_history /path/to/seasonal.db` on the index from PR #109. Append `--test-index /path/to/june-july/ferry.db` for the second block. Each output includes sample sizes, reliability by probability band, and weeks in which calendar beat capacity alone.
+
+## Does the previous sailing help?
+
+I tested whether a recent count for the preceding observed scheduled slot in the same direction helps forecast zero on the next sailing. The preceding slot must be scheduled within 90 minutes before cutoff. Its count must be the most recent receipt at cutoff, at most 45 minutes old, and unambiguous. A zero or positive count adds one step to the same smoothed capacity-and-calendar model. With unavailable evidence the model uses the calendar forecast. The experiment reuses the earlier training and evaluation blocks, which have already been inspected during development.
+
+| Archive | Lead | Resolved | Calendar Brier score | With previous sailing |
+|---|---:|---:|---:|---:|
+| Winter | 5 min | 1,416 | .02128 | .02081 |
+| Winter | 15 min | 1,444 | .03326 | .03210 |
+| Winter | 30 min | 1,435 | .05108 | .04845 |
+| Summer | 5 min | 215 | .04330 | .04311 |
+| Summer | 15 min | 258 | .05953 | .05907 |
+| Summer | 30 min | 294 | .09038 | .08559 |
+
+At 30 minutes, mean squared probability error improved by about 5% in each archive. Calibration still shifted between seasons. In summer, the 30 predictions between 40% and 60% averaged 52.3%, and 66.7% of the resolved outcomes reported zero.
+
+At five minutes, I also tested flagging a categorical “room likely” when either probability model assigned at least 20% risk of zero. In winter the calendar model flagged 190 of 4,880 calls, of which 48 resolved and 19 later reported zero. The previous-sailing model flagged 185 calls, of which 45 resolved and 19 reported zero. In summer both models flagged four later zeros among seven resolved warnings. These are counts on the same retrospective samples. Equal counts can include different sailings, and the unresolved warnings limit the comparison. The rule has little coverage at 15 or 30 minutes because the trend rarely issues “room likely” that early on this archive.
+
+This supports testing the preceding count as a forecast input. A previous sailing's reported zero can reflect deck allocation and demand. It leaves the size of any road queue unknown. Keep the warning comparison offline until new, prospectively scored cases establish that it helps drivers.

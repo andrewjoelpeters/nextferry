@@ -8,6 +8,7 @@ from pathlib import Path
 
 from backend.config import TRACKED_DIRECTIONS
 from backend.timetable_coverage import MAX_FORECAST_AGE
+from scripts.capture_wsf_departure_history import history_departures
 from scripts.check_publication_timing import epoch
 from scripts.score_vessel_fill_shadow import exact_count
 
@@ -57,11 +58,14 @@ def public_boards(polls):
         yield received, generated, issue, slots, rows
 
 
-def departure_clocks(polls):
+def departure_clocks(polls, history=()):
     events = defaultdict(set)
     owners = defaultdict(set)
     positions = defaultdict(lambda: defaultdict(set))
     slots_by_departure = defaultdict(set)
+    slots_by_named_departure = defaultdict(set)
+    history_departure_keys = set()
+    conflicts = set()
     for poll in polls:
         fleet = poll["fleet"]
         for row in fleet.get("data") or ():
@@ -97,7 +101,28 @@ def departure_clocks(polls):
             if not docked and actual is not None and actual <= observed:
                 events[slot].add((row["VesselName"], actual))
                 slots_by_departure[row["VesselID"], actual].add(slot)
-    conflicts = {slot for slot, identities in owners.items() if len(identities) > 1}
+                slots_by_named_departure[row["VesselName"], actual].add(slot)
+    # WSF's Vessel History IDs differ from its live fleet IDs, and sometimes
+    # change between sailings for the same named vessel.
+    for slot, name, actual in history_departures(history):
+        names = {owner for _, owner in owners[slot]}
+        contradicted = (name, actual) not in events[slot] and any(
+            (docked and observed >= actual) or (not docked and observed < actual)
+            for (_, observed_name), samples in positions[slot].items()
+            if observed_name == name
+            for observed, docked in samples
+        )
+        if (names and name not in names) or contradicted:
+            conflicts.add(slot)
+        events[slot].add((name, actual))
+        key = name, actual
+        history_departure_keys.add(key)
+        slots_by_named_departure[key].add(slot)
+    for key in history_departure_keys:
+        slots = slots_by_named_departure[key]
+        if len(slots) > 1:
+            conflicts.update(slots)
+    conflicts.update(slot for slot, identities in owners.items() if len(identities) > 1)
     for slots in slots_by_departure.values():
         if len(slots) > 1:
             conflicts.update(slots)
@@ -148,10 +173,10 @@ def fill_observation(boards, times, slot, forecast, cutoff, actual):
     return "zero_seen_before_departure" if zero else "unknown"
 
 
-def score(polls, lead):
+def score(polls, lead, history=()):
     boards = list(public_boards(polls))
     times = [board[0] for board in boards]
-    events, conflicting_slots, _ = departure_clocks(polls)
+    events, conflicting_slots, _ = departure_clocks(polls, history)
     results = []
     counts = Counter()
     start = min((poll["outlook"]["started"] for poll in polls), default=0)
@@ -237,12 +262,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("capture", type=Path)
     parser.add_argument("--lead", type=int, choices=(5, 15, 30), default=15)
+    parser.add_argument(
+        "--wsf-history", type=Path, help="Optional Vessel History receipts"
+    )
     args = parser.parse_args()
     with args.capture.open() as source:
         polls = [json.loads(line) for line in source if line.strip()]
     if len({poll["source"] for poll in polls}) > 1:
         parser.error("Use a capture from one public endpoint")
-    print(json.dumps(score(polls, args.lead), indent=2))
+    history = []
+    if args.wsf_history:
+        with args.wsf_history.open() as source:
+            history = [json.loads(line) for line in source if line.strip()]
+    print(json.dumps(score(polls, args.lead, history), indent=2))
 
 
 if __name__ == "__main__":

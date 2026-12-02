@@ -183,10 +183,10 @@ def summarize(rows):
     return counts
 
 
-def score(polls):
+def score(polls, history=()):
     boards = list(public_boards(polls))
     times = [board[0] for board in boards]
-    operations, conflicts, positions = departure_clocks(polls)
+    operations, conflicts, positions = departure_clocks(polls, history)
     by_direction = defaultdict(list)
     for slot, events in operations.items():
         by_direction[slot[:2]].extend(
@@ -260,12 +260,19 @@ def score(polls):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("capture", type=Path)
+    parser.add_argument(
+        "--wsf-history", type=Path, help="Optional Vessel History receipts"
+    )
     args = parser.parse_args()
     with args.capture.open() as source:
         polls = [json.loads(line) for line in source if line.strip()]
     if len({poll["source"] for poll in polls}) > 1:
         parser.error("Use a capture from one public endpoint")
-    print(json.dumps(score(polls), indent=2))
+    history = []
+    if args.wsf_history:
+        with args.wsf_history.open() as source:
+            history = [json.loads(line) for line in source if line.strip()]
+    print(json.dumps(score(polls, history), indent=2))
 
 
 if __name__ == "__main__":

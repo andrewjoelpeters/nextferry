@@ -13,6 +13,15 @@ from pathlib import Path
 from backend.inbound_dwell import zoned_epoch_sql
 from backend.queue_cameras import CAMERAS, UNAVAILABLE_FRAME
 from backend.replay import PT
+from scripts.score_vessel_fill_shadow import (
+    clock_ok,
+    earlier_conflict,
+    exact_count,
+    fill_evidence,
+    latest_as_of,
+    receipt_ok,
+    saved_issues,
+)
 
 LEAD = 30 * 60
 ISSUE_MAX_AGE = 6 * 60
@@ -196,6 +205,106 @@ def apply_labels(report, labels):
     report["labeled_upstream"] = counts
 
 
+def archived_deck(row, series, timeline, clocks):
+    cutoff = row["cutoff"]
+    if row["actual"] <= cutoff:
+        return {"status": "departed_by_cutoff"}
+    issue = latest_as_of(timeline, clocks, cutoff)
+    if issue is None:
+        return {"status": "no_recent_outlook"}
+    readings = series.get(issue, ())
+    if len(readings) != 1 or readings[0].get("observed") != issue:
+        return {"status": "no_exact_outlook_row"}
+    outlook = readings[0]
+    clock = clocks[issue]
+    if not clock_ok(issue, clock) or not receipt_ok(clock):
+        return {"status": "no_verified_issue_clock"}
+    if not outlook.get("vessel") or outlook["state"] == "cancelled":
+        return {"status": "no_active_assignment"}
+    if not exact_count(outlook):
+        return {"status": "no_reported_count"}
+    if earlier_conflict(series, timeline, clocks, issue, outlook):
+        return {"status": "conflicting_starting_receipt"}
+
+    return {
+        "status": "reported",
+        "generated": clock[0],
+        "space_received": clock[1],
+        "vessel": outlook["vessel"],
+        "remaining": outlook["remaining"],
+        "capacity": outlook["capacity"],
+        "departure": outlook.get("departure"),
+        "state": outlook["state"],
+    }
+
+
+def join_fill(report, db):
+    outcomes = Counter()
+    counts = Counter()
+    paired = Counter()
+    paired_queue = Counter()
+    rows = report["departures"]
+    exact_archive = (
+        db.execute(
+            """SELECT COUNT(*) FROM sqlite_schema WHERE type='table'
+           AND name IN ('drive_on_replays', 'outlook_clocks')"""
+        ).fetchone()[0]
+        == 2
+    )
+    timeline, outlooks, clocks = [], {}, {}
+    if rows and exact_archive:
+        timeline, outlooks, clocks, _ = saved_issues(
+            db,
+            rows[0]["scheduled"],
+            rows[-1]["scheduled"] + 1,
+            max(row["actual"] for row in rows),
+            lead=LEAD,
+        )
+    for row in rows:
+        slot = 12, 8, row["scheduled"]
+        series = {
+            stamp: frames[slot] for stamp, frames in outlooks.items() if slot in frames
+        }
+        deck = archived_deck(row, series, timeline, clocks)
+        row["deck_at_issue"] = deck
+        counts[deck["status"]] += 1
+        outcome = "no_issue_count"
+        if deck["status"] == "departed_by_cutoff":
+            outcome = "departed_by_cutoff"
+        elif deck["status"] == "reported":
+            if deck["vessel"] != row["vessel"]:
+                outcome = "assignment_conflict"
+            elif deck["remaining"] == 0:
+                outcome = "already_zero"
+            else:
+                outcome = fill_evidence(
+                    series,
+                    timeline,
+                    clocks,
+                    int(deck["generated"]),
+                    row["cutoff"],
+                    row["actual"],
+                    row["vessel"],
+                    deck["capacity"],
+                )
+            issue_queue = row.get("issue_upstream", "unknown")
+            if (
+                outcome in ("reported_zero", "observed_space")
+                and issue_queue != "unknown"
+            ):
+                paired[outcome] += 1
+            outcome_queue = row.get("outcome_upstream", "unknown")
+            if issue_queue != "unknown" and outcome_queue != "unknown":
+                paired_queue[outcome_queue] += 1
+        row["deck_outcome"] = outcome
+        outcomes[outcome] += 1
+    report["has_exact_outlook_tables"] = exact_archive
+    report["deck_at_issue_coverage"] = counts
+    report["deck_outcome_coverage"] = outcomes
+    report["deck_outcomes_with_labeled_issue_queue"] = paired
+    report["queue_outcomes_with_deck_and_labeled_issue_queue"] = paired_queue
+
+
 def export_images(db, report, directory):
     digests = {
         sample["digest"]
@@ -227,6 +336,11 @@ def main():
         type=Path,
         help="Apply reviewed capture minutes and queue bands from JSON",
     )
+    parser.add_argument(
+        "--join-fill",
+        action="store_true",
+        help="Join exact saved space forecasts and their reported deck outcomes",
+    )
     args = parser.parse_args()
     with (
         closing(
@@ -240,10 +354,13 @@ def main():
             )
         ) as cameras,
     ):
+        history.execute("BEGIN")
         cameras.execute("BEGIN")
         report = manifest(history, cameras, args.day)
         if args.labels:
             apply_labels(report, json.loads(args.labels.read_text()))
+        if args.join_fill:
+            join_fill(report, history)
         if args.frames_dir:
             export_images(cameras, report, args.frames_dir)
         print(json.dumps(report, indent=2))

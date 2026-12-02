@@ -26,6 +26,14 @@ Run the same command with `--labels reviewed.json` to apply one reviewer's label
 
 A confirmed queue in either upstream area supplies a positive result for the visible queue target. A clear result requires two clear upstream views with overlapping possible capture intervals. Otherwise coverage of the two areas at the same time is unknown. Keep the terminals and tollbooths as separate local observations. A photo after departure cannot identify which cars were present before departure or how long any driver waited.
 
+The Ferry Sign East and West feeds are included in frame coverage and export. Use them as context while reviewing what portions of the ferry-only lane they can resolve. The upstream label still uses Barber and Lindvog as its fixed views.
+
+## Match the same decisions to WSF space counts
+
+Pass `--join-fill` to attach the saved forecast and verified WSF space receipt from the same 30-minute cutoff. Add `--labels reviewed.json` to count rows usable for a paired experiment. The join selects the latest eligible board before cutoff, even if that board omits the scheduled slot. It keeps the vessel, forecast state, projected departure, count and capacity from that exact issue. A pre-upgrade export without the exact outlook tables reports the coverage gap. A genuine count of zero at issue is tracked separately from a future fill.
+
+The future outcome uses the same receipt and continuity checks as the [fill scorecard](vessel-aware-fill-scorecard.md) and the unambiguous departure from the camera sample. A vessel change prevents using a later zero to label the prior assignment. Counts at or after the observed departure cannot settle that sailing. Use `deck_at_issue` and `issue_upstream` as inputs. The observed vessel and actual departure at the top level, `outcome_upstream`, and `deck_outcome` are available for evaluation. The coverage totals show how many rows support each target. The cohort starts from observed departures, so it cannot measure prediction coverage across cancellations or missing departures.
+
 ## What would justify using the cameras
 
 Hold out whole service weeks and disruption episodes. Compare calendar and the live deck count against calendar and deck count plus the labeled upstream observations at the same 30-minute cutoff. Score both against later WSF zeros and score visible post-departure queues as a separate target. Report usable image coverage, reviewer agreement, outcomes resolved, calibration and Brier scores on the same sailings. Show coverage separately during scheduled boarding-pass hours and with either upstream camera unavailable. If the camera model improves fresh results, show the last observed landmark and image time beside the deck-count chart.

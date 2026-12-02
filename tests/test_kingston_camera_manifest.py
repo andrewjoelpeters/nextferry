@@ -3,11 +3,15 @@ import sqlite3
 from contextlib import closing
 from datetime import date, datetime
 
+import pytest
+
+from backend.drive_on import save_replay
 from backend.queue_cameras import UNAVAILABLE_FRAME
 from scripts.kingston_camera_manifest import (
     apply_labels,
     capture_interval,
     export_images,
+    join_fill,
     manifest,
 )
 
@@ -86,6 +90,8 @@ def test_manifest_keeps_forecast_and_outcome_images_on_separate_clocks():
         "lindvog": 1,
         "toll_booths": 0,
         "terminal": 0,
+        "ferry_sign_east": 0,
+        "ferry_sign_west": 0,
     }
     assert result["coverage"]["outcome"]["lindvog"] == {"review": 1, "no_poll": 2}
 
@@ -155,3 +161,80 @@ def test_upstream_clear_requires_overlapping_capture_minutes():
     apply_labels(report, {"barber/a": labels["barber/a"]})
     assert row["outcome_upstream"] == "queue_visible"
     assert report["labeled_upstream"]["issue"] == {"unknown": 1}
+
+
+@pytest.mark.parametrize(
+    ("zero_vessel", "zero_offset", "outcome"),
+    [
+        ("A", 1000, "reported_zero"),
+        ("B", 1000, "assignment_conflict"),
+        ("A", 1800, "insufficient_space_evidence"),
+    ],
+)
+def test_join_fill_uses_the_same_cutoff_and_keeps_later_counts_out_of_inputs(
+    zero_vessel, zero_offset, outcome
+):
+    scheduled = epoch("2026-11-29T10:00:00-08:00")
+    cutoff = scheduled - 1800
+    row = {
+        "scheduled": scheduled,
+        "cutoff": cutoff,
+        "actual": scheduled,
+        "vessel": "A",
+        "issue_upstream": "queue_visible",
+        "outcome_upstream": "clear_in_both_views",
+    }
+    report = {"departures": [row]}
+    with closing(sqlite3.connect(":memory:")) as db:
+        join_fill(report, db)
+        assert not report["has_exact_outlook_tables"]
+        assert report["deck_at_issue_coverage"] == {"no_recent_outlook": 1}
+
+        db.executescript("""
+            CREATE TABLE drive_on_replays(
+                artifact, observed, payload, PRIMARY KEY(artifact, observed)
+            );
+            CREATE TABLE outlook_clocks(observed, generated, space_received);
+        """)
+        for offset, vessel, remaining in (
+            (-40, "A", 30),
+            (0, "B", 15),
+            (zero_offset, zero_vessel, 0),
+        ):
+            observed = cutoff + offset
+            forecast = {
+                "origin": 12,
+                "destination": 8,
+                "vessel": vessel,
+                "scheduled": scheduled,
+                "observed": observed,
+                "availability": "reported",
+                "remaining": remaining,
+                "capacity": 100,
+                "state": "observed",
+            }
+            save_replay(
+                db, "outlook", observed, {"now": observed, "sailings": [forecast]}
+            )
+            db.execute(
+                "INSERT INTO outlook_clocks VALUES (?, ?, ?)",
+                (observed, observed + 0.25, observed - 5),
+            )
+
+        # A later saved board without a record of this slot does not refresh the count.
+        # In particular, the same-second post-cutoff outlook remains an outcome input.
+        if zero_vessel == "A":
+            save_replay(db, "outlook", cutoff, {"now": cutoff, "sailings": []})
+        join_fill(report, db)
+
+    assert report["has_exact_outlook_tables"]
+    assert row["deck_at_issue"]["remaining"] == 30
+    assert row["deck_at_issue"]["vessel"] == "A"
+    assert row["deck_at_issue"]["generated"] == cutoff - 39.75
+    assert row["deck_outcome"] == outcome
+    assert report["deck_outcomes_with_labeled_issue_queue"] == (
+        {"reported_zero": 1} if outcome == "reported_zero" else {}
+    )
+    assert report["queue_outcomes_with_deck_and_labeled_issue_queue"] == {
+        "clear_in_both_views": 1
+    }

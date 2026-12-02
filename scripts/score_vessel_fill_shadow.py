@@ -42,7 +42,7 @@ def exact_count(row):
     )
 
 
-def saved_issues(db, start, end, last_outcome):
+def saved_issues(db, start, end, last_outcome, *, lead=LEAD_SECONDS):
     timeline = []
     outlooks = {}
     clocks = {}
@@ -54,7 +54,7 @@ def saved_issues(db, start, end, last_outcome):
         WHERE replay.artifact='outlook' AND replay.observed BETWEEN ? AND ?
         ORDER BY replay.observed
         """,
-        (start - LEAD_SECONDS - MAX_FORECAST_AGE, last_outcome),
+        (start - lead - MAX_FORECAST_AGE, last_outcome),
     ):
         archived = json.loads(zlib.decompress(payload))
         if archived.get("now") != stamp:

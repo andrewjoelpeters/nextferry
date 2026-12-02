@@ -10,6 +10,21 @@ from scripts.check_publication_timing import fetch
 def capture(base):
     outlook = fetch(base, "outlook")
     fleet = fetch(base, "ferry-data", expected=list)
+    payload = outlook["data"]
+    if payload is not None and (
+        type(payload.get("now")) is not int
+        or not isinstance(payload.get("sailings"), list)
+        or any(not isinstance(row, dict) for row in payload["sailings"])
+    ):
+        outlook.update(data=None, error="InvalidOutlook")
+    if fleet["data"] is not None and any(
+        not isinstance(row, dict)
+        or type(row.get("VesselID")) is not int
+        or not isinstance(row.get("VesselName"), str)
+        or not row["VesselName"]
+        for row in fleet["data"]
+    ):
+        fleet.update(data=None, error="InvalidFleet")
     return {"source": base, "outlook": outlook, "fleet": fleet}
 
 

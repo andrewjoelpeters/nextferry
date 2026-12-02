@@ -15,19 +15,21 @@ def fetch(base, name, *, expected=dict):
         with requests.get(
             f"{base}/live/{name}.json", timeout=(3, 8), stream=True
         ) as response:
-            result["http_status"] = response.status_code
+            result.update(
+                http_status=response.status_code,
+                etag=response.headers.get("ETag"),
+                uploaded_at=response.headers.get("X-NextFerry-Uploaded-At"),
+            )
             response.raise_for_status()
             body = bytearray()
             for chunk in response.iter_content(chunk_size=16 * 1024):
                 body.extend(chunk)
                 if len(body) > 512 * 1024:
                     raise ValueError("Response exceeds 512 KiB")
-            etag = response.headers.get("ETag")
-            uploaded_at = response.headers.get("X-NextFerry-Uploaded-At")
         data = json.loads(body)
         if not isinstance(data, expected):
             raise ValueError(f"Unexpected JSON shape for {name}")
-        result.update(etag=etag, uploaded_at=uploaded_at, data=data)
+        result["data"] = data
     except (requests.RequestException, OSError, ValueError) as exc:
         result["error"] = type(exc).__name__
     return dict(result, received=time.time())

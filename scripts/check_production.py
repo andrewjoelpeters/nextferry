@@ -6,6 +6,7 @@
 
 import argparse
 import math
+import sys
 import time
 from datetime import UTC, datetime, timedelta
 from html.parser import HTMLParser
@@ -90,13 +91,29 @@ def verify_board_fragment(html, sha, after, now):
     )
 
 
-def verify_snapshot(request, base, sha, after):
+def verify_collector_board(request, base, sha, after):
+    response = request.get(
+        f"{base}/next-sailings", headers={"HX-Request": "true"}, timeout=15_000
+    )
+    try:
+        if not response.ok:
+            raise ValueError(f"Public sailing board returned HTTP {response.status}")
+        verify_board_fragment(response.text(), sha, after, datetime.now(UTC))
+    finally:
+        response.dispose()
+
+
+def verify_snapshot(request, base, sha, after, *, collector_only=False):
     from playwright.sync_api import Error as PlaywrightError
 
-    deadline = time.monotonic() + 16 * 60
+    deadline = time.monotonic() + (12 if collector_only else 16) * 60
     while True:
         try:
-            if sha and read_json(request, f"{base}/release.json").get("sha") != sha:
+            if (
+                not collector_only
+                and sha
+                and read_json(request, f"{base}/release.json").get("sha") != sha
+            ):
                 raise ValueError("Worker release does not match the expected SHA")
             meta = read_json(request, f"{base}/live/meta.json")
             if sha and meta.get("release_sha") != sha:
@@ -112,11 +129,17 @@ def verify_snapshot(request, base, sha, after):
             verify_outlook(outlook, sha, after, datetime.now(UTC))
             if meta["vessel_count"] <= 0 or meta["route_count"] <= 0:
                 raise ValueError("No vessels or routes in the collector snapshot")
+            if collector_only:
+                verify_collector_board(request, base, sha, after)
             return stamp
         except (KeyError, TypeError, ValueError, PlaywrightError) as error:
             if not (sha or after) or time.monotonic() >= deadline:
                 raise
-            print(f"Waiting for release publication: {error}", flush=True)
+            print(
+                f"Waiting for release publication: {error}",
+                file=sys.stderr if collector_only else sys.stdout,
+                flush=True,
+            )
             time.sleep(15)
 
 
@@ -233,6 +256,11 @@ def main():
     parser.add_argument("--url", required=True)
     parser.add_argument("--sha", help="Expected Worker and collector Git SHA")
     parser.add_argument(
+        "--collector-only",
+        action="store_true",
+        help="Verify the collector's public data and print its generation time before publishing the Worker",
+    )
+    parser.add_argument(
         "--after",
         type=datetime.fromisoformat,
         help="Require a collector snapshot strictly after this ISO timestamp",
@@ -244,6 +272,16 @@ def main():
     if urlsplit(base).scheme not in {"http", "https"}:
         parser.error("--url requires an http or https URL")
     with sync_playwright() as playwright:
+        if args.collector_only:
+            request = playwright.request.new_context()
+            try:
+                stamp = verify_snapshot(
+                    request, base, args.sha, args.after, collector_only=True
+                )
+                print(stamp.isoformat())
+            finally:
+                request.dispose()
+            return
         browser = playwright.chromium.launch(channel="chrome")
         page = browser.new_page(
             viewport={"width": 390, "height": 844}, service_workers="block"

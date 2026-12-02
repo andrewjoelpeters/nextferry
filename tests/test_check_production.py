@@ -1,8 +1,13 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from unittest.mock import Mock
 
 import pytest
 
-from scripts.check_production import verify_board_fragment, verify_outlook
+from scripts.check_production import (
+    verify_board_fragment,
+    verify_collector_board,
+    verify_outlook,
+)
 
 
 def test_deploy_checks_the_returned_outlook_release_and_generation():
@@ -65,3 +70,24 @@ def test_public_board_has_its_own_release_and_clock_checks():
     with pytest.raises(ValueError, match="unique publication stamp"):
         verify_board_fragment(fragment * 2, "new", after, now)
     verify_board_fragment("<p>Legacy board</p>", None, None, now)
+
+
+def test_collector_preflight_reads_the_public_htmx_board_and_rejects_an_old_release():
+    stamp = datetime.now(UTC)
+    after = stamp - timedelta(seconds=1)
+    response = Mock(ok=True)
+    response.text.return_value = (
+        f'<p id="space-freshness" data-snapshot-time="{int(stamp.timestamp())}" '
+        f'data-poll-seconds="60" data-release-sha="old" '
+        f'data-generated-at="{stamp.isoformat()}"></p>'
+    )
+    request = Mock()
+    request.get.return_value = response
+    with pytest.raises(ValueError, match="Public sailing board does not match"):
+        verify_collector_board(request, "https://example.test", "new", after)
+    request.get.assert_called_once_with(
+        "https://example.test/next-sailings",
+        headers={"HX-Request": "true"},
+        timeout=15_000,
+    )
+    response.dispose.assert_called_once()

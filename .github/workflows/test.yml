@@ -188,6 +188,14 @@ jobs:
           gcloud compute ssh nextferry-collector --project=nextferry-516022 --zone=us-west1-b \
             --quiet --tunnel-through-iap --ssh-key-expire-after=15m \
             --command="sudo -n -H -u andrewjoelpeters /usr/local/bin/nextferry-release $SHA"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            after=$(date -u -d "@$started" +%FT%TZ)
+            stamp=$(uv run --script release/scripts/check_production.py --collector-only \
+              --url "$APP_URL" --sha "$SHA" --after "$after")
+            echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Prior release artifacts can predate the collector-only check.
           for ((i=0; i<90; i++)); do
             if stamp=$(curl -fsS --max-time 6 "$APP_URL/live/meta.json?release=$SHA&t=$i" |
               jq -er --arg sha "$SHA" 'select(.release_sha==$sha) | .generated_at') &&

@@ -1,6 +1,14 @@
 # Verify the prediction release
 
-The production workflow activates the collector, checks fresh publication to R2 and verifies the Worker against the release SHA. The final public check requires the outlook itself to carry that SHA and to be newer than the snapshot observed during activation. Use [the workflow](../.github/workflows/test.yml) for deployment status. This release recovers from extreme inbound ETAs and puts the accepted departure estimate next to projected fill. The two prediction challengers collect comparison data in shadow.
+The production workflow activates the collector, checks fresh publication to R2 and verifies the Worker against the release SHA. The final public check requires the outlook itself to carry that SHA and to be newer than the snapshot observed during activation. Use [the workflow](../.github/workflows/test.yml) for deployment status.
+
+The release recovers from extreme inbound ETAs, uses elapsed time across Pacific clock changes, and puts estimated departure next to projected fill. When the space feed explicitly cancels a sailing, the board leads with departures still expected to operate and shows the cancellation notices below them. The two prediction challengers collect comparison data in shadow.
+
+## Check the rider board and space feed
+
+Replay `schedule-reset` to check that Seattle’s 3:40 p.m. sailing appears before the three cancellations and that reminders are available on operating sailings. Replay `filling` to check the estimated departure and projected fill on the same chart.
+
+During a transient space-feed failure, the collector can retry once. Search collector logs for `Retrying WSF terminal-space poll` and `WSF terminal-space poll recovered on retry` to distinguish attempts and recoveries. An exhausted request leaves current space unknown. A valid response with one missing count keeps the other sailings’ reported counts. Follow the exact board receipt data to see whether these recoveries preserve enough history for a room forecast.
 
 ## Measure when a forecast appears on the public endpoint
 

@@ -196,7 +196,8 @@ def _inbound_eta_fallback(reported, left, now, route):
     now_clock = as_utc(now)
     expected = max(departed + usual, now_clock)
     if departed <= now_clock and as_utc(reported) > expected + usual:
-        return add_elapsed(expected, timedelta(minutes=_ETA_FALLBACK_RESERVE_MINUTES))
+        fallback = expected + timedelta(minutes=_ETA_FALLBACK_RESERVE_MINUTES)
+        return fallback.astimezone(left.tzinfo or PT)
     return None
 
 

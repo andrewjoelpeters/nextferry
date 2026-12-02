@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -882,6 +882,17 @@ def test_position_ceiling_rejects_implausible_speed_since_departure():
     assert (
         arrival_ceiling((7, 3), TERMINALS[3], 15, 1001, 1000, 1001, 1001, 2100) is None
     )
+
+
+def test_inbound_eta_guard_retains_utc_for_elapsed_archive_replay():
+    from backend.next_sailings import _inbound_eta_fallback
+
+    # The fallback falls in the second 1 a.m. hour in Pacific time.
+    left = datetime(2026, 11, 1, 8, 30, tzinfo=UTC)
+    fallback = _inbound_eta_fallback(
+        left + timedelta(hours=3), left, left + timedelta(minutes=20), "sea-bi"
+    )
+    assert fallback.isoformat() == "2026-11-01T09:11:00+00:00"
 
 
 def test_inbound_eta_guard_respects_plausible_remaining_crossing_time():

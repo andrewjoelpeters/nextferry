@@ -8,7 +8,7 @@ from contextlib import closing
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
-from backend.drive_on import VERSION, forecast
+from backend.drive_on import OUTLOOK_HORIZON_SECONDS, VERSION, forecast
 from backend.replay import PT
 from scripts.score_vessel_fill_shadow import (
     exact_count,
@@ -79,8 +79,10 @@ def score(db, start, end):
            WHERE unixepoch(scheduled_departure) BETWEEN ? AND ?""",
         (start - 9 * 3600, end + 9 * 3600),
     ).fetchone()[0]
+    earliest_issue = start - OUTLOOK_HORIZON_SECONDS - 2 * 90
+    last_issue = max(end, last_outcome or 0)
     timeline, outlooks, clocks, slots = saved_issues(
-        db, start, end, max(end, last_outcome or 0)
+        db, start, end, last_issue, earliest_issue=earliest_issue
     )
     series = defaultdict(dict)
     for issue, frames in outlooks.items():
@@ -92,10 +94,23 @@ def score(db, start, end):
         if records:
             owners[tuple(slot)].add(vessel)
 
+    failed_polls = sum(
+        clock is not None and clock[1] is None for clock in clocks.values()
+    )
+    successful_polls = sum(
+        clock is not None and receipt_ok(clock) for clock in clocks.values()
+    )
     coverage = Counter(
-        archive_window_confirmed_failed_polls=sum(
-            clock is not None and clock[1] is None for clock in clocks.values()
-        )
+        archive_window_saved_issues=len(timeline),
+        archive_window_verified_successful_polls=successful_polls,
+        archive_window_confirmed_failed_polls=failed_polls,
+        archive_window_unverified_issues=len(timeline)
+        - successful_polls
+        - failed_polls,
+        isolated_failed_polls=0,
+        rows_after_isolated_failure=0,
+        ineligible_rows=0,
+        later_pair_for_same_sailing=0,
     )
     decisions = []
     seen = set()
@@ -149,6 +164,7 @@ def score(db, start, end):
                 )
             )
     return dict(
+        archive_issue_window={"start": earliest_issue, "through": last_issue},
         coverage=coverage,
         total=summarize(decisions),
         decisions=decisions,

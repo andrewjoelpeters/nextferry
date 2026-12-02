@@ -4,12 +4,121 @@ import argparse
 import json
 import sqlite3
 import zlib
-from collections import Counter
+from collections import Counter, defaultdict
 from contextlib import closing
 from math import floor
 from pathlib import Path
 
+from backend.dock_arrival_shadow import VERSION as DOCK_VERSION
+from backend.fill_timing_shadow import VERSION as FILL_VERSION
 from scripts.check_publication_timing import epoch
+
+
+def roster_slots(outlook, issue):
+    sailings = outlook.get("sailings") if isinstance(outlook, dict) else None
+    if not isinstance(sailings, list):
+        return None
+    slots = defaultdict(list)
+    for row in sailings:
+        if not isinstance(row, dict):
+            return None
+        key = tuple(row.get(name) for name in ("origin", "destination", "scheduled"))
+        if any(type(value) is not int for value in key) or row.get("observed") != issue:
+            return None
+        slots[key].append(row)
+    return slots
+
+
+def comparison_row(slots, slot, vessel):
+    rows = slots.get(slot, ())
+    if (
+        len(rows) == 1
+        and rows[0].get("vessel") == vessel
+        and vessel
+        and rows[0].get("state") != "cancelled"
+    ):
+        return rows[0]
+    return {}
+
+
+def dock_comparisons(payload, slots):
+    try:
+        pairs = json.loads(payload)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(pairs, list):
+        return None
+    used = set()
+    for pair in pairs:
+        slot = pair.get("slot") if isinstance(pair, dict) else None
+        if (
+            not isinstance(slot, list)
+            or len(slot) != 3
+            or any(type(x) is not int for x in slot)
+        ):
+            return None
+        key = tuple(slot)
+        row = comparison_row(slots, key, pair.get("vessel"))
+        baseline, candidate = pair.get("baseline"), pair.get("candidate")
+        if (
+            pair.get("version") != DOCK_VERSION
+            or type(baseline) is not int
+            or type(candidate) is not int
+            or row.get("departure") != baseline
+            or candidate <= baseline
+            or key in used
+        ):
+            return None
+        used.add(key)
+    return len(pairs)
+
+
+def fill_comparisons(db, slots, issue, clock, space_receipt):
+    count = 0
+    for (
+        origin,
+        destination,
+        scheduled,
+        vessel,
+        generated,
+        received,
+        payload,
+    ) in db.execute(
+        """SELECT origin,destination,scheduled,vessel,generated,space_received,inputs
+           FROM delay_fill_shadow WHERE observed=?""",
+        (issue,),
+    ):
+        try:
+            inputs = json.loads(payload)
+        except (ValueError, TypeError):
+            return None
+        if not isinstance(inputs, dict) or (generated, received) != (
+            clock,
+            space_receipt,
+        ):
+            return None
+        if "fill_timing" not in inputs:
+            continue
+        pair = inputs["fill_timing"]
+        if not isinstance(pair, dict):
+            return None
+        row = comparison_row(slots, (origin, destination, scheduled), vessel)
+        baseline, candidate, departure = (
+            pair.get("baseline"),
+            pair.get("candidate"),
+            row.get("departure"),
+        )
+        if (
+            pair.get("version") != FILL_VERSION
+            or row.get("state") != "filling"
+            or row.get("fill") != baseline
+            or any(type(x) is not int for x in (baseline, candidate, departure))
+            or not issue <= baseline <= departure
+            or not issue <= candidate <= departure
+        ):
+            return None
+        count += 1
+    return count
 
 
 def audit(db, since, expected_source):
@@ -41,16 +150,10 @@ def audit(db, since, expected_source):
         dock_generation,
         fleet_receipt,
         dock,
-        fill_comparisons,
     ) in db.execute(
         """
         SELECT r.observed, r.payload, c.generated, c.space_received, s.generated, s.source,
-               s.fill_status, d.generated, d.fleet_received, d.payload,
-               (SELECT COUNT(*) FROM delay_fill_shadow f
-                WHERE f.observed=r.observed AND f.generated=c.generated
-                  AND f.space_received=c.space_received
-                  AND CASE WHEN json_valid(f.inputs)
-                    THEN json_type(f.inputs, '$.fill_timing')='object' ELSE 0 END)
+               s.fill_status, d.generated, d.fleet_received, d.payload
         FROM drive_on_replays r
         LEFT JOIN outlook_clocks c ON c.observed=r.observed
         LEFT JOIN shadow_collection s ON s.observed=r.observed
@@ -89,6 +192,10 @@ def audit(db, since, expected_source):
         ):
             counts["unverified_issue"] += 1
             continue
+        slots = roster_slots(outlook, issue)
+        if slots is None:
+            counts["unverified_issue"] += 1
+            continue
         if fill not in (
             "completed",
             "missing_space_receipt",
@@ -107,7 +214,11 @@ def audit(db, since, expected_source):
                 counts["unverified_issue"] += 1
                 continue
         counts[f"fill_{fill}"] += 1
-        counts["fill_timing_comparisons"] += fill_comparisons
+        timing = fill_comparisons(db, slots, issue, clock, space_receipt)
+        if timing is None:
+            counts["fill_payload_invalid"] += 1
+        else:
+            counts["fill_timing_comparisons"] += timing
         if (
             dock_generation != clock
             or fleet_receipt is None
@@ -115,11 +226,22 @@ def audit(db, since, expected_source):
         ):
             counts["dock_missing"] += 1
         else:
-            counts["dock_monitored"] += 1
-            counts["dock_with_comparison"] += dock != "[]"
+            number = dock_comparisons(dock, slots)
+            if number is None:
+                counts["dock_payload_invalid"] += 1
+            else:
+                counts["dock_monitored"] += 1
+                counts["dock_with_comparison"] += number > 0
 
     ready = bool(counts["fill_completed"] and counts["dock_monitored"]) and not any(
-        counts[key] for key in ("unverified_issue", "fill_write_failed", "dock_missing")
+        counts[key]
+        for key in (
+            "unverified_issue",
+            "fill_write_failed",
+            "dock_missing",
+            "fill_payload_invalid",
+            "dock_payload_invalid",
+        )
     )
     return dict(ready=ready, tracking_available=True, counts=counts)
 

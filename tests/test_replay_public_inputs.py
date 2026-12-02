@@ -340,6 +340,15 @@ def test_full_replay_records_both_private_predictions_without_changing_board(
             < dock["total"]["baseline_abs_seconds"]
         )
         assert fill["paired"] == fill["bracketed"] == fill["changed"] == 1
+    with closing(sqlite3.connect(db_path)) as db:
+        db.execute(
+            """UPDATE delay_fill_shadow SET inputs=json_set(inputs, '$.fill_timing', json('{}'))
+               WHERE json_type(inputs, '$.fill_timing')='object'"""
+        )
+        invalid = audit(db, t - 1200, "replay")
+        assert not invalid["ready"]
+        assert invalid["counts"]["fill_payload_invalid"] == 1
+        assert invalid["counts"]["fill_timing_comparisons"] == 0
 
 
 def test_shadow_export_wont_overwrite_an_existing_database(tmp_path, monkeypatch):

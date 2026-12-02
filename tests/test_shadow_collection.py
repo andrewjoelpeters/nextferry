@@ -106,3 +106,31 @@ def test_older_exports_report_absent_tracking():
             "tracking_available": False,
             "counts": {},
         }
+
+
+@pytest.mark.parametrize(
+    ("payload", "ready"),
+    [
+        ("garbled", False),
+        ("{}", False),
+        ('[{"version":"bogus"}]', False),
+        ("[ ]", True),
+    ],
+)
+def test_dock_payload_requires_a_valid_list(db, payload, ready):
+    save(BASE, BASE - 1)
+    db.execute("UPDATE dock_arrival_shadow SET payload=?", (payload,))
+    report = audit(db, BASE, "collector")
+    assert report["ready"] is ready
+    assert report["counts"].get("dock_with_comparison", 0) == 0
+
+
+def test_saved_outlook_needs_a_sailing_roster(db):
+    save(BASE, BASE - 1)
+    save_replay(
+        db,
+        "outlook",
+        BASE,
+        {"now": BASE, "generated_at": datetime.fromtimestamp(BASE, UTC).isoformat()},
+    )
+    assert audit(db, BASE, "collector")["counts"]["unverified_issue"] == 1

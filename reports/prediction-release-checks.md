@@ -60,6 +60,6 @@ uv run python -m scripts.check_shadow_collection /path/to/ferry.db \
   --since 2026-12-02T10:00:00-08:00 --check
 ```
 
-The check requires a verified dock watcher and at least one fill-writer completion with a fresh terminal-space receipt. Unverified issue clocks, missing dock records and failed fill writes fail the check. Missing or stale space receipts are counted separately. Each comparison is matched to the saved issue generation.
+The check requires a verified dock watcher and at least one fill-writer completion with a fresh terminal-space receipt. Unverified issue clocks, missing dock records failed fill writes, and malformed comparison payloads fail the check. Missing or stale space receipts are counted separately. Each comparison is matched to the saved issue generation, sailing, vessel and baseline estimate.
 
 A replay export is tagged separately. Pass `--source replay` to rehearse the check. The 42-poll December 2 rehearsal passed with zero timing comparisons. The controlled rehearsal passed with one comparison for each shadow. Use the scorecards for forecast accuracy once real outcomes are available.

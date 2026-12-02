@@ -121,7 +121,7 @@ def plausible_step(first, second):
     )
 
 
-def crosscheck(samples, assignment, actual):
+def crosscheck(samples, assignment, actual=None):
     origin, destination, _ = assignment
     crossing_distance = distance_metres(*TERMINALS[origin], destination)
     dock = None
@@ -140,8 +140,8 @@ def crosscheck(samples, assignment, actual):
             outbound = None
             if dock is not None and slot == assignment:
                 if confirmed is not None:
-                    return "inconsistent_position_sequence", (*confirmed[1], stamp)
-                if stamp > actual + 120:
+                    return "inconsistent_position_sequence", (*confirmed, stamp)
+                if actual is not None and stamp > actual + 120:
                     late_dock = stamp
             continue
         if confirmed is not None:
@@ -161,21 +161,22 @@ def crosscheck(samples, assignment, actual):
                 and from_origin - first_distance >= 250
                 and to_destination <= first_remaining - 100
             ):
-                error = max(dock.stamp - actual, actual - first.stamp, 0)
-                if error == 0:
-                    status = "supported_clock"
-                elif error <= 60:
-                    status = "clock_near_position_bracket"
-                else:
-                    status = "movement_outside_clock_bracket"
-                confirmed = status, (dock.stamp, first.stamp, stamp)
+                confirmed = dock.stamp, first.stamp, stamp
                 continue
             if stamp - first.stamp > MAX_GAP or from_origin <= 500:
                 outbound = None
         if outbound is None and from_origin >= 800 and plausible_step(dock, sample):
             outbound = sample, from_origin, to_destination
     if confirmed is not None:
-        return confirmed
+        if actual is None:
+            return "position_interval", confirmed
+        start, end, _ = confirmed
+        error = max(start - actual, actual - end, 0)
+        if error == 0:
+            return "supported_clock", confirmed
+        if error <= 60:
+            return "clock_near_position_bracket", confirmed
+        return "movement_outside_clock_bracket", confirmed
     if late_dock is not None:
         return "reported_at_origin_after_clock", (late_dock,)
     return "insufficient_position_evidence", ()

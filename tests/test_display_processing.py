@@ -501,3 +501,31 @@ def test_drive_on_outlook_in_sailing_row():
     signal["vessel"] = "Different vessel"
     assert "Last report ·" not in render()
     assert "Current car space unknown" not in render()
+
+
+@pytest.mark.parametrize(
+    ("now", "departure"),
+    [
+        (
+            datetime(2026, 11, 1, 1, 50, tzinfo=PT),
+            datetime(2026, 11, 1, 1, 16, tzinfo=PT, fold=1),
+        ),
+        (
+            datetime(2026, 3, 8, 1, 50, tzinfo=PT),
+            datetime(2026, 3, 8, 3, 16, tzinfo=PT),
+        ),
+    ],
+)
+def test_board_countdown_uses_elapsed_time_across_pacific_clock_change(
+    monkeypatch, now, departure
+):
+    from backend import display_processing, utils
+
+    monkeypatch.setattr(display_processing, "current_time", lambda: now)
+    monkeypatch.setattr(utils, "current_time", lambda: now)
+    sailing = _make_sailing(0).model_copy(update={"scheduled_departure": departure})
+
+    card = process_routes_for_display([_make_route([sailing])])[0]["schedules"][0][
+        "sailings"
+    ][0]
+    assert card["time_until"] == "26m"

@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -715,8 +715,9 @@ def test_late_boat_recovers_across_linked_turns_and_midnight(monkeypatch):
     assert all(s.inbound_vessel_name is None for s in rows[2:])
 
 
+@pytest.mark.parametrize("naive_feed_eta", [False, True])
 def test_archived_walla_walla_eta_outlier_uses_the_crossing_estimate(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, naive_feed_eta
 ):
     from contextlib import closing
     from types import SimpleNamespace
@@ -734,7 +735,12 @@ def test_archived_walla_walla_eta_outlier_uses_the_crossing_estimate(
         at_dock=False, scheduled_departure=now - timedelta(minutes=40)
     )
     vessel.left_dock = now.replace(hour=16, minute=7, second=58)
-    vessel.eta = datetime(2025, 11, 6, 10, 58, tzinfo=PT)
+    reported = (
+        now + timedelta(hours=3)
+        if naive_feed_eta
+        else datetime(2025, 11, 6, 10, 58, tzinfo=PT)
+    )
+    vessel.eta = reported.replace(tzinfo=None) if naive_feed_eta else reported
     vessel.delay = vessel.left_dock - vessel.scheduled_departure
     current = _make_directional_sailing(0).model_copy(
         update={
@@ -757,7 +763,7 @@ def test_archived_walla_walla_eta_outlier_uses_the_crossing_estimate(
     assert trace.arrival_source == "estimated_crossing"
     assert trace.predicted_arrival == now.replace(minute=48, second=58)
     assert trace.predicted_departure == now.replace(hour=17, minute=2)
-    assert trace.rejected_wsdot_eta == vessel.eta
+    assert trace.rejected_wsdot_eta == reported
     assert following.inbound_vessel_eta is None
     assert "crossing estimate" in trace.explanation
     with closing(get_connection()) as db:
@@ -778,7 +784,7 @@ def test_archived_walla_walla_eta_outlier_uses_the_crossing_estimate(
             int(now.timestamp()),
         )
     assert rows[0]["departure"] == int(trace.predicted_departure.timestamp())
-    assert rows[0]["rejected_wsdot_eta"] == int(vessel.eta.timestamp())
+    assert rows[0]["rejected_wsdot_eta"] == int(reported.timestamp())
 
 
 @pytest.mark.parametrize(
@@ -876,6 +882,17 @@ def test_position_ceiling_rejects_implausible_speed_since_departure():
     assert (
         arrival_ceiling((7, 3), TERMINALS[3], 15, 1001, 1000, 1001, 1001, 2100) is None
     )
+
+
+def test_inbound_eta_guard_retains_utc_for_elapsed_archive_replay():
+    from backend.next_sailings import _inbound_eta_fallback
+
+    # The fallback falls in the second 1 a.m. hour in Pacific time.
+    left = datetime(2026, 11, 1, 8, 30, tzinfo=UTC)
+    fallback = _inbound_eta_fallback(
+        left + timedelta(hours=3), left, left + timedelta(minutes=20), "sea-bi"
+    )
+    assert fallback.isoformat() == "2026-11-01T09:11:00+00:00"
 
 
 def test_inbound_eta_guard_respects_plausible_remaining_crossing_time():
@@ -1063,3 +1080,68 @@ def test_overlapping_published_assignments_cannot_create_live_return(monkeypatch
     _, returning = get_next_sailings_by_boat({1: [current, overlap]}, [vessel])[1]
     assert returning.prediction_trace is None
     assert returning.inbound_vessel_name is None
+
+
+def test_repeated_pacific_hour_keeps_the_two_sailing_assignments_distinct(monkeypatch):
+    from backend import next_sailings
+
+    first = datetime(2026, 11, 1, 1, 20, tzinfo=PT)
+    second = first.replace(fold=1)
+    now = second.replace(minute=15)
+    monkeypatch.setattr(next_sailings, "current_time", lambda: now)
+    monkeypatch.setattr(next_sailings, "get_docked_since", lambda *args: None)
+    sailings = [
+        _make_directional_sailing(0).model_copy(update={"scheduled_departure": stamp})
+        for stamp in (first, second)
+    ]
+    vessel = _make_vessel(scheduled_departure=second)
+
+    for positions in ([], [vessel]):
+        board = get_next_sailings_by_boat({1: sailings}, positions)[1]
+        assert [trip.scheduled_departure.isoformat() for trip in board] == [
+            second.isoformat()
+        ]
+        assert board[0].vessel_at_dock is (True if positions else None)
+
+
+@pytest.mark.parametrize("fixed_offset", [False, True])
+@pytest.mark.parametrize(
+    ("scheduled", "now"),
+    [
+        (
+            datetime(2026, 11, 1, 1, 55, tzinfo=PT),
+            datetime(2026, 11, 1, 1, 5, tzinfo=PT, fold=1),
+        ),
+        (
+            datetime(2026, 3, 8, 1, 55, tzinfo=PT),
+            datetime(2026, 3, 8, 3, 5, tzinfo=PT),
+        ),
+    ],
+)
+def test_dock_departure_forecast_uses_elapsed_minutes_across_pacific_clock_change(
+    monkeypatch, scheduled, now, fixed_offset
+):
+    from backend import next_sailings
+    from backend.display_processing import _departure_estimate
+    from backend.live_data import build_ferry_data
+
+    monkeypatch.setattr(next_sailings, "current_time", lambda: now)
+    monkeypatch.setattr(next_sailings, "get_docked_since", lambda *args: None)
+    monkeypatch.setattr(next_sailings, "CACHED_DELAYS", {})
+    vessel = _make_vessel(scheduled_departure=scheduled)
+    vessel.eta = scheduled.replace(minute=50)
+    if fixed_offset:
+        scheduled = datetime.fromisoformat(scheduled.isoformat())
+        vessel.scheduled_departure = scheduled
+    trip = _make_directional_sailing(0).model_copy(
+        update={"scheduled_departure": scheduled}
+    )
+
+    monkeypatch.setattr(next_sailings, "get_vessel_positions", lambda: [vessel])
+    next_sailings.get_vessels_with_delays()
+    assert vessel.delay == timedelta(minutes=10)
+    board = get_next_sailings_by_boat({1: [trip]}, [vessel])[1][0]
+    expected = now.isoformat()
+    assert board.prediction_trace.predicted_departure.isoformat() == expected
+    assert _departure_estimate(board).isoformat() == expected
+    assert build_ferry_data([vessel])[0]["PredictedDeparture"] == expected

@@ -14,6 +14,7 @@ def test_frozen_history_excludes_embargo_and_test_labels():
     assert result["training_labels"] == 1
     assert result["available"] == 2 and result["resolved"] == 1
     assert result == benchmark([training, embargo], start, [unresolved, test])
+    assert result == benchmark(iter([test, embargo, training, unresolved]), start)
     doubled = benchmark([training, embargo], start, [test, test])
     assert result["brier"] == doubled["brier"]
 

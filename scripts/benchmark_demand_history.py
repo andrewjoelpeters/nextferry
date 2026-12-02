@@ -137,6 +137,8 @@ def fit_counts(rows, train_end):
 def benchmark(rows, test_start, test_rows=None):
     # A full service week between historical examples and test predictions.
     train_end = test_start - timedelta(days=7)
+    if test_rows is None:
+        rows = list(rows)
     counts = fit_counts(rows, train_end)
     sums = Counter()
     totals = Counter(

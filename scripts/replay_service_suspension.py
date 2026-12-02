@@ -4,13 +4,16 @@ import argparse
 import hashlib
 import json
 import sqlite3
-from collections import Counter
-from contextlib import closing
-from datetime import datetime
+from collections import Counter, defaultdict
+from contextlib import ExitStack, closing
+from datetime import UTC, datetime
 from pathlib import Path
 
 from backend.bulletin_history import bulletins_at
 from backend.config import ROUTES
+from backend.drive_on import read_replay_artifact
+from backend.inbound_dwell import zoned_epoch_sql
+from backend.replay import PT
 from backend.service_suspensions import Suspension, suspension_for
 
 
@@ -93,6 +96,103 @@ def replay(case, cutoff):
     return results
 
 
+def audit_published(archive, history, case, cutoff):
+    """Compare the counterfactual to one exact collector issue and its outcomes."""
+    issued = int(cutoff.timestamp())
+    outlook = read_replay_artifact(history, "outlook", issued)
+    if not outlook or outlook["now"] != issued:
+        raise ValueError("No exact published outlook for the requested issue second")
+
+    def key(row):
+        scheduled = row["scheduled"]
+        if isinstance(scheduled, str):
+            scheduled = int(instant(scheduled).timestamp())
+        return row["origin"], row["destination"], scheduled
+
+    published = defaultdict(list)
+    slots = {key(slot): slot for slot in case["slots"]}
+    for row in outlook["sailings"]:
+        slot = key(row)
+        published[slot].append({"vessel": row["vessel"], "state": row["state"]})
+        slots.setdefault(
+            slot,
+            dict(
+                origin=slot[0],
+                destination=slot[1],
+                scheduled=datetime.fromtimestamp(slot[2], UTC).isoformat(),
+            ),
+        )
+
+    # Outlook records have whole-second issue times. Ignore later receipts within
+    # that second because we cannot prove they preceded the forecast.
+    result = archive_decisions(
+        archive, dict(case, slots=slots.values()), datetime.fromtimestamp(issued, UTC)
+    )
+    suppressed = [r for r in result["decisions"] if r["suppressed"]]
+    actuals = defaultdict(set)
+    incomplete_timestamps = set()
+    if suppressed:
+        affected = {key(row) for row in suppressed}
+        wall_slots = defaultdict(set)
+        for origin, destination, scheduled in affected:
+            wall = datetime.fromtimestamp(scheduled, PT).replace(tzinfo=UTC)
+            wall_slots[origin, destination, int(wall.timestamp())].add(scheduled)
+        slot_times = [slot[2] for slot in affected]
+        wall_times = [slot[2] for slot in wall_slots]
+        for origin, destination, scheduled, actual, wall in history.execute(
+            f"""SELECT departing_terminal_id, arriving_terminal_id,
+                   {zoned_epoch_sql("scheduled_departure")} AS scheduled_epoch,
+                   {zoned_epoch_sql("actual_departure")},
+                   unixepoch(scheduled_departure) AS wall_epoch
+                FROM sailing_events
+                WHERE scheduled_epoch BETWEEN ? AND ?
+                   OR (scheduled_epoch IS NULL AND wall_epoch BETWEEN ? AND ?)""",
+            (min(slot_times), max(slot_times), min(wall_times), max(wall_times)),
+        ):
+            slot = (origin, destination, scheduled)
+            if scheduled is None:
+                # Bare Pacific clocks can match more than one slot at fall-back.
+                incomplete_timestamps.update(
+                    (origin, destination, stamp)
+                    for stamp in wall_slots[origin, destination, wall]
+                )
+            elif slot in affected:
+                if actual is None:
+                    incomplete_timestamps.add(slot)
+                else:
+                    actuals[slot].add(actual)
+
+    counts = Counter()
+    for decision in suppressed:
+        slot = key(decision)
+        states = published[slot]
+        evidence = sorted(actuals[slot])
+        outcome = (
+            "conflicting_departures"
+            if len(evidence) > 1
+            else "unresolved_timestamp"
+            if slot in incomplete_timestamps
+            else "unresolved"
+            if not evidence
+            else "departed_after_issue"
+            if evidence[0] > issued
+            else "departed_by_issue"
+        )
+        decision.update(published=states, departure_evidence=evidence, outcome=outcome)
+        counts[outcome] += 1
+        counts["without_published_outlook"] += not states
+        counts["published_without_cancellation"] += any(
+            r["state"] != "cancelled" for r in states
+        )
+
+    return dict(
+        result,
+        issue_epoch=issued,
+        suppressed_count=len(suppressed),
+        counts=dict(counts),
+    )
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("case", type=Path)
@@ -102,13 +202,35 @@ if __name__ == "__main__":
         type=Path,
         help="Require that reviewed revisions appear in a fresh archived API snapshot",
     )
+    parser.add_argument(
+        "--history",
+        type=Path,
+        help="Compare against an exact issue from the collector database",
+    )
     args = parser.parse_args()
+    if args.history and not args.archive:
+        parser.error("--history requires --archive")
     case = json.loads(args.case.read_text())
-    if args.archive:
-        with closing(
-            sqlite3.connect(args.archive.resolve().as_uri() + "?mode=ro", uri=True)
-        ) as db:
-            result = archive_decisions(db, case, args.at)
-    else:
-        result = replay(case, args.at)
+    with ExitStack() as stack:
+        if args.archive:
+            archive = stack.enter_context(
+                closing(
+                    sqlite3.connect(
+                        args.archive.resolve().as_uri() + "?mode=ro", uri=True
+                    )
+                )
+            )
+        if args.history:
+            history = stack.enter_context(
+                closing(
+                    sqlite3.connect(
+                        args.history.resolve().as_uri() + "?mode=ro", uri=True
+                    )
+                )
+            )
+            result = audit_published(archive, history, case, args.at)
+        elif args.archive:
+            result = archive_decisions(archive, case, args.at)
+        else:
+            result = replay(case, args.at)
     print(json.dumps(result, indent=2))

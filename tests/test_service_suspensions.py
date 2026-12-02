@@ -149,3 +149,79 @@ def test_archive_requires_receipt_exact_revision_and_explicit_route(
     ]
     assert stale["archive_status"] == "stale"
     assert not stale["decisions"][1]["suppressed"]
+
+
+def test_published_audit_counts_a_departure_on_a_would_be_hidden_slot(
+    tmp_path, monkeypatch
+):
+    import sqlite3
+    from contextlib import closing
+
+    from backend import bulletin_history
+    from backend.database import get_connection, init_db
+    from backend.drive_on import save_replay
+    from scripts.replay_service_suspension import audit_published, bulletin_digest
+
+    cutoff = instant("2026-10-05T06:53:00-07:00")
+    issue = int(cutoff.timestamp())
+    path = Path(__file__).parent / "fixtures/wsf-kingston-suspension-decision.json"
+    case = json.loads(path.read_text())
+    bulletin = dict(BulletinID=4, AffectedRouteIDs=[6], AlertFullTitle="Final sailing")
+    case["windows"][0].update(bulletin_id=4, bulletin_sha256=bulletin_digest(bulletin))
+    # Discover this slot from the actual outlook instead of from fixture examples.
+    scheduled = instant("2026-10-05T08:50:00-07:00")
+    row = dict(
+        origin=8,
+        destination=12,
+        scheduled=int(scheduled.timestamp()),
+        vessel="Spokane",
+        state="space",
+    )
+    monkeypatch.setattr("backend.database.get_db_path", lambda: tmp_path / "ferry.db")
+    init_db()
+    archive_path = tmp_path / "alerts.db"
+    clock = iter([(issue * 1000 + offset) * 1_000_000 for offset in [-100, 100]])
+    monkeypatch.setattr(bulletin_history, "time_ns", lambda: next(clock))
+    monkeypatch.setattr(bulletin_history, "fetch_bulletins", lambda: [bulletin])
+    bulletin_history.archive_bulletins(archive_path)
+    with (
+        closing(get_connection()) as history,
+        closing(sqlite3.connect(archive_path)) as archive,
+    ):
+        save_replay(history, "outlook", issue, {"now": issue, "sailings": [row]})
+        history.execute(
+            """INSERT INTO sailing_events (vessel_id,vessel_name,departing_terminal_id,
+               arriving_terminal_id,scheduled_departure,actual_departure,delay_minutes,
+               day_of_week,hour_of_day) VALUES (36,'Walla Walla',8,12,?,?,0,0,8)""",
+            (scheduled.isoformat(), scheduled.isoformat()),
+        )
+        later = instant("2026-10-05T06:53:01-07:00")
+        with pytest.raises(ValueError, match="No exact published outlook"):
+            audit_published(archive, history, case, later)
+        monkeypatch.setattr(bulletin_history, "fetch_bulletins", lambda: [])
+        bulletin_history.archive_bulletins(archive_path)
+        result = audit_published(
+            archive, history, case, instant("2026-10-05T06:53:00.500-07:00")
+        )
+        assert result["latest_success_ms"] == issue * 1000 - 100
+        assert result["suppressed_count"] == 2
+        assert result["counts"] == {
+            "published_without_cancellation": 1,
+            "without_published_outlook": 1,
+            "unresolved": 1,
+            "departed_after_issue": 1,
+        }
+        [conflict] = [
+            d for d in result["decisions"] if d.get("outcome") == "departed_after_issue"
+        ]
+        assert conflict["published"] == [{"state": "space", "vessel": "Spokane"}]
+        assert conflict["departure_evidence"] == [int(scheduled.timestamp())]
+        history.execute(
+            """INSERT INTO sailing_events (vessel_id,vessel_name,departing_terminal_id,
+               arriving_terminal_id,scheduled_departure,actual_departure,delay_minutes,
+               day_of_week,hour_of_day) VALUES (30,'Spokane',8,12,?,?,0,0,8)""",
+            (scheduled.replace(tzinfo=None).isoformat(), "2026-10-05T09:09:00"),
+        )
+        unresolved = audit_published(archive, history, case, cutoff)
+        assert unresolved["counts"]["unresolved_timestamp"] == 1
+        assert "departed_after_issue" not in unresolved["counts"]

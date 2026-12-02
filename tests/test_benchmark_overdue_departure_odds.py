@@ -1,4 +1,8 @@
+import sqlite3
 from collections import Counter, defaultdict
+from datetime import UTC, datetime
+
+import pytest
 
 from scripts.benchmark_overdue_departure_odds import (
     OUTCOMES,
@@ -6,6 +10,7 @@ from scripts.benchmark_overdue_departure_odds import (
     evaluate,
     fit,
     keys,
+    load_cases,
     probabilities,
 )
 
@@ -92,3 +97,85 @@ def test_a_newer_underway_poll_prevents_scoring_an_older_dock_assignment():
 
 def test_a_disputed_assignment_at_the_same_receipt_is_ineligible():
     assert selected([row(1200, 1420)], newer=[(30, 1200, (7, 3, 1030, 1, 1))]) == []
+
+
+def write_archive(path, rows):
+    def clock(stamp):
+        return datetime.fromtimestamp(stamp, UTC).isoformat() if stamp else None
+
+    with sqlite3.connect(path) as db:
+        db.execute(
+            """CREATE TABLE vessel_snapshots (
+               vessel_id, route_abbrev, departing_terminal_id, arriving_terminal_id,
+               at_dock, scheduled_departure, eta, left_dock, collected_at, in_service
+            )"""
+        )
+        db.executemany(
+            """INSERT INTO vessel_snapshots VALUES (?,'sea-bi',?,?,?,?,NULL,?,?,1)""",
+            [
+                (
+                    vessel,
+                    origin,
+                    destination,
+                    dock,
+                    clock(scheduled),
+                    clock(left),
+                    clock(received),
+                )
+                for vessel, origin, destination, dock, scheduled, left, received in rows
+            ],
+        )
+
+
+@pytest.mark.parametrize(
+    ("docked_receipt", "underway_receipt", "left", "expected"),
+    [
+        (1299.8, 1300.8, 1300.5, "next_five_minutes"),
+        (1300.8, 1401.0, 1301.0, None),
+        (1299.8, 1300.3, 1300.8, "unresolved_departure"),
+    ],
+)
+def test_database_checkpoint_preserves_fractional_receipt_and_departure_clocks(
+    tmp_path, docked_receipt, underway_receipt, left, expected
+):
+    path = tmp_path / "fractional.db"
+
+    write_archive(
+        path,
+        [
+            (30, 3, 7, 1, 1000, None, docked_receipt),
+            (30, 3, 7, 0, 1000, left, underway_receipt),
+        ],
+    )
+
+    cases = [case for case in load_cases(path) if case["minutes"] == 5]
+    if expected is None:
+        assert not cases
+    else:
+        assert [case["label"] for case in cases] == [expected]
+
+
+@pytest.mark.parametrize(
+    "conflict",
+    [
+        (31, 3, 7, 0, 1000, None, 1500.8),
+        (30, 7, 3, 0, 1050, 1350, 1500.8),
+    ],
+)
+def test_departure_labels_require_unique_identity_available_by_training_freeze(
+    tmp_path, conflict
+):
+    path = tmp_path / "conflicts.db"
+    write_archive(
+        path,
+        [
+            (30, 3, 7, 1, 1000, None, 1299),
+            (30, 3, 7, 0, 1000, 1350, 1400),
+            conflict,
+        ],
+    )
+    assert next(load_cases(path, label_before=1500.75))["label"] == "next_five_minutes"
+    assert (
+        next(load_cases(path, label_before=1500.85))["label"] == "unresolved_departure"
+    )
+    assert next(load_cases(path))["label"] == "unresolved_departure"

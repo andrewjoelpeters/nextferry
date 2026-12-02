@@ -10,9 +10,9 @@ from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from statistics import mean
 
-from backend.inbound_dwell import zoned_epoch_sql
 from backend.replay import PT
 from scripts.benchmark_inbound_dwell import observations
+from scripts.check_publication_timing import epoch
 
 CHECKPOINTS = (5, 10, 15, 30, 60)
 MAX_RECEIPT_AGE = 300
@@ -152,6 +152,9 @@ def evaluate(cases, cells, test_start):
     return {
         route: dict(
             summary=summarize(rows),
+            fresh_under_90_seconds=summarize(
+                [row for row in rows if row["cutoff"] - row["received"] < 90]
+            ),
             checkpoints={
                 age: summarize([row for row in rows if row["minutes"] == age])
                 for age in CHECKPOINTS
@@ -161,10 +164,22 @@ def evaluate(cases, cells, test_start):
     }
 
 
+def exact_epoch_sql(column):
+    return f"exact_epoch({column})"
+
+
 def load_cases(path, *, label_before=None):
     fleet = defaultdict(lambda: defaultdict(set))
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-        rows = list(observations(db, label_before=label_before))
+        db.create_function("exact_epoch", 1, epoch, deterministic=True)
+        rows = list(
+            observations(
+                db,
+                label_before=label_before,
+                epoch_sql=exact_epoch_sql,
+                strict_identity=True,
+            )
+        )
         for (
             vessel,
             received,
@@ -173,9 +188,9 @@ def load_cases(path, *, label_before=None):
             scheduled,
             dock,
             active,
-        ) in db.execute(f"""
-            SELECT vessel_id,{zoned_epoch_sql("collected_at")},departing_terminal_id,
-                   arriving_terminal_id,{zoned_epoch_sql("scheduled_departure")},at_dock,in_service
+        ) in db.execute("""
+            SELECT vessel_id,exact_epoch(collected_at),departing_terminal_id,
+                   arriving_terminal_id,exact_epoch(scheduled_departure),at_dock,in_service
             FROM vessel_snapshots
         """):
             if received is not None:

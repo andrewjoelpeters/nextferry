@@ -18,24 +18,38 @@ TRAIN_END = int(datetime(2025, 12, 29, 3, tzinfo=PT).timestamp())
 TEST_START = int(datetime(2026, 1, 5, 3, tzinfo=PT).timestamp())
 
 
-def observations(db, *, label_before=None):
+def observations(
+    db, *, label_before=None, epoch_sql=zoned_epoch_sql, strict_identity=False
+):
     db.execute(f"""CREATE TEMP VIEW IF NOT EXISTS inbound_observations AS
         SELECT vessel_id AS vessel,route_abbrev AS route,departing_terminal_id AS a,
                arriving_terminal_id AS b,at_dock AS dock,
-               {zoned_epoch_sql("scheduled_departure")} AS scheduled,
-               {zoned_epoch_sql("eta")} AS eta,{zoned_epoch_sql("left_dock")} AS left_at,
-               {zoned_epoch_sql("collected_at")} AS received
+               {epoch_sql("scheduled_departure")} AS scheduled,
+               {epoch_sql("eta")} AS eta,{epoch_sql("left_dock")} AS left_at,
+               {epoch_sql("collected_at")} AS received
         FROM vessel_snapshots WHERE in_service""")
     labels = defaultdict(set)
+    owners = defaultdict(set)
+    aliases = defaultdict(set)
     for vessel, a, b, scheduled, left, received in db.execute("""
         SELECT vessel,a,b,scheduled,left_at,received FROM inbound_observations
-        WHERE NOT dock AND left_at <= received AND scheduled IS NOT NULL"""):
+        WHERE NOT dock AND scheduled IS NOT NULL AND received IS NOT NULL"""):
         if label_before is not None:
             if received >= label_before:
                 continue
         elif scheduled < TRAIN_END <= received:
             continue
-        labels[vessel, a, b, scheduled].add(left)
+        slot = a, b, scheduled
+        if strict_identity:
+            owners[slot].add(vessel)
+        if left is not None and left <= received:
+            labels[vessel, *slot].add(left)
+            if strict_identity:
+                aliases[vessel, left].add(slot)
+    conflicting_slots = {slot for slot, vessels in owners.items() if len(vessels) > 1}
+    for slots in aliases.values():
+        if len(slots) > 1:
+            conflicting_slots.update(slots)
     latest = {}
     ordered = db.execute(
         "SELECT * FROM inbound_observations WHERE received IS NOT NULL ORDER BY received"
@@ -62,7 +76,9 @@ def observations(db, *, label_before=None):
                 received,
                 clock,
                 band,
-                next(iter(actual)) if len(actual) == 1 else None,
+                next(iter(actual))
+                if len(actual) == 1 and (a, b, scheduled) not in conflicting_slots
+                else None,
             )
         latest.update(pending)
 

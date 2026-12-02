@@ -13,7 +13,7 @@ VERSION = "recent-slope-v3"
 REPLAY_RETENTION_SECONDS = 90 * 86400
 
 
-def forecast_with_evidence(points, now, departure):
+def forecast_with_evidence(points, now, departure, *, room_window_seconds=15 * 60):
     """Extrapolate recent depletion only across a contiguous loading window."""
     if not points or now - points[-1][0] > 180:
         return "unknown", None, {"reason": "no_fresh_reading"}
@@ -53,13 +53,13 @@ def forecast_with_evidence(points, now, departure):
                 max(now, fill),
                 dict(evidence, reason="depletes_before_departure"),
             )
-        if departure - now <= 15 * 60 and fill <= departure + 5 * 60:
+        if departure - now <= room_window_seconds and fill <= departure + 5 * 60:
             return (
                 "tight",
                 fill,
                 dict(evidence, reason="sensitive_to_departure"),
             )
-    if departure - now <= 15 * 60:
+    if departure - now <= room_window_seconds:
         return "space", None, dict(evidence, reason="room_at_recent_rate")
     return "unknown", None, dict(evidence, reason="outside_room_forecast_window")
 

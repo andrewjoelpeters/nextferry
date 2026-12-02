@@ -12,3 +12,11 @@ uv run python -m scripts.score_position_eta_shadow /path/to/ferry.db \
 ```
 
 Review the number of eligible sailings with a saved shadow issue, the number whose estimate changed, how many changes have a resolved departure, and whether estimates more than ten minutes late or five minutes early became more frequent. Counts use one exact outlook at the 15-minute decision cutoff per scheduled sailing. The `--check` flag requires a scored outcome on the final requested service day. It allows days with zero changes. The WSDOT departure clock is the initial label. Independently check changed estimates against subsequent vessel movement before drawing a promotion decision, especially in cases where the WSDOT position itself disagrees.
+
+Prediction Health displays the same comparison by completed Pacific service day and direction. Pass the collector export with `--position-disagreement-db`. The error bars compare only sailings where the estimate changed and a departure was recorded.
+
+```sh
+uv run python -m scripts.forecast_health /path/to/backtests \
+  --through 2026-12-07 --position-disagreement-db /path/to/ferry.db \
+  --output /tmp/nextferry-prediction-health.html
+```

@@ -144,10 +144,14 @@ def slot_counts(slot, timeline, outlooks, clocks, operations, *, shadows=None):
     counts["scored"] = 1
     counts["scored_changed"] = counts["changed"]
     baseline_error, candidate_error = baseline - actual, candidate - actual
-    counts["saved_over_10m_late"] = int(baseline_error > 600)
-    counts["candidate_over_10m_late"] = int(candidate_error > 600)
-    counts["saved_over_5m_early"] = int(baseline_error < -300)
-    counts["candidate_over_5m_early"] = int(candidate_error < -300)
+    for estimate, error in (("saved", baseline_error), ("candidate", candidate_error)):
+        for metric, missed in (
+            ("over_10m_late", error > 600),
+            ("over_5m_early", error < -300),
+        ):
+            counts[f"{estimate}_{metric}"] = int(missed)
+            if shadows is not None and alternate is not None:
+                counts[f"{estimate}_changed_{metric}"] = int(missed)
     return counts
 
 

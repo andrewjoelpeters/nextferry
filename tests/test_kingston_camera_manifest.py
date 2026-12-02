@@ -4,7 +4,12 @@ from contextlib import closing
 from datetime import date, datetime
 
 from backend.queue_cameras import UNAVAILABLE_FRAME
-from scripts.kingston_camera_manifest import export_images, manifest
+from scripts.kingston_camera_manifest import (
+    apply_labels,
+    capture_interval,
+    export_images,
+    manifest,
+)
 
 
 def epoch(value):
@@ -67,6 +72,7 @@ def test_manifest_keeps_forecast_and_outcome_images_on_separate_clocks():
         )
         result = manifest(history, cameras, date(2026, 11, 29))
 
+    assert result["ambiguous_observed_slots"] == 2
     first, second, last = result["departures"]
     assert (first["vessel"], second["vessel"], last["vessel"]) == ("A", "B", "B")
     assert first["issue"]["lindvog"]["digest"] == "issue"
@@ -105,3 +111,47 @@ def test_export_writes_only_selected_images(tmp_path):
 
     assert list(directory.iterdir()) == [directory / f"{digest}.jpg"]
     assert (directory / f"{digest}.jpg").read_bytes() == jpeg
+
+
+def test_capture_minute_must_fit_the_window_and_precede_receipt():
+    window = [epoch("2026-11-29T10:14:30-08:00"), epoch("2026-11-29T10:19:29-08:00")]
+    receipt = epoch("2026-11-29T10:15:20-08:00")
+    assert capture_interval("2026-11-29T10:14-08:00", receipt, window) is None
+    assert capture_interval("2026-11-29T10:15", receipt, window) is None
+    assert capture_interval("2026-11-29T10:15-07:00", receipt, window) is None
+    assert capture_interval("2026-11-29T10:16-08:00", receipt, window) is None
+    assert capture_interval("2026-11-29T10:15-08:00", receipt, window) == (
+        epoch("2026-11-29T10:15:00-08:00"),
+        receipt,
+    )
+
+
+def test_upstream_clear_requires_overlapping_capture_minutes():
+    def stamp(clock):
+        return epoch(f"2026-11-29T{clock}-08:00")
+
+    samples = {
+        "barber": {"state": "review", "digest": "a", "received_at": stamp("10:17:30")},
+        "lindvog": {"state": "review", "digest": "b", "received_at": stamp("10:17:31")},
+    }
+    row = {
+        "issue": dict.fromkeys(samples, {"state": "no_poll"}),
+        "issue_window": [stamp("09:24:00"), stamp("09:30:00")],
+        "outcome": samples,
+        "outcome_window": [stamp("10:14:30"), stamp("10:19:30")],
+    }
+    report = {"departures": [row]}
+    labels = {
+        "barber/a": {"captured_minute": "2026-11-29T10:16-08:00", "band": "clear"},
+        "lindvog/b": {"captured_minute": "2026-11-29T10:17-08:00", "band": "clear"},
+    }
+
+    apply_labels(report, labels)
+    assert row["outcome_upstream"] == "unknown"
+    labels["barber/a"]["captured_minute"] = labels["lindvog/b"]["captured_minute"]
+    apply_labels(report, labels)
+    assert row["outcome_upstream"] == "clear_in_both_views"
+    labels["barber/a"]["band"] = "beyond"
+    apply_labels(report, {"barber/a": labels["barber/a"]})
+    assert row["outcome_upstream"] == "queue_visible"
+    assert report["labeled_upstream"]["issue"] == {"unknown": 1}

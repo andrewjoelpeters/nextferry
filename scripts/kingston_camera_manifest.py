@@ -20,7 +20,7 @@ OUTCOME_START = 2 * 60
 OUTCOME_END = 7 * 60
 
 
-def departure_evidence(db):
+def departure_evidence(db, start, end):
     slots = defaultdict(set)
     actuals = Counter()
     for scheduled, vessel, actual, receipt in db.execute(f"""
@@ -34,12 +34,15 @@ def departure_evidence(db):
     for choices in slots.values():
         actuals.update({actual for _, actual in choices})
     events = []
+    rejected = 0
     for scheduled, choices in sorted(slots.items()):
         if len(choices) == 1:
             vessel, actual = next(iter(choices))
             if actuals[actual] == 1:
                 events.append((scheduled, vessel, actual))
-    return events, sorted(actuals)
+                continue
+        rejected += start <= scheduled < end
+    return events, sorted(actuals), rejected
 
 
 def image(db, camera, first_seen, start, end, *, outcome):
@@ -74,7 +77,7 @@ def image(db, camera, first_seen, start, end, *, outcome):
 def manifest(history, cameras, day):
     start = int(datetime.combine(day, time(3), PT).timestamp())
     end = int(datetime.combine(day + timedelta(days=1), time(3), PT).timestamp())
-    events, actuals = departure_evidence(history)
+    events, actuals, rejected = departure_evidence(history, start, end)
     first_seen = {
         (camera, digest): stamp
         for camera, digest, stamp in cameras.execute("""
@@ -133,9 +136,64 @@ def manifest(history, cameras, day):
     return {
         "service_day": day.isoformat(),
         "departures": rows,
+        "ambiguous_observed_slots": rejected,
         "coverage": coverage,
         "paired_views": paired_views,
     }
+
+
+def capture_interval(value, receipt, window):
+    if not isinstance(value, str):
+        return None
+    try:
+        minute = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if (
+        minute.utcoffset() is None
+        or minute.second
+        or minute.microsecond
+        or minute.isoformat() != minute.astimezone(PT).isoformat()
+    ):
+        return None
+    first = int(minute.timestamp())
+    last = min(first + 59, receipt)
+    if window[0] <= first <= last <= window[1]:
+        return first, last
+    return None
+
+
+def upstream_state(row, phase, labels):
+    clear = []
+    for camera in ("barber", "lindvog"):
+        sample = row[phase][camera]
+        if sample["state"] != "review":
+            continue
+        label = labels.get(f"{camera}/{sample['digest']}", {})
+        interval = capture_interval(
+            label.get("captured_minute"), sample["received_at"], row[f"{phase}_window"]
+        )
+        if interval is None:
+            continue
+        if label.get("band") in ("short", "beyond"):
+            return "queue_visible"
+        if label.get("band") == "clear":
+            clear.append(interval)
+    if len(clear) == 2 and max(clear[0][0], clear[1][0]) <= min(
+        clear[0][1], clear[1][1]
+    ):
+        return "clear_in_both_views"
+    return "unknown"
+
+
+def apply_labels(report, labels):
+    counts = {phase: Counter() for phase in ("issue", "outcome")}
+    for row in report["departures"]:
+        for phase in counts:
+            state = upstream_state(row, phase, labels)
+            row[f"{phase}_upstream"] = state
+            counts[phase][state] += 1
+    report["labeled_upstream"] = counts
 
 
 def export_images(db, report, directory):
@@ -164,6 +222,11 @@ def main():
     parser.add_argument(
         "--frames-dir", type=Path, help="Export selected JPEGs into a new directory"
     )
+    parser.add_argument(
+        "--labels",
+        type=Path,
+        help="Apply reviewed capture minutes and queue bands from JSON",
+    )
     args = parser.parse_args()
     with (
         closing(
@@ -179,6 +242,8 @@ def main():
     ):
         cameras.execute("BEGIN")
         report = manifest(history, cameras, args.day)
+        if args.labels:
+            apply_labels(report, json.loads(args.labels.read_text()))
         if args.frames_dir:
             export_images(cameras, report, args.frames_dir)
         print(json.dumps(report, indent=2))

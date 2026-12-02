@@ -109,7 +109,7 @@ def crosscheck(samples, assignment, actual):
             outbound = None
             if dock is not None and slot == assignment:
                 if confirmed is not None:
-                    return "reported_at_origin_after_clock", (*confirmed[1], stamp)
+                    return "inconsistent_position_sequence", (*confirmed[1], stamp)
                 if stamp > actual + 120:
                     late_dock = stamp
             continue

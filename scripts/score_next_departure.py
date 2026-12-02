@@ -293,7 +293,11 @@ def movement_group(evidence, direction, truth, minute):
         return "decision_inside_next_departure_bracket"
     if status == "clock_near_position_bracket":
         return "next_clock_near_position_bracket"
-    if status in ("movement_outside_clock_bracket", "reported_at_origin_after_clock"):
+    if status in (
+        "movement_outside_clock_bracket",
+        "reported_at_origin_after_clock",
+        "inconsistent_position_sequence",
+    ):
         return "next_clock_conflicts_with_positions"
     return "next_clock_lacks_position_evidence"
 

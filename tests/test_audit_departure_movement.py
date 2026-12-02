@@ -48,8 +48,12 @@ def test_uses_a_docked_observation_and_two_positions_moving_toward_destination()
         (500,),
     )
     assert crosscheck([*samples, position(700, docked=True)], ASSIGNMENT, 200) == (
-        "reported_at_origin_after_clock",
+        "inconsistent_position_sequence",
         (100, 400, 650, 700),
+    )
+    assert (
+        crosscheck([*samples, position(700, docked=True)], ASSIGNMENT, 800)[0]
+        == "inconsistent_position_sequence"
     )
 
 

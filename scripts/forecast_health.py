@@ -43,7 +43,11 @@ def chart(days, key):
     move = True
     previous_scope = None
     for i, (day, value) in enumerate(zip(days, values, strict=True)):
-        scope = days[day].get(15, {}).get("score_scope", "assignment_history")
+        row = days[day].get(15, {})
+        scope = (
+            row.get("score_scope", "assignment_history"),
+            row.get("fill_outcome_policy") if key != "departure_mae_minutes" else None,
+        )
         if scope != previous_scope:
             move = True
         previous_scope = scope
@@ -341,6 +345,11 @@ def render(days, shadow=None, public_feeds=None):
                     and past.get(numerator) is not None
                     and past.get("score_scope", "assignment_history")
                     == row.get("score_scope", "assignment_history")
+                    and (
+                        numerator != "false_reassurance"
+                        or past.get("fill_outcome_policy")
+                        == row.get("fill_outcome_policy")
+                    )
                 ):
                     prior_rates.append(past[numerator] / past[denominator])
             if (

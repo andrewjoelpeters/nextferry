@@ -12,6 +12,7 @@ from pathlib import Path
 
 from backend.config import TRACKED_DIRECTIONS
 from backend.drive_on import outcome
+from backend.drive_on_evaluation import usable_capacity, usable_count
 from backend.fill_risk_shadow import (
     LEAD_SECONDS,
     VERSION,
@@ -55,37 +56,32 @@ def observed_fill(reports, publications, issue, actual, vessel, capacity):
     if actual is None or actual <= issue:
         return None
     future = []
-    missing = False
     for stamp in publications[
         bisect_right(publications, issue) : bisect_right(publications, actual)
     ]:
         rows = reports.get(stamp)
         if not rows:
-            missing = True
+            future.append((stamp, None))
             continue
         if len(rows) != 1:
             return None
         row = rows[0]
+        deck = usable_capacity(row["capacity"])
         if (
             row["vessel"] != vessel
             or row["state"] == "cancelled"
             or row["availability"] in ("ambiguous", "reassigned")
-            or row["capacity"] not in (None, capacity)
+            or deck not in (None, capacity)
         ):
             return None
-        remaining = row["remaining"]
-        if (
-            remaining is None
-            or row["capacity"] is None
-            or row["availability"] != "reported"
-        ):
-            missing = True
-        elif 0 <= remaining <= capacity:
-            future.append((stamp, remaining))
-        else:
-            missing = True
+        remaining = (
+            usable_count(row["remaining"], deck)
+            if row["availability"] == "reported"
+            else None
+        )
+        future.append((stamp, remaining))
     filled, _ = outcome(future, issue, actual)
-    return None if filled is False and missing else filled
+    return filled
 
 
 def score(db, day):

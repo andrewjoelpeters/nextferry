@@ -16,6 +16,13 @@ from backend.timetable_coverage import latest_outlook, load_outlooks
 STEP = 5 * 60
 HORIZON = 4 * 3600
 DELAY_BANDS = ((7200, "120m_or_more"), (1800, "30m_to_120m"), (0, "under_30m"))
+POSITION_GROUPS = (
+    "next_clock_supported_before_departure_bracket",
+    "decision_inside_next_departure_bracket",
+    "next_clock_near_position_bracket",
+    "next_clock_conflicts_with_positions",
+    "next_clock_lacks_position_evidence",
+)
 METRICS = (
     "issued",
     "no_rankable_forecast",
@@ -262,7 +269,36 @@ def collect_example(examples, direction, truth, decision, issue, forecasts, resu
         )
 
 
-def score(reference, candidate, first, last, *, loading_shadow=False):
+def load_movement(path):
+    evidence = {}
+    with path.open() as stream:
+        for line in stream:
+            row = json.loads(line)
+            key = tuple(
+                row[field]
+                for field in ("origin", "destination", "actual", "scheduled", "vessel")
+            )
+            value = row["status"], row["position_clocks"]
+            if key in evidence and value != evidence[key]:
+                raise ValueError(f"Conflicting movement evidence for {key}")
+            evidence[key] = value
+    return evidence
+
+
+def movement_group(evidence, direction, truth, minute):
+    status, stamps = evidence.get((*direction, *truth), ("", ()))
+    if status == "supported_clock":
+        if minute < stamps[0]:
+            return "next_clock_supported_before_departure_bracket"
+        return "decision_inside_next_departure_bracket"
+    if status == "clock_near_position_bracket":
+        return "next_clock_near_position_bracket"
+    if status in ("movement_outside_clock_bracket", "reported_at_origin_after_clock"):
+        return "next_clock_conflicts_with_positions"
+    return "next_clock_lacks_position_evidence"
+
+
+def score(reference, candidate, first, last, *, loading_shadow=False, movement=None):
     start = service_start(first)
     end = service_start(last + timedelta(days=1))
     groups = {
@@ -274,6 +310,7 @@ def score(reference, candidate, first, last, *, loading_shadow=False):
             "next_two_within_15m",
             "loading_order_eligible",
             "loading_order_changed",
+            *(POSITION_GROUPS if movement is not None else ()),
         )
     }
     operations, departures = departure_history(reference, start, end)
@@ -317,6 +354,12 @@ def score(reference, candidate, first, last, *, loading_shadow=False):
                     else:
                         status = "known_next"
                         truth = actual, scheduled, vessel
+                        if movement is not None:
+                            buckets.append(
+                                groups[
+                                    movement_group(movement, direction, truth, minute)
+                                ]
+                            )
                         band = next(
                             label
                             for floor, label in DELAY_BANDS
@@ -400,6 +443,9 @@ def main():
     parser.add_argument("--start", type=date.fromisoformat, required=True)
     parser.add_argument("--through", type=date.fromisoformat, required=True)
     parser.add_argument("--loading-order-shadow", action="store_true")
+    parser.add_argument(
+        "--departure-movement", type=Path, help="Per-departure position evidence JSONL"
+    )
     args = parser.parse_args()
     if args.through < args.start:
         parser.error("--through must be on or after --start")
@@ -419,6 +465,9 @@ def main():
             args.start,
             args.through,
             loading_shadow=args.loading_order_shadow,
+            movement=load_movement(args.departure_movement)
+            if args.departure_movement
+            else None,
         )
     print(json.dumps(result, indent=2))
 

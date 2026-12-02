@@ -1,6 +1,6 @@
 from datetime import date, timedelta
 
-from scripts.forecast_health import load_days, render
+from scripts.forecast_health import chart, load_days, render
 
 
 def test_missing_history_is_not_zero(tmp_path):
@@ -49,6 +49,13 @@ def test_monitor_compares_costly_errors_only_at_matching_lead(tmp_path):
     assert not any(
         w.startswith("5-minute departure misses (>2 min) rate") for w in warnings
     )
+    days[last][15]["fill_outcome_policy"] = "continuous-deck-v1"
+    _, changed_policy = render(days)
+    assert not any("15-minute false room rate" in w for w in changed_policy)
+    assert any("15-minute departure misses (>2 min) rate" in w for w in changed_policy)
+    assert "M312.0" in chart(days, "false_room_fraction")
+    assert "L312.0" in chart(days, "departure_mae_minutes")
+    del days[last][15]["fill_outcome_policy"]
     days[last][15].update(
         score_scope="latest_outlook",
         outlook_missing_at_cutoff=3,

@@ -230,7 +230,9 @@ def outcome(samples, when, actual):
     zero = next((t for t, n in future if n == 0), None)
     if zero:
         return True, zero
-    positive = [when] + [t for t, n in future if n is not None and n > 0]
+    if any(n is None or n < 0 for _, n in future):
+        return None, None
+    positive = [when] + [t for t, _ in future]
     if (
         len(positive) > 1
         and actual - positive[-1] <= 90

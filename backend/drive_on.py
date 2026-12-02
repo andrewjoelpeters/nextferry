@@ -96,6 +96,11 @@ def build_outlook(conn, routes, terminals, now):
                     sailing.vessel_name,
                 )
                 predicted = dep + 60 * (sailing.delay_in_minutes or 0)
+                rejected_eta = getattr(
+                    getattr(sailing, "prediction_trace", None),
+                    "rejected_wsdot_eta",
+                    None,
+                )
                 count, capacity, cancelled = None, None, False
                 slot = key[:3]
                 report = current.get(slot)
@@ -156,11 +161,6 @@ def build_outlook(conn, routes, terminals, now):
                     extra = {(3, 7): 2, (7, 3): 2, (8, 12): 5, (12, 8): 5}.get(key[:2])
                     if extra is not None:
                         shadow = predicted + extra * 60
-                rejected_eta = getattr(
-                    getattr(sailing, "prediction_trace", None),
-                    "rejected_wsdot_eta",
-                    None,
-                )
                 result.append(
                     dict(
                         origin=key[0],
@@ -169,11 +169,6 @@ def build_outlook(conn, routes, terminals, now):
                         vessel=key[3],
                         observed=now,
                         departure=predicted,
-                        **(
-                            {"rejected_wsdot_eta": int(rejected_eta.timestamp())}
-                            if rejected_eta is not None
-                            else {}
-                        ),
                         **({"dock_candidate": shadow} if shadow is not None else {}),
                         **(
                             {"dock_vessel_id": sailing.live_vessel_id}
@@ -195,6 +190,11 @@ def build_outlook(conn, routes, terminals, now):
                         .isoformat(),
                         points=points[-30:],
                         breaks=breaks,
+                        **(
+                            {"rejected_wsdot_eta": int(rejected_eta.timestamp())}
+                            if rejected_eta is not None
+                            else {}
+                        ),
                     )
                 )
     return result

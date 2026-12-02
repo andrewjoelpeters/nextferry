@@ -20,6 +20,14 @@ Each section reports how many slots were seen, how many saved room calls lacked 
 
 A controlled two-sailing replay produced one room call for the saved policy and one for the vessel model. The saved room call later reached zero. The vessel model assigned its room call to the sailing with confirmed space and made no false-room call. This validates the join and the denominator. An actual promotion decision needs future service days with comparable room coverage, resolved positives, and enough false-room events to measure the change. Check saved room calls outside the paired cohort before drawing a coverage conclusion.
 
+## How much could unresolved outcomes change the result?
+
+`unresolved_outcome_sensitivity` is a stress test using all paired room calls as denominators. It assigns each unresolved sailing a hypothetical zero or room outcome, shared when both policies offered room. Some pairs, such as a departure already made by cutoff, cannot acquire a verified forward outcome. They remain unscored in the ordinary rates. The stress test reports the smallest and largest possible value of the vessel-aware false-room rate minus one tenth of the saved false-room rate. If the minimum is zero or below and the maximum is positive, the hypothetical outcomes can change whether the sample's rates meet the 10× target.
+
+For example, one miss in ten resolved saved calls sets a target of 1%. If the vessel-aware policy made ten room calls, with no known misses and one unresolved sailing the saved policy did not call, its false-room rate could range from 0% to 10%. The margin ranges from −1 to +9 percentage points.
+
+The bounds describe the paired sample and do not measure sampling uncertainty, extrapolate to future service days, or cover saved calls outside the pairing cohort. `paired_rate_only_result` describes the rate margin even if the candidate offered room much less often. A conclusion about improvement needs observed baseline errors, prospective evidence and at least baseline answer coverage. The output keeps the paired coverage comparison and the count of unpaired saved calls visible separately from the margin.
+
 ## View in Prediction Health
 
 Pass the same database export to Prediction Health alongside the ordinary daily backtest reports.

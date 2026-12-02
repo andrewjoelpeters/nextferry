@@ -90,6 +90,10 @@ def test_same_object_clocks_split_storage_and_response_without_borrowing_meta():
     assert row["matching_meta_generation"] is None
     assert "age_using_meta_seconds" not in row
     assert "collector_sha" not in row
+    current["data"]["release_sha"] = "outlook-sha"
+    assert timing(current, response(111, 112, meta), initial)["collector_sha"] == (
+        "outlook-sha"
+    )
 
     current["uploaded_at"] = datetime.fromtimestamp(112, UTC).isoformat()
     assert "generation_to_r2_seconds" not in timing(

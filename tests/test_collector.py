@@ -312,6 +312,8 @@ def test_collector_publishes_running_release_sha(replay_collector, tmp_path):
         ["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parents[1], text=True
     ).strip()
     assert meta["release_sha"] == expected
+    outlook = json.loads((output / "outlook.json").read_text())
+    assert outlook["release_sha"] == expected
 
 
 def test_history_extraction_resumes_after_failures_without_rescanning(

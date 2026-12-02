@@ -53,3 +53,23 @@ Regenerate the frozen artifact from the same seasonal index with:
 uv run python -m scripts.benchmark_room_horizon /path/to/seasonal.db \
   --test-start 2026-01-05 --write-model scripts/earlier_room_model.json
 ```
+
+## Build a candidate archive for the paired scorecard
+
+Create a new file from the reference collector’s saved outlooks.
+
+```sh
+uv run python -m scripts.replay_earlier_room_candidate /path/to/reference.db /path/to/candidate.db \
+  --start 2026-12-01 --through 2026-12-07
+```
+
+The replay preserves every archived outlook issue and the received data. It applies the candidate only within 15–21 minutes of schedule for slots on the requested Pacific service dates. A guarded room call carries its model version, internal risk estimate and preceding-slot evidence. Conflicting assignments, already published room calls, and missing or incomplete traces are left as received. The command writes a separate file and refuses to replace an existing archive.
+
+Use the same dates to compare the archives with the [paired scorecard in PR #140](https://github.com/andrewjoelpeters/nextferry/pull/140).
+
+```sh
+uv run python -m scripts.prediction_scorecard /path/to/reference.db /path/to/candidate.db \
+  --start 2026-12-01 --through 2026-12-07
+```
+
+The June 20 reconstructed input produced 301 candidate outlooks at the original issue times. The replay added room calls in 33 of those outlooks, with 37 additions across issues. The scorecard chooses one issue per slot. It paired 83 of 90 slots, with zero room calls under the original rule and 32 under the candidate at the 15-minute cutoff. Five of the added calls resolved and none reached zero. The reconstruction used schedule in place of live departure estimates and lacked dated timetable snapshots. It verifies the two commands agree on the comparison and leaves prospective performance open.

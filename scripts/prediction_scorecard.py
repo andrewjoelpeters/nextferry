@@ -37,6 +37,7 @@ ERRORS = (
     "false_room",
     "false_full",
     "cancelled_but_operated",
+    "departure_listed_after_departure",
 )
 
 
@@ -58,11 +59,16 @@ def known_operation(departures):
     return None, None
 
 
-def tally_model(counts, rows, vessel, actual, filled):
+def tally_model(counts, rows, vessel, actual, filled, *, departed):
     if len(rows) != 1 or rows[0]["availability"] in ("ambiguous", "reassigned"):
         return
     row = rows[0]
     state = row["state"]
+    if departed:
+        counts["departure_listed_after_departure"] += (
+            state != "cancelled" and row["departure"] is not None
+        )
+        return
     if state == "cancelled":
         counts["cancelled_but_operated"] += actual is not None
         return
@@ -88,14 +94,62 @@ def tally_model(counts, rows, vessel, actual, filled):
             counts["false_full"] += state == "filling" and not filled
 
 
+def fill_evidence(reports, publications, issue, actual, vessel):
+    rows = reports.get(issue, [])
+    if len(rows) == 1:
+        row = rows[0]
+        remaining, capacity = row["remaining"], row["capacity"]
+        if (
+            row["vessel"] == vessel
+            and row["availability"] == "reported"
+            and row["state"] != "cancelled"
+            and capacity
+            and remaining is not None
+            and 0 <= remaining <= capacity
+        ):
+            return remaining == 0 or observed_fill(
+                reports, publications, issue, actual, vessel, capacity
+            )
+
+    # A later observed zero can settle the outcome even when the issue had no
+    # usable count. A continuously open result still requires that initial count.
+    for stamp in publications[
+        bisect_right(publications, issue) : bisect_right(publications, actual)
+    ]:
+        rows = reports.get(stamp)
+        if not rows:
+            continue
+        if len(rows) != 1:
+            return None
+        row = rows[0]
+        if (
+            row["vessel"] != vessel
+            or row["state"] == "cancelled"
+            or row["availability"] in ("ambiguous", "reassigned")
+        ):
+            return None
+        count, capacity = row["remaining"], row["capacity"]
+        if (
+            row["availability"] == "reported"
+            and capacity
+            and count is not None
+            and 0 <= count <= capacity
+        ):
+            result = observed_fill(
+                reports, publications, issue, actual, vessel, capacity
+            )
+            return True if result is True else None
+    return None
+
+
 def cases(reference, candidate, day):
     boundary = datetime.combine(day, time(3), PT)
     start, end = (
         int(boundary.timestamp()),
         int((boundary + timedelta(days=1)).timestamp()),
     )
-    reference_at = load_outlooks(reference, start - 60 * LEAD, end + 86400)
-    candidate_at = load_outlooks(candidate, start - 60 * LEAD, end)
+    reference_at = load_outlooks(reference, start - 86400, end + 86400)
+    candidate_at = load_outlooks(candidate, start - 86400, end)
     publications = list(reference_at)
     alternatives = list(candidate_at)
     trusted = by_slot(reference_at, start, end)
@@ -107,49 +161,58 @@ def cases(reference, candidate, day):
         for slot, frames in source.items()
         if min(frames) <= slot[2] - 60 * LEAD
     }
-    slots = set()
-    for slot in forecast_slots | timetable_slots:
-        cutoff = slot[2] - 60 * LEAD
+
+    def roster_index(cutoff):
         i = bisect_right(dates, cutoff) - 1
-        on_roster = (
+        if (
             i >= 0
             and cutoff - dates[i] <= MAX_TIMETABLE_AGE
             and revisions[i] is not None
-            and slot in revisions[i]
-        )
-        if on_roster or slot in forecast_slots:
-            slots.add(slot)
+        ):
+            return i
+        return None
+
+    direction_sets = [
+        {slot[:2] for slot in roster} if roster else set() for roster in revisions
+    ]
+    snapshot_minutes = 0
+    dated_minutes = Counter()
+    for minute in range(start, end, 60):
+        idx = roster_index(minute - 60 * LEAD)
+        if idx is not None:
+            snapshot_minutes += 1
+            dated_minutes.update(direction_sets[idx])
+    dated_slots = {
+        slot
+        for slot in timetable_slots
+        if (idx := roster_index(slot[2] - 60 * LEAD)) is not None
+        and slot in revisions[idx]
+    }
+    slots = forecast_slots | dated_slots
     actuals = defaultdict(set)
     for (a, b, scheduled, vessel), stamps in recorded_departures(
         reference, slots, start, end
     ).items():
         actuals[a, b, scheduled].update((vessel, stamp) for stamp in stamps)
+    results = []
     for slot in sorted(slots):
         cutoff = slot[2] - 60 * LEAD
         issue = latest_outlook(publications, cutoff)
         candidate_issue = latest_outlook(alternatives, cutoff)
         if issue is None or candidate_issue != issue:
-            yield slot, None
+            results.append((slot, slot in dated_slots, None))
             continue
         truth_rows = trusted[slot].get(issue, [])
         vessel, actual = known_operation(actuals[slot])
-        filled = None
-        if actual is not None and actual > cutoff and len(truth_rows) == 1:
-            row = truth_rows[0]
-            remaining, capacity = row["remaining"], row["capacity"]
-            if (
-                row["vessel"] == vessel
-                and row["availability"] == "reported"
-                and row["state"] != "cancelled"
-                and capacity
-                and remaining is not None
-                and 0 <= remaining <= capacity
-            ):
-                filled = remaining == 0 or observed_fill(
-                    trusted[slot], publications, issue, actual, vessel, capacity
-                )
+        departed = actual is not None and actual <= cutoff
+        filled = (
+            fill_evidence(trusted[slot], publications, issue, actual, vessel)
+            if actual is not None and not departed
+            else None
+        )
         comparison = {
-            "known_departure": actual is not None,
+            "known_departure": actual is not None and not departed,
+            "departed_by_cutoff": departed,
             "known_fill": filled is not None,
         }
         for model, rows in (
@@ -157,9 +220,10 @@ def cases(reference, candidate, day):
             ("candidate", alternate[slot].get(issue, [])),
         ):
             counts = Counter()
-            tally_model(counts, rows, vessel, actual, filled)
+            tally_model(counts, rows, vessel, actual, filled, departed=departed)
             comparison[model] = counts
-        yield slot, comparison
+        results.append((slot, slot in dated_slots, comparison))
+    return snapshot_minutes, dated_minutes, (end - start) // 60, results
 
 
 def rate(errors, total):
@@ -199,13 +263,19 @@ def summarize(summary):
                 for counts in (reference, candidate)
             )
         reduction = new["rate"] / old["rate"] if new and old and old["rate"] else None
-        if summary["pairs"] != summary["slots"]:
+        incomplete = (
+            summary["dated_direction_minutes"] < summary["possible_direction_minutes"]
+        )
+        unpaired = summary["pairs"] != summary["slots"]
+        if incomplete:
+            status = "incomplete_timetable"
+        elif unpaired:
             status = "unpaired_issues"
         elif any(candidate[key] < reference[key] for key in coverage):
             status = "coverage_dropped"
         elif reduction is None:
             status = "insufficient_rate_evidence"
-        elif reduction <= 0.10:
+        elif 10 * new["errors"] * old["resolved"] <= old["errors"] * new["resolved"]:
             status = "point_target_met"
         else:
             status = "point_target_not_met"
@@ -214,6 +284,7 @@ def summarize(summary):
             "candidate": new,
             "candidate_over_reference": reduction,
             "status": status,
+            "unpaired_slots": summary["slots"] - summary["pairs"],
             "coverage_dropped": [
                 key for key in coverage if candidate[key] < reference[key]
             ],
@@ -226,6 +297,11 @@ def score(reference, candidate, first, last):
         key: dict(
             slots=0,
             pairs=0,
+            dated_slots=0,
+            dated_snapshot_minutes=0,
+            dated_direction_minutes=0,
+            possible_direction_minutes=0,
+            departed_by_cutoff=0,
             known_departures=0,
             known_fill=0,
             shared_departure_outcomes=0,
@@ -240,16 +316,37 @@ def score(reference, candidate, first, last):
     daily = {}
     for offset in range((last - first).days + 1):
         day = first + timedelta(days=offset)
-        day_counts = Counter(dict(slots=0, pairs=0))
-        for (a, b, _), pair in cases(reference, candidate, day):
+        snapshots, minutes, possible, rows = cases(reference, candidate, day)
+        daily_minutes = {
+            f"{a}-{b}": minutes[a, b] for a, b in sorted(TRACKED_DIRECTIONS)
+        }
+        day_counts = dict(
+            slots=0,
+            pairs=0,
+            dated_slots=0,
+            dated_snapshot_minutes=snapshots,
+            service_minutes=possible,
+            dated_by_direction=daily_minutes,
+        )
+        groups["all"]["dated_snapshot_minutes"] += snapshots
+        groups["all"]["dated_direction_minutes"] += sum(daily_minutes.values())
+        groups["all"]["possible_direction_minutes"] += possible * len(daily_minutes)
+        for direction, known in daily_minutes.items():
+            groups[direction]["dated_snapshot_minutes"] += snapshots
+            groups[direction]["dated_direction_minutes"] += known
+            groups[direction]["possible_direction_minutes"] += possible
+        for (a, b, _), dated, pair in rows:
             day_counts["slots"] += 1
             day_counts["pairs"] += pair is not None
+            day_counts["dated_slots"] += dated
             for group in (groups["all"], groups[f"{a}-{b}"]):
                 group["slots"] += 1
+                group["dated_slots"] += dated
                 if pair is None:
                     continue
                 group["pairs"] += 1
                 group["known_departures"] += pair["known_departure"]
+                group["departed_by_cutoff"] += pair["departed_by_cutoff"]
                 group["known_fill"] += pair["known_fill"]
                 if all(pair[model]["departure_resolved"] for model in MODELS):
                     group["shared_departure_outcomes"] += 1

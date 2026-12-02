@@ -39,6 +39,7 @@ from .database import extract_sailing_events, get_connection, get_db_path, init_
 from .delay_fill_shadow import record_delay_fill
 from .departure_positions import record_departure_positions
 from .display_processing import process_routes_for_display
+from .dock_arrival_shadow import DockArrivalShadow
 from .drive_on import build_outlook, record_outlook, save_replay
 from .drive_on_evaluation import daily_report
 from .live_data import build_ferry_data
@@ -131,14 +132,26 @@ def _collect_cycle(
     *,
     persist_departure_positions=False,
     release_sha=None,
+    dock_arrival=None,
 ):
     """Fetch WSDOT data and build the live artifacts.
 
     Raises if vessel or sailing data cannot be fetched so the caller can keep
     serving the previous R2 objects instead of publishing a broken snapshot.
     """
-    positions = get_vessel_positions()
+    try:
+        positions = get_vessel_positions()
+    except Exception:
+        if dock_arrival is not None:
+            dock_arrival.reset()
+        raise
     vessel_received_at = current_time()
+    if dock_arrival is not None:
+        try:
+            dock_arrival.observe(positions, vessel_received_at.timestamp())
+        except Exception:
+            dock_arrival.reset()
+            logger.exception("Dock arrival shadow could not read fleet")
     if persist_departure_positions:
         try:
             with closing(get_connection()) as conn, conn:
@@ -164,7 +177,15 @@ def _collect_cycle(
         schedules_by_route=schedules,
         vessel_received_at=vessel_received_at,
     )
+    if dock_arrival is not None:
+        try:
+            dock_arrival.select(routes_data)
+        except Exception:
+            dock_arrival.reset()
+            logger.exception("Dock arrival shadow could not match fleet to forecast")
     generated_at = current_time()
+    if dock_arrival is not None:
+        dock_arrival.valid_generation(generated_at.timestamp())
     last_updated = generated_at.strftime("%I:%M:%S %p").lstrip("0")
 
     with closing(get_connection()) as conn:
@@ -377,6 +398,9 @@ def main(argv: list[str] | None = None) -> None:
         activate_replay(scenario_path)
 
     init_db()
+    dock_arrival = (
+        DockArrivalShadow() if not (args.no_history or scenario_path) else None
+    )
 
     publisher = None if args.no_upload else R2Publisher.from_env()
     push_key = signing_key() if publisher else None
@@ -476,6 +500,7 @@ def main(argv: list[str] | None = None) -> None:
                     persist_departure_positions=not args.no_history
                     and not scenario_path,
                     release_sha=release_sha,
+                    dock_arrival=dock_arrival,
                 )
             )
             if history_written:
@@ -505,6 +530,10 @@ def main(argv: list[str] | None = None) -> None:
                         "DELETE FROM delay_fill_shadow WHERE observed=?",
                         (outlook["now"],),
                     )
+                    conn.execute(
+                        "DELETE FROM dock_arrival_shadow WHERE observed=?",
+                        (outlook["now"],),
+                    )
                     if scenario_path:
                         conn.execute(
                             "DELETE FROM outlook_clocks WHERE observed=?",
@@ -523,12 +552,23 @@ def main(argv: list[str] | None = None) -> None:
                         )
                         conn.execute("SAVEPOINT delay_fill")
                         try:
-                            record_delay_fill(conn, outlook["sailings"], *delay_inputs)
+                            record_delay_fill(
+                                conn, outlook["sailings"], *delay_inputs[:4]
+                            )
                         except Exception:
                             conn.execute("ROLLBACK TO delay_fill")
                             logger.exception("Vessel-aware fill shadow log failed")
                         finally:
                             conn.execute("RELEASE delay_fill")
+                        if dock_arrival is not None:
+                            conn.execute("SAVEPOINT dock_arrival")
+                            try:
+                                dock_arrival.record(conn, outlook, generated)
+                            except Exception:
+                                conn.execute("ROLLBACK TO dock_arrival")
+                                logger.exception("Dock arrival shadow log failed")
+                            finally:
+                                conn.execute("RELEASE dock_arrival")
             if history_written:
                 try:
                     extract_sailing_events()

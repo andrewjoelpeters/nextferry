@@ -8,6 +8,7 @@ from pathlib import Path
 from .config import TRACKED_DIRECTIONS
 from .drive_on import forecast_with_evidence
 from .fill_risk_shadow import features, preceding_report, probabilities
+from .fill_timing_shadow import comparison, history_at
 
 VERSION = "vessel-aware-fill-15m-v1"
 LEAD_SECONDS = 15 * 60
@@ -163,6 +164,7 @@ def record_delay_fill(conn, rows, vessels, fleet_received, space_received, gener
         return
     receipt = int(space_received)
     fleet = fleet_readings(vessels, fleet_received)
+    timing_issues = None
     counts = {}
     for row in rows:
         slot = row["origin"], row["destination"], row["scheduled"]
@@ -210,6 +212,11 @@ def record_delay_fill(conn, rows, vessels, fleet_received, space_received, gener
             artifact["timing"],
         )
         _, calendar = probabilities(artifact["calendar"], key, carryover)
+        timing = None
+        if row["state"] == "filling":
+            if timing_issues is None:
+                timing_issues = history_at(conn, issue)
+            timing = comparison(row, timing_issues, space_received)
         conn.execute(
             """
             INSERT OR IGNORE INTO delay_fill_shadow (
@@ -245,6 +252,7 @@ def record_delay_fill(conn, rows, vessels, fleet_received, space_received, gener
                         fleet_source=source,
                         fleet_status=fleet_status,
                         points=points,
+                        **({"fill_timing": timing} if timing is not None else {}),
                     ),
                     separators=(",", ":"),
                 ),

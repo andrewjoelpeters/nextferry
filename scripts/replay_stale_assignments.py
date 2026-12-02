@@ -99,6 +99,12 @@ def return_witness(current, history):
             continue
         if dock is not None and frame.scheduled != dock.scheduled:
             dock = witness = None
+        can_reach_origin = 500 + 18 * (current.source - frame.source) >= distance(
+            *frame.coords, origin
+        )
+        if not can_reach_origin:
+            dock = witness = None
+            continue
         if (
             dock is not None
             and frame.left is not None
@@ -115,8 +121,6 @@ def return_witness(current, history):
                 crossing,
             )
             is not None
-            and 500 + 18 * (current.source - frame.source)
-            >= distance(*frame.coords, origin)
         ):
             witness = dock, frame
     return witness

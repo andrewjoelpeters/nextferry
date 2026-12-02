@@ -40,6 +40,16 @@ def test_a_long_hold_with_stationary_vessel_does_not_trigger_the_warning():
     assert return_witness(old, [previous]) is None
 
 
+def test_later_position_can_refute_an_earlier_reverse_crossing_witness():
+    old = Position(4000, 3990, (3, 7), 1000, None, True, TERMINALS[3], 0)
+    opposite = Position(2430, 2420, (7, 3), 2500, None, True, TERMINALS[7], 0)
+    returning = Position(3290, 3280, (7, 3), 2500, 2520, False, (47.61, -122.44), 18)
+    later = returning._replace(received=3970, source=3960)
+    assert return_witness(old, [opposite, returning, later]) is None
+    approach = later._replace(coords=TERMINALS[3], speed=1)
+    assert return_witness(old, [opposite, returning, approach]) == (opposite, returning)
+
+
 def test_conflicting_local_departure_does_not_validate_a_replacement():
     old = Position(4000, 3990, (3, 7), 1000, None, True, TERMINALS[3], 0)
     slot = (3, 7, 1000, "Wenatchee")

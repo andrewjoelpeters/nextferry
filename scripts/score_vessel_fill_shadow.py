@@ -329,6 +329,7 @@ def score(db, start, end):
         lead_minutes=LEAD_SECONDS // 60,
         threshold=THRESHOLD,
         total=finish(total),
+        unresolved_outcome_sensitivity=unresolved_sensitivity(total),
         by_day={day: finish(group) for day, group in sorted(by_day.items())},
         by_direction={
             direction: finish(group)
@@ -344,6 +345,7 @@ def new_group():
         squared=Counter(),
         policies={name: Counter() for name in POLICIES},
         disagreement=Counter(),
+        unresolved_room_overlap=Counter(),
     )
 
 
@@ -359,6 +361,8 @@ def tally(group, calls, probabilities, label):
     if resolved:
         for name, p in zip(MODELS, probabilities, strict=True):
             group["squared"][name] += (p - filled) ** 2
+    else:
+        group["unresolved_room_overlap"][calls["saved"], calls["vessel_risk"]] += 1
     for name, call in calls.items():
         policy = group["policies"][name]
         policy["room_calls"] += call
@@ -374,6 +378,54 @@ def tally(group, calls, probabilities, label):
     differences["saved_only_false_room"] += (
         filled and calls["saved"] and not calls["vessel_risk"]
     )
+
+
+def unresolved_sensitivity(group):
+    saved = group["policies"]["saved"]
+    candidate = group["policies"]["vessel_risk"]
+    unresolved = group["unresolved_room_overlap"]
+    baseline_calls = saved["room_calls"]
+    candidate_calls = candidate["room_calls"]
+    shared = unresolved[True, True]
+    saved_only = unresolved[True, False]
+    candidate_only = unresolved[False, True]
+    gap = group["counts"]["all_saved_room_calls"] - baseline_calls
+    comparison = dict(
+        target_rate_ratio=0.1,
+        candidate_has_at_least_baseline_paired_room_calls=candidate_calls
+        >= baseline_calls,
+        saved_room_without_pair=gap,
+        unresolved_room_calls=dict(
+            both=shared, saved_only=saved_only, vessel_only=candidate_only
+        ),
+        target_margin_bounds=None,
+        result="no_room_calls_for_one_or_both_policies",
+    )
+    if not baseline_calls or not candidate_calls:
+        return comparison
+
+    # Target margin = candidate error rate minus one tenth of the baseline rate.
+    # Work in integer units until division so a boundary exactly at target stays zero.
+    baseline_weight = candidate_calls
+    candidate_weight = 10 * baseline_calls
+    known = (
+        candidate["false_room"] * candidate_weight
+        - saved["false_room"] * baseline_weight
+    )
+    shared_effect = shared * (candidate_weight - baseline_weight)
+    low = known - saved_only * baseline_weight + min(0, shared_effect)
+    high = known + candidate_only * candidate_weight + max(0, shared_effect)
+    scale = 10 * baseline_calls * candidate_calls
+    comparison["target_margin_bounds"] = [low / scale, high / scale]
+    if high <= 0 and saved["false_room"]:
+        comparison["result"] = "meets_target_under_all_label_assignments"
+    elif low > 0:
+        comparison["result"] = "misses_target_under_all_label_assignments"
+    elif not saved["false_room"]:
+        comparison["result"] = "no_observed_baseline_error"
+    else:
+        comparison["result"] = "depends_on_unresolved_outcomes"
+    return comparison
 
 
 def finish(group):

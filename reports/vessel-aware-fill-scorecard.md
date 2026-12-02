@@ -20,6 +20,12 @@ Each section reports how many slots were seen, how many saved room calls lacked 
 
 A controlled two-sailing replay produced one room call for the saved policy and one for the vessel model. The saved room call later reached zero. The vessel model assigned its room call to the sailing with confirmed space and made no false-room call. This validates the join and the denominator. An actual promotion decision needs future service days with comparable room coverage, resolved positives, and enough false-room events to measure the change. Check saved room calls outside the paired cohort before drawing a coverage conclusion.
 
+## How much could unresolved outcomes change the result?
+
+`unresolved_outcome_sensitivity` uses all paired room calls as denominators. It varies each unresolved sailing between an observed zero and observed room, using the same outcome for both policies when both offered room. It reports the smallest and largest possible value of the vessel-aware false-room rate minus one tenth of the saved false-room rate. A band that crosses zero means that unresolved outcomes could change whether this sample meets the 10× target. For example, one known miss in ten saved calls sets a target of 1%. With ten vessel-aware calls, including one unresolved call and no known misses, the candidate could have a rate from 0% to 10%, giving a margin from −1 to +9 percentage points.
+
+The bounds describe the paired sample and do not measure sampling uncertainty, extrapolate to future service days, or cover saved calls outside the pairing cohort. A conclusion about improvement needs observed baseline errors, prospective evidence and at least baseline answer coverage. The output keeps the paired coverage comparison and the count of unpaired saved calls visible separately from the margin.
+
 ## View in Prediction Health
 
 Pass the same database export to Prediction Health alongside the ordinary daily backtest reports.

@@ -1,13 +1,20 @@
 import json
 from contextlib import closing
 from datetime import UTC, datetime
+from itertools import product
 
 import pytest
 
 from backend.database import get_connection, init_db
 from backend.delay_fill_shadow import VERSION
 from backend.drive_on import save_replay
-from scripts.score_vessel_fill_shadow import fill_evidence, score
+from scripts.score_vessel_fill_shadow import (
+    fill_evidence,
+    new_group,
+    score,
+    tally,
+    unresolved_sensitivity,
+)
 
 BASE = 1796191200
 A, B = 12, 8
@@ -104,10 +111,15 @@ def test_fixed_policies_share_outcomes_and_expose_unpaired_rider_room_calls(db):
     issued = unpaired - 940
     archive(db, issued + 0.1, [row(issued, unpaired, 20)], received=issued - 1)
 
-    result = score(db, BASE, BASE + 7200)["total"]
+    report = score(db, BASE, BASE + 7200)
+    result = report["total"]
     assert result["coverage"]["paired"] == result["resolved"] == 2
     assert result["coverage"]["all_saved_room_calls"] == 2
     assert result["saved_room_without_pair"] == 1
+    bounds = report["unresolved_outcome_sensitivity"]
+    assert bounds["saved_room_without_pair"] == 1
+    assert bounds["target_margin_bounds"] == [-0.1, -0.1]
+    assert bounds["result"] == "meets_target_under_all_label_assignments"
     assert result["policies"]["saved"]["false_room"] == 1
     assert result["policies"]["vessel_risk"]["false_room"] == 0
     assert (
@@ -259,3 +271,64 @@ def test_competing_vessel_is_an_assignment_conflict_even_without_its_clock(
     report = score(db, BASE, BASE + 7200)["total"]
     assert report["coverage"]["paired"] == 1
     assert report["labels"] == {"no_unique_departure": 1}
+
+
+@pytest.mark.parametrize(
+    ("extra_candidate_calls", "expected"),
+    [
+        (0, "depends_on_unresolved_outcomes"),
+        (40, "meets_target_under_all_label_assignments"),
+    ],
+)
+def test_unresolved_bounds_match_every_possible_completion(
+    extra_candidate_calls, expected
+):
+    # The shared unknown can favor either side depending on the call denominators.
+    unknown = [(True, True), (True, False), (False, True), (False, False)]
+    known = [(True, False, True), (False, True, False)] + [
+        (False, True, False)
+    ] * extra_candidate_calls
+    group = new_group()
+    for saved, candidate, filled in [*known, *((*call, None) for call in unknown)]:
+        label = {True: "reported_zero", False: "observed_space"}.get(filled, "missing")
+        group["counts"]["all_saved_room_calls"] += saved
+        tally(group, {"saved": saved, "vessel_risk": candidate}, (0, 0, 0), label)
+
+    margins = []
+    for outcomes in product((False, True), repeat=len(unknown)):
+        resolved = known + [
+            (*call, filled) for call, filled in zip(unknown, outcomes, strict=True)
+        ]
+        saved_rate = sum(s and f for s, _, f in resolved) / sum(
+            s for s, _, _ in resolved
+        )
+        candidate_rate = sum(c and f for _, c, f in resolved) / sum(
+            c for _, c, _ in resolved
+        )
+        margins.append(candidate_rate - saved_rate / 10)
+
+    result = unresolved_sensitivity(group)
+    assert result["target_margin_bounds"] == pytest.approx([min(margins), max(margins)])
+    assert result["unresolved_room_calls"] == dict(both=1, saved_only=1, vessel_only=1)
+    assert result["candidate_has_at_least_baseline_paired_room_calls"]
+    assert result["result"] == expected
+
+
+def test_missing_baseline_room_calls_or_errors_cannot_establish_a_reduction():
+    group = new_group()
+    tally(group, {"saved": False, "vessel_risk": True}, (0, 0, 0), "observed_space")
+    result = unresolved_sensitivity(group)
+    assert result["target_margin_bounds"] is None
+    assert result["result"] == "no_room_calls_for_one_or_both_policies"
+
+    tally(group, {"saved": True, "vessel_risk": True}, (0, 0, 0), "observed_space")
+    group["counts"]["all_saved_room_calls"] += 1
+    result = unresolved_sensitivity(group)
+    assert result["target_margin_bounds"] == [0, 0]
+    assert result["result"] == "no_observed_baseline_error"
+
+    tally(group, {"saved": True, "vessel_risk": True}, (0, 0, 0), "reported_zero")
+    group["counts"]["all_saved_room_calls"] += 1
+    result = unresolved_sensitivity(group)
+    assert result["target_margin_bounds"][0] > 0
+    assert result["result"] == "misses_target_under_all_label_assignments"

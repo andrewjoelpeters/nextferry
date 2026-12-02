@@ -129,7 +129,7 @@ The scenario selector includes a late Wenatchee sailing based on archived observ
 
 The collector publishes `live/outlook.json` each cycle and refreshes `live/timetable.json` hourly on a background thread. The timetable contains seven WSDOT trip dates starting at the Pacific 3 AM service-day boundary. The live count uses the direction, sailing time and vessel. A solid line follows reported observations; a dashed line projects a fill time from the median recent depletion slope. That estimate requires three readings spanning five minutes, and resets on an upward revision or a long gap. A missing or withheld count suspends the forecast. The last valid count retains its observation time.
 
-With history enabled, SQLite records the numerical inputs, published forecasts and model version. Compressed outlook and timetable snapshots are retained for seven days so individual cases can be opened locally. Use an ISO timestamp with offset:
+With history enabled, SQLite records the numerical inputs, published forecasts and model version. Compressed outlook and timetable snapshots are retained for 90 days so investigators can replay cases across the 28-day health chart and compare models on later service dates. The window grows with new collection after deployment. At one 3 KiB outlook per minute, 90 days uses about 380 MiB for compressed outlook payloads, plus timetable payloads and SQLite overhead. Use an ISO timestamp with offset:
 
 ```sh
 uv run python -m scripts.preview_drive_on --database data/ferry.db --at '2026-11-28T17:20:00-08:00'

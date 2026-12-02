@@ -101,7 +101,7 @@ def test_as_of_frames_and_conflicting_outcomes_invalidate_pairs(history, conflic
             VALUES(12,8,'2026-06-22T06:25:00','Walla Walla','2026-06-22T06:30:00')""")
     elif conflict == "new_space_poll":
         history.execute("""INSERT INTO sailing_space_snapshots
-            VALUES(12,8,'2026-06-22T07:00:00-07:00','Walla Walla','2026-06-22T06:09:30-07:00')""")
+            VALUES(10,11,'2026-06-22T07:00:00-07:00','Walla Walla','2026-06-22T06:09:30-07:00')""")
     else:
         history.execute("""INSERT INTO sailing_events
             VALUES(8,12,'2026-06-22T06:00:00-07:00','Spokane','2026-06-22T06:14:00-07:00')""")

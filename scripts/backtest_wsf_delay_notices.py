@@ -148,12 +148,11 @@ def read_history(db):
         """SELECT departing_terminal_id,arriving_terminal_id,departure_time,vessel_name,
                   collected_at FROM sailing_space_snapshots"""
     ):
-        if (
-            (a, b) in DIRECTIONS
-            and (slot := epoch(scheduled)) is not None
-            and (clock := epoch(receipt)) is not None
-        ):
-            spaces[clock][a, b, slot].add(vessel)
+        if (clock := epoch(receipt)) is None:
+            continue
+        frame = spaces[clock]
+        if (a, b) in DIRECTIONS and (slot := epoch(scheduled)) is not None:
+            frame[a, b, slot].add(vessel)
             slots.add((a, b, slot))
     actuals = defaultdict(set)
     movements = defaultdict(list)

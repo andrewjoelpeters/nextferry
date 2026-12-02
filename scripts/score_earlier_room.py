@@ -118,7 +118,8 @@ def previous_at(by_slot, schedules, direction, issue):
         row = rows[0]
         remaining, capacity = row["remaining"], row["capacity"]
         if (
-            row["availability"] == "reported"
+            row.get("observed") == receipt
+            and row["availability"] == "reported"
             and row["state"] != "cancelled"
             and row["vessel"]
             and remaining is not None
@@ -130,13 +131,26 @@ def previous_at(by_slot, schedules, direction, issue):
     return "unknown"
 
 
+def room_candidate(row, issue, counts, previous):
+    extension = earlier_room(row, issue)
+    if extension != "new_room":
+        return extension, None
+    _, key = features(
+        row["origin"], row["scheduled"], row["remaining"], row["capacity"]
+    )
+    _, risk = probabilities(counts, key, previous)
+    return extension, risk
+
+
 def score(db, day, counts):
     boundary = datetime.combine(day, time(3), PT)
     start = int(boundary.timestamp())
     end = int((boundary + timedelta(days=1)).timestamp())
     lookback = start - LEAD - MAX_ISSUE_AGE - 90 * 60
     # Outlooks can contain prospective slots at most three hours in advance.
-    by_slot, publications = saved_outlooks(db, lookback, end, lookback - 3 * 3600)
+    by_slot, publications = saved_outlooks(
+        db, lookback, end, lookback - 3 * 3600, verify_issue_clock=True
+    )
     schedules = defaultdict(list)
     slots = []
     for origin, destination, scheduled in sorted(by_slot):
@@ -178,7 +192,7 @@ def score(db, day, counts):
                 tally["no_eligible_published_row"] += 1
             continue
         row = rows[0]
-        remaining, capacity, vessel = row["remaining"], row["capacity"], row["vessel"]
+        capacity, vessel = row["capacity"], row["vessel"]
         departure_candidates = actuals.get((*slot, vessel), set())
         actual = (
             next(iter(departure_candidates)) if len(departure_candidates) == 1 else None
@@ -191,13 +205,11 @@ def score(db, day, counts):
                 by_slot[slot], publications, issue, actual, vessel, capacity
             )
         )
-        extension = earlier_room(row, issue)
-        _, key = features(origin, scheduled, remaining, capacity)
         previous = previous_at(by_slot, schedules[direction], direction, issue)
-        _, risk = probabilities(counts, key, previous)
+        extension, risk = room_candidate(row, issue, counts, previous)
         current = row["state"] == "space"
         widened = extension == "new_room"
-        guarded = widened and risk <= RISK_LIMIT
+        guarded = risk is not None and risk <= RISK_LIMIT
         for tally in counters:
             tally["eligible"] += 1
             tally["resolved"] += label is not None

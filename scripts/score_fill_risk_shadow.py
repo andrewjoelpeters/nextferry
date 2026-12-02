@@ -88,7 +88,7 @@ def observed_fill(reports, publications, issue, actual, vessel, capacity):
     return None if filled is False and missing else filled
 
 
-def saved_outlooks(db, start, end, scan_start):
+def saved_outlooks(db, start, end, scan_start, *, verify_issue_clock=False):
     by_slot = defaultdict(lambda: defaultdict(list))
     publications = []
     for stamp, payload in db.execute(
@@ -96,8 +96,13 @@ def saved_outlooks(db, start, end, scan_start):
            WHERE artifact='outlook' AND observed>=? ORDER BY observed""",
         (scan_start,),
     ):
+        outlook = json.loads(zlib.decompress(payload))
+        if verify_issue_clock and stamp < end and outlook.get("now") != stamp:
+            raise ValueError(
+                f"Outlook payload clock differs from its issue key at {stamp}"
+            )
         publications.append(stamp)
-        for row in json.loads(zlib.decompress(payload))["sailings"]:
+        for row in outlook["sailings"]:
             key = row["origin"], row["destination"], row["scheduled"]
             if key[:2] in TRACKED_DIRECTIONS and start <= key[2] < end:
                 by_slot[key][stamp].append(row)

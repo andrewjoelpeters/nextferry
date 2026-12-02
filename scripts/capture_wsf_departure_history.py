@@ -91,6 +91,7 @@ def history_departures(receipts):
             if (
                 isinstance(scheduled, datetime)
                 and isinstance(actual, datetime)
+                and scheduled.microsecond == 0
                 and start <= scheduled.date() <= end
                 and actual.timestamp() <= received
             ):

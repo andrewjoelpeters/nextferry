@@ -83,7 +83,8 @@ def departure_clocks(polls, history=()):
             ):
                 continue
             scheduled = epoch(row.get("ScheduledDeparture"))
-            if scheduled is None:
+            # The published timetable keys name whole seconds.
+            if scheduled is None or not scheduled.is_integer():
                 continue
             slot = *direction, int(scheduled)
             identity = row["VesselID"], row["VesselName"]
@@ -106,7 +107,7 @@ def departure_clocks(polls, history=()):
     # change between sailings for the same named vessel.
     for slot, name, actual in history_departures(history):
         names = {owner for _, owner in owners[slot]}
-        contradicted = (name, actual) not in events[slot] and any(
+        contradicted = any(
             (docked and observed >= actual) or (not docked and observed < actual)
             for (_, observed_name), samples in positions[slot].items()
             if observed_name == name

@@ -70,6 +70,15 @@ def test_history_cannot_override_conflicting_live_positions(changes):
     }
 
 
+def test_agreeing_departure_clocks_cannot_hide_a_fresh_docked_contradiction():
+    fleet = [movement(), dict(movement(actual=None), AtDock=True)]
+    live = [poll(960, 970, 40), poll(1140, 1145, 38, fleet=fleet)]
+    assert score(live, 15)["departure_coverage"] == {"scored": 1}
+    assert score(live, 15, history((1900, 1100)))["departure_coverage"] == {
+        "ambiguous_departure": 1
+    }
+
+
 def test_invalid_history_neither_creates_a_clock_nor_changes_live_evidence():
     live = [poll(960, 970, 40), poll(1140, 1145, 38, fleet=[movement()])]
     invalid = [
@@ -87,6 +96,25 @@ def test_history_can_resolve_second_boat_but_never_certifies_an_outage():
     assert kingston(result)["truth"]["vessel"] == "B"
     gap = score_next(reversal(gap=True, missing=True), history((720, 1110)))
     assert kingston(gap)["truth"]["status"] == "fleet_coverage_gap"
+
+
+def test_fractional_schedule_does_not_alias_a_whole_second_slot():
+    board = poll(960, 970, 40)
+    missing = poll(1140, 1145, 38, fleet=[movement(actual=None)])
+    fractional_history = history((1900.75, 1100))
+    assert score([board, missing], 15, fractional_history)["departure_coverage"] == {
+        "no_departure_evidence": 1
+    }
+
+    row = movement(actual=1099)
+    row["ScheduledDeparture"] = datetime.fromtimestamp(1900.75, UTC).isoformat()
+    fractional_live = poll(1140, 1145, 38, fleet=[row])
+    assert score([board, fractional_live], 15)["departure_coverage"] == {
+        "no_departure_evidence": 1
+    }
+    combined = score([board, fractional_live], 15, history((1900, 1100)))
+    assert combined["departure_coverage"] == {"scored": 1}
+    assert combined["sailings"][0]["actual_departure"] == 1100
 
 
 def test_failed_capture_records_status_without_request_url_or_credential(monkeypatch):

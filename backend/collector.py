@@ -274,7 +274,7 @@ def _collect_cycle(
 
 
 def archive_prediction_issue(
-    outlook, delay_inputs, *, dock_arrival=None, simulated=False
+    outlook, delay_inputs, *, dock_arrival=None, simulated=False, source="collector"
 ):
     """Commit one archived outlook and its private prediction comparisons."""
     with closing(get_connection()) as conn, conn:
@@ -287,6 +287,9 @@ def archive_prediction_issue(
         conn.execute(
             "DELETE FROM dock_arrival_shadow WHERE observed=?",
             (outlook["now"],),
+        )
+        conn.execute(
+            "DELETE FROM shadow_collection WHERE observed=?", (outlook["now"],)
         )
         if simulated:
             conn.execute(
@@ -304,14 +307,29 @@ def archive_prediction_issue(
                     SELECT MIN(observed) FROM drive_on_replays WHERE artifact='outlook'
                 )""",
             )
+            fill_status = "completed"
+            if space_received is None:
+                fill_status = "missing_space_receipt"
+            elif not 0 <= generated - space_received <= 180:
+                fill_status = "stale_space_receipt"
             conn.execute("SAVEPOINT delay_fill")
             try:
                 record_delay_fill(conn, outlook["sailings"], *delay_inputs[:4])
             except Exception:
+                fill_status = "write_failed"
                 conn.execute("ROLLBACK TO delay_fill")
                 logger.exception("Vessel-aware fill shadow log failed")
             finally:
                 conn.execute("RELEASE delay_fill")
+            conn.execute(
+                "INSERT INTO shadow_collection VALUES (?,?,?,?)",
+                (outlook["now"], generated, source, fill_status),
+            )
+            conn.execute("""
+                DELETE FROM shadow_collection WHERE observed < (
+                    SELECT MIN(observed) FROM drive_on_replays WHERE artifact='outlook'
+                )
+            """)
             if dock_arrival is not None:
                 conn.execute("SAVEPOINT dock_arrival")
                 try:

@@ -141,7 +141,10 @@ def replay_artifacts(
                 dock_arrival=dock_arrival,
             )
             collector.archive_prediction_issue(
-                artifacts["outlook.json"], inputs, dock_arrival=dock_arrival
+                artifacts["outlook.json"],
+                inputs,
+                dock_arrival=dock_arrival,
+                source="replay",
             )
         if history_written:
             collector.extract_sailing_events()

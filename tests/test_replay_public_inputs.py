@@ -275,6 +275,7 @@ def test_full_replay_records_both_private_predictions_without_changing_board(
     import sqlite3
     from contextlib import closing
 
+    from scripts.check_shadow_collection import audit
     from scripts.score_dock_arrival_shadow import score as score_dock
     from scripts.score_vessel_fill_shadow import score as score_fill
 
@@ -324,6 +325,12 @@ def test_full_replay_records_both_private_predictions_without_changing_board(
         assert datetime.fromisoformat(space_clock).timestamp() == t - 900 + 15
         assert datetime.fromisoformat(fleet_write).timestamp() == t - 900 + 15
         assert datetime.fromisoformat(fleet_receipt).timestamp() == t - 900
+        collection = audit(db, t - 1200, "replay")
+        assert collection["ready"]
+        assert collection["counts"]["dock_monitored"] == 11
+        assert collection["counts"]["fill_completed"] == 11
+        assert collection["counts"]["fill_timing_comparisons"] == 1
+        assert not audit(db, t - 1200, "collector")["ready"]
         dock = score_dock(db, t - 1200, t + 3600)
         fill = score_fill(db, t - 1200, t + 3600)["total"]["fill_timing"]
         assert dock["coverage"]["monitored_issues"] == 11
@@ -333,6 +340,26 @@ def test_full_replay_records_both_private_predictions_without_changing_board(
             < dock["total"]["baseline_abs_seconds"]
         )
         assert fill["paired"] == fill["bracketed"] == fill["changed"] == 1
+    with closing(sqlite3.connect(db_path)) as db:
+        db.execute("SAVEPOINT corrupt_dock")
+        db.execute(
+            """UPDATE dock_arrival_shadow SET payload=json_remove(payload, '$[0].vessel_id')
+               WHERE json_array_length(payload)>0"""
+        )
+        invalid = audit(db, t - 1200, "replay")
+        assert not invalid["ready"]
+        assert invalid["counts"]["dock_payload_invalid"] == 1
+        assert invalid["counts"]["dock_with_comparison"] == 0
+        db.execute("ROLLBACK TO corrupt_dock")
+        db.execute("RELEASE corrupt_dock")
+        db.execute(
+            """UPDATE delay_fill_shadow SET inputs=json_remove(inputs, '$.fill_timing.sources')
+               WHERE json_type(inputs, '$.fill_timing')='object'"""
+        )
+        invalid = audit(db, t - 1200, "replay")
+        assert not invalid["ready"]
+        assert invalid["counts"]["fill_payload_invalid"] == 1
+        assert invalid["counts"]["fill_timing_comparisons"] == 0
 
 
 def test_shadow_export_wont_overwrite_an_existing_database(tmp_path, monkeypatch):

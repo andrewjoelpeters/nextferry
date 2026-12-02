@@ -267,14 +267,34 @@ def process_routes_for_display(
         for schedule in route.schedules:
             processed_sailings = []
 
-            # Show departed sailings + next 3 upcoming
-            departed = [s for s in schedule.times if s.departed]
+            departed = [(s, None) for s in schedule.times if s.departed]
+            operating, cancellations = [], []
             upcoming = sorted(
                 (s for s in schedule.times if not s.departed), key=_departure_order
-            )[:3]
-            visible_sailings = departed + upcoming
+            )
+            for index, sailing in enumerate(upcoming):
+                signal = (
+                    signals.get(
+                        (
+                            schedule.departing_terminal_id,
+                            schedule.arriving_terminal_id,
+                            int(as_utc(sailing.scheduled_departure).timestamp()),
+                            sailing.vessel_name,
+                        )
+                    )
+                    if sailing.scheduled_departure
+                    else None
+                )
+                if signal is not None and signal["state"] == "cancelled":
+                    # Keep notices the original three-row selection would show.
+                    if index < 3:
+                        cancellations.append((sailing, signal))
+                elif len(operating) < 3:
+                    operating.append((sailing, signal))
+                if index >= 2 and len(operating) == 3:
+                    break
 
-            for sailing in visible_sailings:
+            for sailing, signal in departed + operating + cancellations:
                 estimated_departure = _departure_estimate(sailing)
 
                 actual_departure = _observed(sailing.vessel_left_dock)
@@ -299,18 +319,6 @@ def process_routes_for_display(
                 # Final status prioritizes delay status if there is a delay
                 final_status = delay_status if sailing.delay_in_minutes else base_status
 
-                signal = (
-                    signals.get(
-                        (
-                            schedule.departing_terminal_id,
-                            schedule.arriving_terminal_id,
-                            int(as_utc(sailing.scheduled_departure).timestamp()),
-                            sailing.vessel_name,
-                        )
-                    )
-                    if sailing.scheduled_departure and not sailing.departed
-                    else None
-                )
                 space_outlook = (
                     _space_outlook(signal, (sailing.delay_in_minutes or 0) > 0)
                     if signal

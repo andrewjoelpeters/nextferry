@@ -13,7 +13,7 @@ def test_shared_berth_changes_hidden_order_before_it_changes_the_feed():
 
     waiting = [
         (minute, scenario)
-        for minute, phase, _, scenario in blocked
+        for minute, phase, _, scenario, _ in blocked
         if phase == "berth_wait"
     ]
     assert waiting
@@ -26,7 +26,7 @@ def test_shared_berth_changes_hidden_order_before_it_changes_the_feed():
     # The outbound boat has left by the time its berth can accept the inbound boat.
     turned = [
         (minute, scenario)
-        for minute, phase, _, scenario in blocked
+        for minute, phase, _, scenario, _ in blocked
         if phase == "turnaround"
     ]
     assert turned
@@ -37,7 +37,9 @@ def test_shared_berth_changes_hidden_order_before_it_changes_the_feed():
         assert scenario["vessels"][1]["DepartingTerminalID"] == _SEA["id"]
 
     finished = [
-        scenario for _, phase, _, scenario in independent if phase == "return_arrived"
+        scenario
+        for _, phase, _, scenario, _ in independent
+        if phase == "return_arrived"
     ]
     assert finished
     for scenario in finished:
@@ -55,11 +57,24 @@ def test_collector_clears_completed_sailings_after_a_four_hour_hold(
     )
     init_db()
     trace = list(run_case(_SEA, _BI, "sea-bi", 240, True, 2))
+    independent = list(run_case(_SEA, _BI, "sea-bi", 240, False, 2))
     assert trace[0]["expected"].keys() == {"A", "B"}
+    assert trace[0]["first_on_board"] == independent[0]["first_on_board"]
+    assert trace[0]["estimates"] == independent[0]["estimates"]
+    assert (
+        [row["minute"] for row in trace if "fixed_grid" in row["samples"]]
+        == [row["minute"] for row in independent if "fixed_grid" in row["samples"]]
+        == list(range(15, 301, 15))
+    )
+    assert next(row["phase"] for row in trace if row["minute"] == 120) == "berth_wait"
+    assert (
+        next(row["phase"] for row in independent if row["minute"] == 120)
+        == "return_arrived"
+    )
     assert any(row["phase"] == "berth_wait" for row in trace)
     assert any(
         row["phase"] == "turnaround" and row["expected"].keys() == {"B"}
         for row in trace
     )
-    assert trace[-1]["phase"] == "return_underway"
+    assert trace[-1]["phase"] == "return_arrived"
     assert trace[-1]["expected"] == trace[-1]["estimates"] == {}

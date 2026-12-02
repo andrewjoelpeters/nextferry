@@ -100,21 +100,20 @@ def timeline(origin, dest, route, delay, shared, seed):
             eta=dock_time if at_origin else None,
         )
 
-    minutes = sorted(
-        {
-            1,
-            nominal - 1,
-            nominal + 1,
-            max(1, delay - 1),
-            delay + 1,
-            arrival - 1,
-            arrival + 1,
-            returning - 1,
-            returning + 1,
-            max(delay, returning) + 1,
-        }
-    )
-    for minute in minutes:
+    transition = {
+        1,
+        nominal - 1,
+        nominal + 1,
+        max(1, delay - 1),
+        delay + 1,
+        arrival - 1,
+        arrival + 1,
+        returning - 1,
+        returning + 1,
+        max(delay, returning) + 1,
+    }
+    fixed_grid = set(range(15, 301, 15))
+    for minute in sorted(transition | fixed_grid):
         a = outbound(minute, "A", 0, delay)
         if minute < arrival:
             b = observation(
@@ -143,6 +142,14 @@ def timeline(origin, dest, route, delay, shared, seed):
             phase,
             {"A": delay, "B": returning},
             {"vessels": [a, b], "schedules": schedules, "sailing_space": []},
+            tuple(
+                name
+                for name, grid in (
+                    ("transition", transition),
+                    ("fixed_grid", fixed_grid),
+                )
+                if minute in grid
+            ),
         )
 
 
@@ -156,7 +163,7 @@ def run_case(origin, dest, route, delay, shared, seed):
             {},
         ),
     ):
-        for minute, phase, operations, scenario in timeline(
+        for minute, phase, operations, scenario, samples in timeline(
             origin, dest, route, delay, shared, seed
         ):
             now = instant(minute)
@@ -195,6 +202,7 @@ def run_case(origin, dest, route, delay, shared, seed):
             yield dict(
                 minute=minute,
                 phase=phase,
+                samples=samples,
                 expected=expected,
                 estimates={
                     boat: (stamp - instant(0).timestamp()) / 60
@@ -208,8 +216,8 @@ def run_case(origin, dest, route, delay, shared, seed):
 
 
 def suite(seeds):
-    totals = defaultdict(Counter)
-    worst = {}
+    totals = {"transition": defaultdict(Counter), "fixed_grid": defaultdict(Counter)}
+    worst = {"transition": {}, "fixed_grid": {}}
     with (
         TemporaryDirectory() as directory,
         patch(
@@ -226,20 +234,22 @@ def suite(seeds):
                     + "/"
                     + decision["phase"]
                 )
-                stats = totals[key]
-                stats["decisions"] += 1
-                stats["next_available"] += bool(decision["expected"])
-                stats["no_forecast"] += decision["absent"]
-                stats["wrong_next"] += decision["wrong"]
-                error = decision["error_minutes"]
-                if error is None:
-                    continue
-                stats["over_ten_early"] += error < -10
-                stats["over_ten_late"] += error > 10
-                if key not in worst or abs(error) > abs(worst[key]["error_minutes"]):
-                    worst[key] = dict(
-                        origin=origin["id"], delay=delay, seed=seed, **decision
-                    )
+                for sample in decision["samples"]:
+                    stats = totals[sample][key]
+                    stats["decisions"] += 1
+                    stats["next_available"] += bool(decision["expected"])
+                    stats["no_forecast"] += decision["absent"]
+                    stats["wrong_next"] += decision["wrong"]
+                    error = decision["error_minutes"]
+                    if error is None:
+                        continue
+                    stats["over_ten_early"] += error < -10
+                    stats["over_ten_late"] += error > 10
+                    previous = worst[sample].get(key)
+                    if previous is None or abs(error) > abs(previous["error_minutes"]):
+                        worst[sample][key] = dict(
+                            origin=origin["id"], delay=delay, seed=seed, **decision
+                        )
     return dict(
         synthetic=True,
         worlds=len(DIRECTIONS) * len(DELAYS) * 2 * seeds,

@@ -248,8 +248,8 @@ def test_history_uses_elapsed_time_through_idle_and_active_polls(monkeypatch, tm
     attempts = []
     intervals = iter([600, 60, 60, 60, 60, 60, 60])
 
-    def cycle(due, interval_override):
-        attempts.append((elapsed, due))
+    def cycle(due, interval_override, *, persist_departure_positions):
+        attempts.append((elapsed, due, persist_departure_positions))
         return (
             {
                 "meta.json": {"route_count": 2, "vessel_count": 1},
@@ -278,7 +278,8 @@ def test_history_uses_elapsed_time_through_idle_and_active_polls(monkeypatch, tm
     monkeypatch.setattr(collector.time, "sleep", sleep)
     with pytest.raises(StopIteration):
         collector.main(["--no-upload"])
-    assert [seconds for seconds, due in attempts if due] == [0, 600, 900]
+    assert [seconds for seconds, due, _ in attempts if due] == [0, 600, 900]
+    assert all(archive for _, _, archive in attempts)
 
 
 def test_forecast_fragment_expires_with_configured_cadence(replay_collector):
@@ -497,3 +498,129 @@ def test_alert_retry_expiry_and_late_reassigned_sailing(monkeypatch):
     assert sender.call_count == 3
     dispatch(publisher, None, meta, lambda: now + 86400)
     client.delete_object.assert_called_once_with(Bucket="test", Key=name)
+
+
+def test_departure_positions_capture_successful_poll_even_if_schedule_fails(
+    replay_collector, monkeypatch
+):
+    from contextlib import closing
+    from datetime import timedelta
+
+    from backend import collector
+    from backend.database import get_connection
+
+    received = replay.current_time()
+    fixture = replay.get_scenario_data()["vessels"][0]
+    fixture["TimeStamp"] = (received - timedelta(milliseconds=250)).isoformat()
+
+    def fail(_):
+        raise RuntimeError("schedule unavailable")
+
+    monkeypatch.setattr(collector, "get_schedule_today", fail)
+    with pytest.raises(RuntimeError, match="schedule unavailable"):
+        collector._collect_cycle(False, persist_departure_positions=True)
+
+    with closing(get_connection()) as db:
+        row = db.execute(
+            "SELECT received_at, reported_at FROM departure_positions WHERE vessel_id = ?",
+            (fixture["VesselID"],),
+        ).fetchone()
+        assert tuple(row) == (received.timestamp(), received.timestamp() - 0.25)
+    assert get_snapshot_count() == 0
+
+
+def test_departure_positions_keep_minutes_separate_from_five_minute_history(
+    replay_collector, monkeypatch
+):
+    from contextlib import closing
+    from datetime import timedelta
+
+    from backend import collector
+    from backend.database import get_connection
+
+    received = replay.current_time()
+    fixture = replay.get_scenario_data()["vessels"][0]
+    clock = received
+    polls = 0
+    fetch_positions = collector.get_vessel_positions
+
+    def fetch():
+        nonlocal polls
+        polls += 1
+        return fetch_positions()
+
+    monkeypatch.setattr(collector, "current_time", lambda: clock)
+    monkeypatch.setattr(collector, "get_vessel_positions", fetch)
+    collector._collect_cycle(True, persist_departure_positions=True)
+    clock += timedelta(minutes=1)
+    fixture["AtDock"] = False
+    fixture["LeftDock"] = received.isoformat()
+    collector._collect_cycle(False, persist_departure_positions=True)
+
+    with closing(get_connection()) as db:
+        rows = db.execute(
+            """SELECT received_at, at_dock, left_dock FROM departure_positions
+               WHERE vessel_id = ? ORDER BY poll_minute""",
+            (fixture["VesselID"],),
+        ).fetchall()
+        assert [tuple(row) for row in rows] == [
+            (received.timestamp(), 1, None),
+            (clock.timestamp(), 0, received.timestamp()),
+        ]
+    assert get_snapshot_count() == 2
+    assert polls == 2
+
+
+def test_departure_positions_respect_route_deduplication_and_retention(
+    replay_collector,
+):
+    from contextlib import closing
+    from datetime import timedelta
+
+    from backend.database import get_connection
+    from backend.departure_positions import record_departure_positions
+    from backend.wsdot_client import get_vessel_positions
+
+    wall = replay.current_time().replace(second=0, microsecond=0)
+    vessel = get_vessel_positions()[0].model_copy(update={"timestamp": None})
+    other = vessel.model_copy(
+        update={"vessel_id": 999, "route_name": [], "departing_terminal_id": 999}
+    )
+    with closing(get_connection()) as db, db:
+        record_departure_positions(db, [vessel], wall - timedelta(days=91))
+        record_departure_positions(db, [vessel, other], wall)
+        record_departure_positions(db, [vessel], wall + timedelta(seconds=5))
+        rows = db.execute(
+            "SELECT vessel_id, received_at, reported_at FROM departure_positions"
+        ).fetchall()
+        assert [tuple(row) for row in rows] == [
+            (vessel.vessel_id, wall.timestamp(), None)
+        ]
+
+
+def test_departure_archive_failure_leaves_rider_artifacts_intact(
+    replay_collector, monkeypatch
+):
+    from backend import collector
+
+    before, _, _ = collector._collect_cycle(False)
+
+    def fail(*_):
+        raise OSError("archive write failed")
+
+    monkeypatch.setattr(collector, "record_departure_positions", fail)
+    after, _, written = collector._collect_cycle(
+        False, persist_departure_positions=True
+    )
+    assert after == before
+    assert not written
+
+
+def test_departure_positions_do_not_record_replay(replay_collector):
+    from contextlib import closing
+
+    from backend.database import get_connection
+
+    collect_once()
+    with closing(get_connection()) as db:
+        assert db.execute("SELECT COUNT(*) FROM departure_positions").fetchone()[0] == 0

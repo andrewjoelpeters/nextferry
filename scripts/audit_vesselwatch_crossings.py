@@ -29,15 +29,18 @@ def epoch(value, *, assume_pacific=False):
     return None
 
 
-def export_minute(scheduled, clock):
+def export_minutes(scheduled, clock):
     wall = datetime.combine(scheduled.date(), time.fromisoformat(clock))
-    candidates = {
-        candidate.replace(tzinfo=PT).timestamp()
-        for day in (-1, 0, 1)
-        if usable_clock(candidate := wall + timedelta(days=day))
-        and -1800 <= (candidate - scheduled).total_seconds() <= 6 * 3600
-    }
-    return next(iter(candidates)) if len(candidates) == 1 else None
+    candidates = set()
+    for day in (-1, 0, 1):
+        candidate = wall + timedelta(days=day)
+        if not -1800 <= (candidate - scheduled).total_seconds() <= 6 * 3600:
+            continue
+        for fold in (0, 1):
+            stamp = candidate.replace(tzinfo=PT, fold=fold).timestamp()
+            if datetime.fromtimestamp(stamp, PT).replace(tzinfo=None) == candidate:
+                candidates.add(stamp)
+    return candidates
 
 
 def near_one_terminal(track, start, end):
@@ -63,6 +66,7 @@ def audit(db, exports, tracks, vessel, start, end, other_vessel=None):
         vessel,
         start.date() - timedelta(days=1),
         end.date() + timedelta(days=1),
+        include_ambiguous_schedules=True,
     )
     start_at, end_at = start.timestamp(), end.timestamp()
     outcomes = defaultdict(set)
@@ -105,8 +109,9 @@ def audit(db, exports, tracks, vessel, start, end, other_vessel=None):
     claimants = defaultdict(set)
     matched = {}
     for (direction, wall), minutes in by_slot.items():
-        slot = *direction, wall.replace(tzinfo=PT).timestamp()
-        candidates = {export_minute(wall, clock) for clock in minutes} - {None}
+        candidates = {
+            actual for clock in minutes for actual in export_minutes(wall, clock)
+        }
         windows = sorted(
             {
                 span
@@ -117,9 +122,11 @@ def audit(db, exports, tracks, vessel, start, end, other_vessel=None):
         actual = (
             next(iter(candidates)) if len(minutes) == len(candidates) == 1 else None
         )
-        matched[slot] = actual, windows
+        if usable_clock(wall):
+            slot = *direction, wall.replace(tzinfo=PT).timestamp()
+            matched[slot] = actual, windows
         for span in windows:
-            claimants[direction, span].add(slot)
+            claimants[direction, span].add(wall)
     for slot, (actual, windows) in sorted(
         matched.items(), key=lambda entry: entry[0][2]
     ):

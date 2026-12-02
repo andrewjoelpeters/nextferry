@@ -3,16 +3,15 @@ from contextlib import closing
 from datetime import datetime
 
 from backend.replay import PT
-from scripts.audit_vesselwatch_crossings import audit, export_minute, near_one_terminal
+from scripts.audit_vesselwatch_crossings import audit, export_minutes, near_one_terminal
 
 
-def test_minute_export_crosses_midnight_and_refuses_an_ambiguous_clock():
+def test_export_minutes_cross_midnight_and_keep_both_possible_folds():
     scheduled = datetime(2025, 11, 25, 23, 55)
-    assert (
-        export_minute(scheduled, "00:25")
-        == datetime(2025, 11, 26, 0, 25, tzinfo=PT).timestamp()
-    )
-    assert export_minute(datetime(2025, 11, 2, 0, 50), "01:20") is None
+    assert export_minutes(scheduled, "00:25") == {
+        datetime(2025, 11, 26, 0, 25, tzinfo=PT).timestamp()
+    }
+    assert len(export_minutes(datetime(2025, 11, 2, 0, 50), "01:20")) == 2
 
 
 def test_audit_keeps_motion_and_live_assignment_as_separate_evidence(tmp_path):
@@ -71,6 +70,24 @@ def test_audit_keeps_motion_and_live_assignment_as_separate_evidence(tmp_path):
         assert competing["counts"]["export_rows"] == 1
         assert competing["counts"]["shared_crossing"] == 1
         assert competing["counts"]["unique_crossing"] == 0
+
+        watch.write_text(
+            "Vessel,Departing,Arriving,Scheduled Depart,Actual Depart,Date\n"
+            "Spokane,Kingston,Edmonds,01:30,02:20,11/02/2025\n"
+            "Spokane,Kingston,Edmonds,02:15,02:20,11/02/2025\n"
+        )
+        autumn = datetime(2025, 11, 2, 0, 30, tzinfo=PT)
+        new_motion = autumn.replace(hour=2, minute=20).timestamp()
+        autumn_track = {
+            "SPOKANE": [(new_motion + t - motion, area) for t, area in crossing]
+        }
+        repeated_hour = audit(
+            db, [watch], autumn_track, "Spokane", autumn, autumn.replace(hour=4)
+        )
+        assert repeated_hour["excluded_exports"]["ambiguous_scheduled_clock"] == 1
+        assert repeated_hour["counts"]["export_rows"] == 1
+        assert repeated_hour["counts"]["shared_crossing"] == 1
+        assert repeated_hour["counts"]["unique_crossing"] == 0
 
     assert result["counts"]["missing_index_with_unique_crossing"] == 1
     assert result["counts"]["different_docked_vessel"] == 1

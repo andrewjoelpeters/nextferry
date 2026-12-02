@@ -13,15 +13,20 @@ MAX_TIMETABLE_AGE = 24 * 3600
 MAX_FORECAST_AGE = 360
 
 
-def load_outlooks(conn, start, end):
-    return {
-        stamp: json.loads(zlib.decompress(payload))["sailings"]
-        for stamp, payload in conn.execute(
-            """SELECT observed,payload FROM drive_on_replays WHERE artifact='outlook'
-               AND observed BETWEEN ? AND ? ORDER BY observed""",
-            (start - MAX_FORECAST_AGE, end),
-        )
-    }
+def load_outlooks(conn, start, end, *, verify_issue_clock=False):
+    outlooks = {}
+    for stamp, payload in conn.execute(
+        """SELECT observed,payload FROM drive_on_replays WHERE artifact='outlook'
+           AND observed BETWEEN ? AND ? ORDER BY observed""",
+        (start - MAX_FORECAST_AGE, end),
+    ):
+        outlook = json.loads(zlib.decompress(payload))
+        if verify_issue_clock and outlook.get("now") != stamp:
+            raise ValueError(
+                f"Outlook payload clock differs from its issue key at {stamp}"
+            )
+        outlooks[stamp] = outlook["sailings"]
+    return outlooks
 
 
 def latest_outlook(publications, cutoff):

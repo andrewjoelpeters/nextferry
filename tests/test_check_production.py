@@ -51,6 +51,9 @@ def test_public_board_has_its_own_release_and_clock_checks():
         'data-release-sha="new" data-generated-at="1970-01-01T00:01:40.750000+00:00"></p>'
     )
     verify_board_fragment(fragment, "new", after, now)
+    verify_board_fragment(
+        fragment.replace(' data-release-sha="new"', ""), None, after, now
+    )
     with pytest.raises(ValueError, match="expected release SHA"):
         verify_board_fragment(fragment.replace('"new"', '"old"'), "new", after, now)
     with pytest.raises(ValueError, match="has not advanced"):

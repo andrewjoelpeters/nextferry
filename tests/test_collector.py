@@ -383,6 +383,11 @@ def test_forecast_fragment_expires_with_configured_cadence(replay_collector):
     outlook = artifacts["outlook.json"]
     assert interval == outlook["interval"] == 27
     assert f'data-snapshot-time="{outlook["now"]}"' in artifacts["next-sailings.html"]
+    assert (
+        f'data-generated-at="{outlook["generated_at"]}"'
+        in artifacts["next-sailings.html"]
+    )
+    assert "data-release-sha" not in artifacts["next-sailings.html"]
     assert 'data-poll-seconds="27"' in artifacts["next-sailings.html"]
 
 

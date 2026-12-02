@@ -110,3 +110,31 @@ def test_changed_fractional_clock_marks_same_second_replacement_without_etag():
     row = timing(later, response(104, 105), previous)
     assert row["status"] == "same_second_replacement"
     assert "publication_delay_seconds_bounds" not in row
+
+
+def test_space_receipt_uses_the_clock_from_the_same_outlook():
+    outlook_response = outlook(102, 103, 100)
+    outlook_response["data"]["generated_at"] = datetime.fromtimestamp(
+        100.75, UTC
+    ).isoformat()
+    matched_meta = response(
+        103, 104, {"generated_at": outlook_response["data"]["generated_at"]}
+    )
+    assert "terminal_space_status" not in timing(outlook_response, matched_meta, None)
+    for receipt, status in (
+        (99.5, "received"),
+        (None, "poll_failed"),
+        (100.8, "invalid_clock"),
+        (True, "invalid_clock"),
+    ):
+        outlook_response["data"]["terminal_space_received_at"] = receipt
+        row = timing(outlook_response, matched_meta, None)
+        assert row["terminal_space_status"] == status
+        if status == "received":
+            assert row["terminal_space_to_generation_seconds"] == 1.25
+        else:
+            assert "terminal_space_to_generation_seconds" not in row
+    outlook_response["data"].update(terminal_space_received_at=99.5)
+    del outlook_response["data"]["generated_at"]
+    row = timing(outlook_response, matched_meta, None)
+    assert row["terminal_space_status"] == "invalid_clock"

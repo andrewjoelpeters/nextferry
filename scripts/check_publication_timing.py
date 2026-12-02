@@ -62,7 +62,9 @@ def timing(outlook, meta, previous):
     generated = epoch(payload.get("generated_at"))
     if generated is not None and int(generated) != issue:
         generated = None
-    if meta_clock is not None and int(meta_clock) != issue:
+    if meta_clock is not None and (
+        int(meta_clock) != issue or (generated is not None and meta_clock != generated)
+    ):
         meta_clock = None
     stored = epoch(outlook.get("uploaded_at"))
     etag = outlook.get("etag")
@@ -74,7 +76,7 @@ def timing(outlook, meta, previous):
         r2_uploaded_at=stored,
         interval=payload.get("interval"),
     )
-    if meta_clock is not None and generated in (None, meta_clock):
+    if meta_clock is not None:
         row["collector_sha"] = (meta["data"] or {}).get("release_sha")
 
     if previous is None:
@@ -83,9 +85,16 @@ def timing(outlook, meta, previous):
         status = "clock_regressed"
     elif issue == previous["issue"]:
         previous_etag = previous["etag"]
+        previous_generation = previous["outlook_generation"]
+        changed_generation = (
+            generated is not None
+            and previous_generation is not None
+            and generated != previous_generation
+        )
+        changed_etag = etag and previous_etag and etag != previous_etag
         status = (
             "same_second_replacement"
-            if etag and previous_etag and etag != previous_etag
+            if changed_generation or changed_etag
             else "repeated"
         )
     else:

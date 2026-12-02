@@ -33,7 +33,7 @@ def previous_space(previous, cutoff):
     return "unknown"
 
 
-def examples(db, lead, test_start):
+def examples(db, lead, test_start, *, include_issue=False):
     # Reconstruct training labels using only evidence received before testing.
     freeze = int(datetime.combine(test_start, datetime.min.time(), PT).timestamp())
     events = defaultdict(set)
@@ -113,7 +113,8 @@ def examples(db, lead, test_start):
                 if label is False and missing_count:
                     label = None
         day, key = features(a, scheduled, spaces, capacity)
-        yield (day, *key, trend, carryover, label)
+        row = (day, *key, trend, carryover, label)
+        yield (*row, issue) if include_issue else row
 
 
 def fit_counts(rows, train_end):

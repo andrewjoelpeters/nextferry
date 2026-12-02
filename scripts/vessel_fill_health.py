@@ -73,13 +73,14 @@ def ratio_bar(numerator, denominator, empty):
     )
 
 
-def false_room(group, policy):
+def room_results(group, policy):
     stats = group["policies"][policy]
-    return (
+    errors = (
         f"{stats['false_room']:,} / {stats['resolved_room']:,}"
         if stats["resolved_room"]
-        else "—"
+        else "No resolved calls"
     )
+    return f"{errors} · {stats['room_calls']:,} issued"
 
 
 def details(summary, heading, groups):
@@ -90,8 +91,8 @@ def details(summary, heading, groups):
                 group["coverage"].get("paired", 0),
                 group["resolved"],
                 group["saved_room_without_pair"],
-                false_room(group, "saved"),
-                false_room(group, "vessel_risk"),
+                room_results(group, "saved"),
+                room_results(group, "vessel_risk"),
             )
             if group is not None
             else ("—",) * 5
@@ -106,9 +107,10 @@ def details(summary, heading, groups):
         )
     return (
         f'<details class="fill-details"><summary>{summary}</summary>'
+        '<p class="fill-note">For each policy, false room / resolved room followed by total room calls issued.</p>'
         f'<div class="fill-detail-table"><table><thead><tr><th scope="col">{heading}</th>'
         '<th scope="col">Paired</th><th scope="col">Outcomes</th><th scope="col">Saved room without a pair</th>'
-        '<th scope="col">Saved false room</th><th scope="col">Vessel-aware false room</th></tr></thead>'
+        '<th scope="col">Saved forecast</th><th scope="col">Vessel-aware</th></tr></thead>'
         f"<tbody>{''.join(rows)}</tbody></table></div></details>"
     )
 
@@ -131,10 +133,6 @@ def vessel_fill_section(report, days):
         warnings.append(f"No paired vessel-aware fill forecasts on {last}.")
     elif not latest["resolved"]:
         warnings.append(f"No resolved vessel-aware fill outcomes on {last}.")
-    if latest.get("saved_room_without_pair"):
-        warnings.append(
-            f"Saved room calls lack vessel-aware pairs on {last} ({latest['saved_room_without_pair']:,})."
-        )
 
     total = report["total"]
     pairs = total["coverage"].get("paired", 0)
@@ -178,8 +176,16 @@ def vessel_fill_section(report, days):
         ((label, report["by_direction"].get(key)) for key, label in DIRECTIONS.items()),
     )
     gap = total["saved_room_without_pair"]
-    warning = f'<p class="fill-note">Saved room calls without a matching shadow score · {gap:,}</p>'
+    pairing_note = (
+        f'<p class="fill-note">Saved room calls without a matching shadow score · {gap:,}. '
+        "Some saved calls fall outside the shadow model’s eligibility rules.</p>"
+    )
+    sample_note = (
+        '<p class="fill-note">Policies may offer room on different sailings. '
+        "Only calls with known outcomes enter their false-room rates. "
+        "The export’s exact outlook retention limits the days available for pairing.</p>"
+    )
     return (
-        f'{heading}<p class="fill-note">{subtitle}</p>{comparison}{warning}{daily}{directions}</div>',
+        f'{heading}<p class="fill-note">{subtitle}</p>{comparison}{sample_note}{pairing_note}{daily}{directions}</div>',
         warnings,
     )

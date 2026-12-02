@@ -30,4 +30,4 @@ uv run python -m scripts.forecast_health /path/to/backtests \
   --output /tmp/forecast-health.html
 ```
 
-The panel shows how often each policy offers room among paired forecasts and how often those room calls were wrong among outcomes that resolved. Open the daily and direction details to see the underlying counts. The display covers 28 days, with evidence limited to the forecast issues still in the export. With `--check`, no pairs, no resolved outcomes, or saved room calls without a matching shadow score on the latest requested day also trigger a readiness failure.
+The panel shows how often each policy offers room among paired forecasts and how often those room calls were wrong among outcomes that resolved. Open the daily and direction details to see the underlying counts. The display covers 28 days, with evidence limited to the forecast issues still in the export. With `--check`, a latest day with no pairs or no resolved outcomes triggers a readiness failure. The saved calls without a pair include calls outside shadow eligibility, so use that count to understand coverage.

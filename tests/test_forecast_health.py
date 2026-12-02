@@ -262,11 +262,20 @@ def test_vessel_fill_health_renders_real_paired_counts_and_direction_details(
     issue = scheduled - 960
     initial = row(issue, scheduled, 20)
     later = scheduled - 10
+    unpaired = scheduled + 1800
+    unpaired_issue = unpaired - 1259
     with closing(get_connection()) as db, db:
         archive(db, issue + 0.2, [initial], received=issue - 1)
         shadow(db, issue + 0.2, issue - 1, initial, 0.2)
         archive(db, later + 0.2, [row(later, scheduled, 0)], received=later - 1)
         departure(db, scheduled, scheduled + 60)
+        # The issue is in the decision window, but its receipt is too old for shadow.
+        archive(
+            db,
+            unpaired_issue + 0.2,
+            [row(unpaired_issue, unpaired, 20)],
+            received=unpaired_issue - 2,
+        )
     day = datetime.fromtimestamp(scheduled, PT).date()
     days = load_days(tmp_path, day)
 
@@ -278,6 +287,8 @@ def test_vessel_fill_health_renders_real_paired_counts_and_direction_details(
     assert "No resolved room calls" in html and "0 / 1" in html
     assert "Kingston → Edmonds" in html and "Daily pairing and outcomes" in html
     assert 'scope="row">Vessel-aware' in html
+    assert "1 / 1 · 1 issued" in html and "No resolved calls · 0 issued" in html
+    assert "Saved room calls without a matching shadow score · 1" in html
     assert not any("vessel-aware" in warning for warning in warnings)
 
 
@@ -310,5 +321,4 @@ def test_vessel_fill_latest_pair_gap_warns_and_no_data_stays_missing(
         "No paired vessel-aware fill forecasts on 2026-12-01" in warning
         for warning in warnings
     )
-    assert any("Saved room calls lack vessel-aware pairs" in w for w in warnings)
     assert 'class="fill-comparison"' not in html

@@ -15,14 +15,18 @@ from scripts.audit_position_disagreement_ais import exit_windows, read_tracks
 from scripts.compare_departure_history import read_exports, usable_clock, vessel_key
 
 
-def epoch(value):
+def epoch(value, *, assume_pacific=False):
     if not value:
         return None
     try:
         clock = datetime.fromisoformat(value)
     except (TypeError, ValueError):
         return None
-    return clock.timestamp() if clock.utcoffset() is not None else None
+    if clock.utcoffset() is not None:
+        return clock.timestamp()
+    if assume_pacific and usable_clock(clock):
+        return clock.replace(tzinfo=PT).timestamp()
+    return None
 
 
 def export_minute(scheduled, clock):
@@ -54,22 +58,30 @@ def near_one_terminal(track, start, end):
 
 
 def audit(db, exports, tracks, vessel, start, end, other_vessel=None):
-    by_slot, exclusions = read_exports(exports, vessel, start.date(), end.date())
+    by_slot, exclusions = read_exports(
+        exports,
+        vessel,
+        start.date() - timedelta(days=1),
+        end.date() + timedelta(days=1),
+    )
     start_at, end_at = start.timestamp(), end.timestamp()
     outcomes = defaultdict(set)
+    unresolved = defaultdict(set)
     for a, b, scheduled, name, actual in db.execute(
         """SELECT departing_terminal_id,arriving_terminal_id,scheduled_departure,vessel_name,actual_departure
            FROM sailing_events WHERE unixepoch(scheduled_departure) BETWEEN ? AND ?""",
-        (start_at - 1, end_at + 1),
+        (start_at - 9 * 3600, end_at + 9 * 3600),
     ):
-        stamp = epoch(scheduled)
-        if (
-            stamp is not None
-            and start_at <= stamp < end_at
-            and name
-            and (actual_at := epoch(actual)) is not None
-        ):
-            outcomes[a, b, stamp].add((name, actual_at))
+        confirmed_scheduled = epoch(scheduled)
+        stamp = epoch(scheduled, assume_pacific=True)
+        if stamp is None or not start_at <= stamp < end_at:
+            continue
+        slot = a, b, stamp
+        actual_at = epoch(actual)
+        if confirmed_scheduled is None or not name or actual_at is None:
+            unresolved[slot].add((name, scheduled, actual))
+        else:
+            outcomes[slot].add((name, actual_at))
     docked = defaultdict(lambda: defaultdict(list))
     for a, b, scheduled, name, collected in db.execute(
         """SELECT departing_terminal_id,arriving_terminal_id,scheduled_departure,vessel_name,collected_at
@@ -90,19 +102,35 @@ def audit(db, exports, tracks, vessel, start, end, other_vessel=None):
     rows = []
     track = tracks.get(vessel.upper(), ())
     other_track = tracks.get(other_vessel.upper(), ()) if other_vessel else ()
-    for (direction, wall), minutes in sorted(
-        by_slot.items(), key=lambda entry: entry[0][1]
+    claimants = defaultdict(set)
+    matched = {}
+    for (direction, wall), minutes in by_slot.items():
+        slot = *direction, wall.replace(tzinfo=PT).timestamp()
+        candidates = {export_minute(wall, clock) for clock in minutes} - {None}
+        windows = sorted(
+            {
+                span
+                for actual in candidates
+                for span in exit_windows(track, *direction, actual - 180, actual + 300)
+            }
+        )
+        actual = (
+            next(iter(candidates)) if len(minutes) == len(candidates) == 1 else None
+        )
+        matched[slot] = actual, windows
+        for span in windows:
+            claimants[direction, span].add(slot)
+    for slot, (actual, windows) in sorted(
+        matched.items(), key=lambda entry: entry[0][2]
     ):
-        scheduled = wall.replace(tzinfo=PT).timestamp()
+        direction, scheduled = slot[:2], slot[2]
         if not start_at <= scheduled < end_at:
             continue
-        slot = *direction, scheduled
         recorded = outcomes[slot]
-        actual = export_minute(wall, next(iter(minutes))) if len(minutes) == 1 else None
-        windows = (
-            exit_windows(track, *direction, actual - 180, actual + 300)
-            if actual is not None
-            else []
+        missing_index = not recorded and not unresolved[slot]
+        shared_crossing = any(len(claimants[direction, span]) > 1 for span in windows)
+        unique_crossing = (
+            actual is not None and len(windows) == 1 and not shared_crossing
         )
         witnesses = {}
         for name, receipts in docked[slot].items():
@@ -115,10 +143,12 @@ def audit(db, exports, tracks, vessel, start, end, other_vessel=None):
                 witnesses[name] = max(before_reported_minute)
         alternative = any(vessel_key(name) != vessel_key(vessel) for name in witnesses)
         counts["export_rows"] += 1
-        counts["no_indexed_outcome"] += not recorded
-        counts["unique_crossing"] += len(windows) == 1
+        counts["no_indexed_row"] += missing_index
+        counts["indexed_unresolved_slot"] += bool(unresolved[slot])
+        counts["unique_crossing"] += unique_crossing
+        counts["shared_crossing"] += shared_crossing
         counts["missing_index_with_unique_crossing"] += (
-            not recorded and len(windows) == 1
+            missing_index and unique_crossing
         )
         counts["different_docked_vessel"] += alternative
         rows.append(
@@ -127,11 +157,13 @@ def audit(db, exports, tracks, vessel, start, end, other_vessel=None):
                 direction=direction,
                 export_departure_minute=actual,
                 indexed_outcomes=sorted(recorded),
+                indexed_unresolved_rows=len(unresolved[slot]),
+                shared_crossing=shared_crossing,
                 docked_reports_before_export_minute=witnesses,
                 crossing_windows=windows,
                 other_vessel_near_terminal_during_crossing=(
                     near_one_terminal(other_track, windows[0][0], windows[0][2])
-                    if len(windows) == 1
+                    if unique_crossing
                     else None
                 ),
             )

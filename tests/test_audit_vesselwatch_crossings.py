@@ -47,6 +47,31 @@ def test_audit_keeps_motion_and_live_assignment_as_separate_evidence(tmp_path):
         result = audit(
             db, [watch], tracks, "Spokane", start, start.replace(hour=23), "Puyallup"
         )
+        for name, schedule_clock, actual_clock in (
+            ("Spokane", scheduled.replace(tzinfo=None).isoformat(), actual.isoformat()),
+            ("Spokane", scheduled.isoformat(), actual.replace(tzinfo=None).isoformat()),
+            (None, scheduled.isoformat(), actual.isoformat()),
+        ):
+            db.execute(
+                "INSERT INTO sailing_events VALUES (12,8,?,?,?)",
+                (schedule_clock, name, actual_clock),
+            )
+            ambiguous = audit(
+                db, [watch], tracks, "Spokane", start, start.replace(hour=23)
+            )
+            assert ambiguous["counts"]["indexed_unresolved_slot"] == 1
+            assert ambiguous["counts"]["no_indexed_row"] == 0
+            assert ambiguous["counts"]["missing_index_with_unique_crossing"] == 0
+            db.execute("DELETE FROM sailing_events")
+
+        watch.write_text(
+            watch.read_text() + "Spokane,Kingston,Edmonds,21:29,22:18,11/25/2025\n"
+        )
+        competing = audit(db, [watch], tracks, "Spokane", start, start.replace(hour=23))
+        assert competing["counts"]["export_rows"] == 1
+        assert competing["counts"]["shared_crossing"] == 1
+        assert competing["counts"]["unique_crossing"] == 0
+
     assert result["counts"]["missing_index_with_unique_crossing"] == 1
     assert result["counts"]["different_docked_vessel"] == 1
     [record] = result["rows"]

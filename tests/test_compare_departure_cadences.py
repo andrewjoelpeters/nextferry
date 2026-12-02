@@ -91,7 +91,7 @@ def test_aligned_comparison_keeps_missing_and_outside_assignments_visible():
                 at_dock, latitude, longitude, in_service
             );
             CREATE TABLE sailing_events (
-                vessel_id, departing_terminal_id, arriving_terminal_id,
+                vessel_id, vessel_name, departing_terminal_id, arriving_terminal_id,
                 scheduled_departure, actual_departure
             );
         """)
@@ -118,7 +118,7 @@ def test_aligned_comparison_keeps_missing_and_outside_assignments_visible():
             ],
         )
         db.executemany(
-            "INSERT INTO sailing_events VALUES (?,7,3,?,?)",
+            "INSERT INTO sailing_events VALUES (?,'Tacoma',7,3,?,?)",
             [
                 (boat, iso(slot), iso(actual))
                 for boat, slot, actual in [
@@ -131,7 +131,13 @@ def test_aligned_comparison_keeps_missing_and_outside_assignments_visible():
                 ]
             ],
         )
-        result = compare(db, 0, 1300)
+        departures = []
+        result = compare(db, 0, 1300, departures=departures)
+        assert departures == [
+            ((7, 3, 390.0), "Tacoma", (370, 440), (220, 520)),
+            ((7, 3, 790.0), "Tacoma", (740, 830), None),
+            ((7, 3, 890.0), "Tacoma", None, None),
+        ]
         assert result["cohort"] == {
             "indexed_assignments": 5,
             "outside_shared_window": 1,

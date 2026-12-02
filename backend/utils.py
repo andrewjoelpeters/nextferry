@@ -34,8 +34,7 @@ def format_time_until(
     if scheduled_time.tzinfo is None:
         scheduled_time = scheduled_time.replace(tzinfo=ZoneInfo("America/Los_Angeles"))
 
-    time_diff = scheduled_time - now
-    minutes_until = int(time_diff.total_seconds() / 60)
+    minutes_until = int((scheduled_time.timestamp() - now.timestamp()) / 60)
 
     if departed:
         minutes_ago = abs(minutes_until)

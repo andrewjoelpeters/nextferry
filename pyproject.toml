@@ -74,3 +74,6 @@ ignore_errors = true
 
 [tool.setuptools.packages.find]
 where = ["."]
+
+[tool.setuptools.package-data]
+backend = ["fill_risk_counts.json"]

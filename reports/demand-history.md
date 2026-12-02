@@ -23,15 +23,15 @@ For reproduction, run `uv run python -m scripts.benchmark_demand_history /path/t
 
 ## Does the previous sailing help?
 
-I tested whether a recent count for the preceding observed scheduled slot in the same direction helps forecast zero on the next sailing. The preceding slot must be scheduled within 90 minutes before cutoff. Select the closest preceding slot that had been observed by cutoff. Its latest receipt by cutoff must be at most 45 minutes old and unambiguous. A zero or positive count adds one step to the same smoothed capacity-and-calendar model. With unavailable evidence the model uses the calendar forecast. The experiment reuses the earlier training and evaluation blocks, which have already been inspected during development.
+I tested whether a recent count for the preceding observed scheduled slot in the same direction helps forecast zero on the next sailing. The preceding slot must be scheduled within 90 minutes before cutoff. Select the closest preceding slot that had been observed by issue time. Its latest receipt by issue time must be at most 45 minutes old and unambiguous. Issue time is the space poll used for the target sailing. It can fall up to six minutes before the nominal cutoff. A zero or positive count adds one step to the same smoothed capacity-and-calendar model. With unavailable evidence the model uses the calendar forecast. The experiment reuses the earlier training and evaluation blocks, which have already been inspected during development.
 
 | Archive | Lead | Resolved | Calendar Brier score | With previous sailing |
 |---|---:|---:|---:|---:|
-| Winter | 5 min | 1,416 | .02128 | .02081 |
-| Winter | 15 min | 1,444 | .03326 | .03210 |
+| Winter | 5 min | 1,416 | .02128 | .02086 |
+| Winter | 15 min | 1,444 | .03326 | .03209 |
 | Winter | 30 min | 1,435 | .05108 | .04845 |
-| Summer | 5 min | 215 | .04330 | .04311 |
-| Summer | 15 min | 258 | .05953 | .05907 |
+| Summer | 5 min | 215 | .04330 | .04303 |
+| Summer | 15 min | 258 | .05953 | .05954 |
 | Summer | 30 min | 294 | .09038 | .08559 |
 
 At 30 minutes, mean squared probability error improved by about 5% in each archive. Calibration still shifted between seasons. In summer, the 30 predictions between 40% and 60% averaged 52.3%, and 66.7% of the resolved outcomes reported zero.
@@ -39,3 +39,11 @@ At 30 minutes, mean squared probability error improved by about 5% in each archi
 At five minutes, I also tested flagging a categorical “room likely” when either probability model assigned at least 20% risk of zero. In winter the calendar model flagged 190 of 4,880 calls, of which 48 resolved and 19 later reported zero. The previous-sailing model flagged 185 calls, of which 45 resolved and 19 reported zero. In summer both models flagged four later zeros among seven resolved warnings. These are counts on the same retrospective samples. Equal counts can include different sailings, and the unresolved warnings limit the comparison. The rule has little coverage at 15 or 30 minutes because the trend rarely issues “room likely” that early on this archive.
 
 This supports testing the preceding count as a forecast input. A previous sailing's reported zero can reflect deck allocation and demand. It leaves the size of any road queue unknown. Keep the warning comparison offline until new, prospectively scored cases establish that it helps drivers.
+
+## Collect comparable forecasts on new trips
+
+The collector saves a paired probability for fresh, positive space reports received 30–36 minutes before schedule. Both models see the same capacity bin and calendar features. The second model also sees the latest known count on a recent earlier slot of the same direction when available. It uses only observations from issue time or earlier. With no valid previous count the two probabilities are equal. Neither probability is used on the rider board.
+
+The frozen 30-minute model uses the same pre-embargo training rows as the benchmark. Regenerate `backend/fill_risk_counts.json` by adding `--write-model backend/fill_risk_counts.json` to the winter benchmark command. The collector derives the preceding count from its persisted outlook rows. The offline experiment derives this input from the raw public space archive, so availability can differ between the two. Keep track of this difference when evaluating fresh paired forecasts.
+
+The collector writes the `fill_risk_shadow` rows separately from published outlook history. The table keys both probabilities to the same assignment, forecast receipt and model version. The next evaluation should join them to later observed zero or continuously observed space, keeping unresolved outcomes visible.

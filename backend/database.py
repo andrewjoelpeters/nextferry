@@ -51,6 +51,13 @@ def init_db():
                 PRIMARY KEY(origin,destination,scheduled,vessel,observed)
             ) WITHOUT ROWID;
 
+            CREATE TABLE IF NOT EXISTS fill_risk_shadow (
+                origin INTEGER, destination INTEGER, scheduled INTEGER, vessel TEXT,
+                observed INTEGER, baseline REAL NOT NULL, candidate REAL NOT NULL,
+                preceding TEXT NOT NULL, version TEXT NOT NULL,
+                PRIMARY KEY(origin,destination,scheduled,vessel,observed,version)
+            ) WITHOUT ROWID;
+
             CREATE TABLE IF NOT EXISTS drive_on_history (
                 origin INTEGER, destination INTEGER, scheduled INTEGER, vessel TEXT,
                 observed INTEGER, departure INTEGER, remaining INTEGER, capacity INTEGER,

@@ -11,6 +11,7 @@ from pathlib import Path
 
 from backend.drive_on import forecast, outcome
 from backend.drive_on_evaluation import PAIRS
+from backend.fill_risk_shadow import VERSION, features, probabilities
 from backend.replay import PT
 
 
@@ -56,20 +57,21 @@ def examples(db, lead, test_start):
             (stamp, set(r[4:] for r in rows))
             for stamp, rows in groupby(group, key=lambda r: r[3])
         ]
+        past = [(t, rows) for t, rows in frames if t <= cutoff]
+        issue = past[-1][0] if past else cutoff
         preceding = previous[a, b]
-        while preceding and preceding[0][0] < cutoff - 90 * 60:
+        while preceding and preceding[0][0] < cutoff - 90 * 60 - 360:
             preceding.popleft()
         last_visible = next(
             (
                 slot
                 for slot in reversed(preceding)
-                if slot[0] < cutoff and slot[1][0][0] <= cutoff
+                if slot[0] < issue and slot[1][0][0] <= issue
             ),
             None,
         )
-        carryover = previous_space(last_visible, cutoff)
+        carryover = previous_space(last_visible, issue)
         preceding.append((scheduled, frames))
-        past = [(t, rows) for t, rows in frames if t <= cutoff]
         if not past:
             continue
         stamp, rows = past[-1]
@@ -110,24 +112,32 @@ def examples(db, lead, test_start):
                 label, _ = outcome(future, stamp, actual)
                 if label is False and missing_count:
                     label = None
-        local = datetime.fromtimestamp(scheduled, PT)
-        day = (local - timedelta(hours=3)).date()
-        yield (
-            day,
-            a,
-            min(9, 10 * spaces // capacity),
-            day.weekday() >= 5,
-            local.hour // 3,
-            trend,
-            carryover,
-            label,
-        )
+        day, key = features(a, scheduled, spaces, capacity)
+        yield (day, *key, trend, carryover, label)
+
+
+def fit_counts(rows, train_end):
+    counts = defaultdict(Counter)
+    for day, origin, room, weekend, period, trend, carryover, label in rows:
+        if day >= train_end or label is None:
+            continue
+        calendar = (origin, room, weekend, period)
+        for key in (
+            (),
+            calendar[:1],
+            calendar[:2],
+            calendar,
+            (origin, trend),
+            (*calendar, carryover),
+        ):
+            counts[key][label] += 1
+    return {key: (values[True], values.total()) for key, values in counts.items()}
 
 
 def benchmark(rows, test_start, test_rows=None):
     # A full service week between historical examples and test predictions.
     train_end = test_start - timedelta(days=7)
-    counts = defaultdict(Counter)
+    counts = fit_counts(rows, train_end)
     sums = Counter()
     totals = Counter(
         available=0,
@@ -143,33 +153,21 @@ def benchmark(rows, test_start, test_rows=None):
     weeks = defaultdict(Counter)
     calibration = defaultdict(Counter)
     conditioned_calibration = defaultdict(Counter)
-    ordered = sorted(rows, key=lambda r: r[0])
-    if test_rows is not None:
-        ordered = [r for r in ordered if r[0] < train_end] + sorted(
-            (r for r in test_rows if r[0] >= test_start), key=lambda r: r[0]
-        )
-    for day, origin, room, weekend, period, trend, carryover, label in ordered:
-        keys = ((), (origin,), (origin, room), (origin, room, weekend, period))
-        trend_key = (origin, trend)
-        carryover_key = (*keys[-1], carryover)
-        if day < train_end and label is not None:
-            for key in (*keys, trend_key, carryover_key):
-                counts[key][label] += 1
-        elif day >= test_start:
+    for day, origin, room, weekend, period, trend, carryover, label in (
+        rows if test_rows is None else test_rows
+    ):
+        if day >= test_start:
             totals["available"] += 1
 
             def smoothed(key, prior):
-                bucket = counts[key]
-                return (bucket[True] + 20 * prior) / (bucket.total() + 20)
+                zero, total = counts.get(key, (0, 0))
+                return (zero + 20 * prior) / (total + 20)
 
             overall = smoothed((), 0.5)
             direction = smoothed((origin,), overall)
             capacity = smoothed((origin, room), direction)
-            probability = smoothed((origin, room, weekend, period), capacity)
-            conditioned = (
-                smoothed(carryover_key, probability)
-                if carryover != "unknown"
-                else probability
+            probability, conditioned = probabilities(
+                counts, (origin, room, weekend, period), carryover
             )
             if trend == "space":
                 totals["room_calls"] += 1
@@ -193,7 +191,7 @@ def benchmark(rows, test_start, test_rows=None):
                 capacity=capacity,
                 calendar=probability,
                 previous_sailing=conditioned,
-                trend=smoothed(trend_key, direction),
+                trend=smoothed((origin, trend), direction),
             )
             for name, predicted in rates.items():
                 sums[name] += (predicted - label) ** 2
@@ -208,7 +206,7 @@ def benchmark(rows, test_start, test_rows=None):
             week = weeks[day - timedelta(days=day.weekday())]
             week["gain"] += (capacity - label) ** 2 - (probability - label) ** 2
             week["n"] += 1
-    if not counts[()].total():
+    if not counts.get(()):
         raise ValueError("No resolved training labels before the embargo")
 
     def reliability(bands):
@@ -223,7 +221,7 @@ def benchmark(rows, test_start, test_rows=None):
         ]
 
     return dict(
-        training_labels=counts[()].total(),
+        training_labels=counts[()][1],
         **totals,
         brier={k: round(v / totals["resolved"], 5) for k, v in sums.items()},
         calendar_winning_weeks=sum(w["gain"] > 0 for w in weeks.values()),
@@ -245,12 +243,34 @@ if __name__ == "__main__":
         type=Path,
         help="Score this separate archive with the same pre-cutoff training labels",
     )
+    parser.add_argument(
+        "--write-model", type=Path, help="Export the pre-embargo 30-minute model counts"
+    )
     args = parser.parse_args()
     with closing(
         sqlite3.connect(args.index.resolve().as_uri() + "?mode=ro", uri=True)
     ) as db:
         for lead in (5, 15, 30):
             train = list(examples(db, lead, args.test_start))
+            if lead == 30 and args.write_model:
+                end = args.test_start - timedelta(days=7)
+                counts = fit_counts(train, end)
+                args.write_model.write_text(
+                    json.dumps(
+                        dict(
+                            version=VERSION,
+                            train_end=end.isoformat(),
+                            counts=[
+                                [key, zero, total]
+                                for key, (zero, total) in sorted(
+                                    counts.items(), key=lambda item: repr(item[0])
+                                )
+                            ],
+                        ),
+                        separators=(",", ":"),
+                    )
+                    + "\n"
+                )
             test = None
             if args.test_index:
                 with closing(

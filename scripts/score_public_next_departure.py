@@ -401,6 +401,19 @@ def paired_replays(reference, candidate, raw_polls):
     return streams
 
 
+def pair_capture(reference, candidate, inputs):
+    if len(inputs) < 2 or "schedule_receipts" not in inputs[0]:
+        raise ValueError("Expected a clocked WSF capture with schedule receipts")
+    raw = inputs[1:]
+    reference, candidate = paired_replays(reference, candidate, raw)
+    timetable = wsf_timetable(
+        inputs[0]["schedule_receipts"],
+        reference[0]["fleet"]["started"],
+        reference[-1]["outlook"]["received"],
+    )
+    return reference, candidate, timetable, raw
+
+
 def read_ndjson(path):
     with path.open() as source:
         return [json.loads(line) for line in source if line.strip()]
@@ -423,19 +436,9 @@ def main():
     history = read_ndjson(args.wsf_history) if args.wsf_history else []
     candidate = timetable = None
     if args.candidate:
-        inputs = read_ndjson(args.wsf_inputs)
         try:
-            if len(inputs) < 2 or "schedule_receipts" not in inputs[0]:
-                raise ValueError(
-                    "Expected a clocked WSF capture with schedule receipts"
-                )
-            polls, candidate = paired_replays(
-                polls, read_ndjson(args.candidate), inputs[1:]
-            )
-            timetable = wsf_timetable(
-                inputs[0]["schedule_receipts"],
-                polls[0]["fleet"]["started"],
-                polls[-1]["outlook"]["received"],
+            polls, candidate, timetable, _ = pair_capture(
+                polls, read_ndjson(args.candidate), read_ndjson(args.wsf_inputs)
             )
         except (KeyError, TypeError, ValueError) as error:
             parser.error(str(error))

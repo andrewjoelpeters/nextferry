@@ -12,10 +12,12 @@ from urllib.request import urlopen
 
 # WSDOT TravelInfoCamerasWeather FeatureServer, Kingston SR 104 camera inventory.
 CAMERAS = {
-    "barber": "104vc02314",
-    "lindvog": "104vc02390",
-    "toll_booths": "104vc02466",
-    "terminal": "104vc02465",
+    "barber": "https://images.wsdot.wa.gov/orflow/104vc02314.jpg",
+    "lindvog": "https://images.wsdot.wa.gov/orflow/104vc02390.jpg",
+    "toll_booths": "https://images.wsdot.wa.gov/orflow/104vc02466.jpg",
+    "terminal": "https://images.wsdot.wa.gov/orflow/104vc02465.jpg",
+    "ferry_sign_east": "https://images.wsdot.wa.gov/wsf/kingston/fse/fse.jpg",
+    "ferry_sign_west": "https://images.wsdot.wa.gov/wsf/kingston/fsw/fsw.jpg",
 }
 # Observed WSDOT "image is currently unavailable" JPEG, returned with HTTP 200.
 UNAVAILABLE_FRAME = "4ec5b923ec73aa4452364598e206cc7f32f665d7a9c28b0903e0d74c9c8a2bc1"
@@ -26,8 +28,7 @@ logger = logging.getLogger(__name__)
 
 
 def fetch_frame(camera):
-    url = f"https://images.wsdot.wa.gov/orflow/{CAMERAS[camera]}.jpg"
-    with urlopen(url, timeout=8) as response:
+    with urlopen(CAMERAS[camera], timeout=8) as response:
         frame = response.read(MAX_FRAME_BYTES + 1)
     if len(frame) > MAX_FRAME_BYTES:
         raise ValueError("oversized camera image")

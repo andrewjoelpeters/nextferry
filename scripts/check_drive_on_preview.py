@@ -32,13 +32,16 @@ def main():
             page.select_option("#replay", scenario)
             expect(page.locator("#rows " + selector).first).to_contain_text(label)
         page.select_option("#replay", "Little room for delay")
-        expect(page.locator("#rows details[open] .projection").first).to_contain_text(
-            "If delayed: full"
+        timing = page.locator("#rows details[open] .space-times").first
+        expect(timing.locator(".space-time-departure")).to_contain_text("3:00 PM")
+        expect(timing.locator(".space-time-full")).to_contain_text(
+            "About 3 min after estimated departure"
         )
         page.select_option("#replay", "Late boat · archived observations")
         historical = page.locator("#rows details[open] .space-figure").first
         expect(historical).to_contain_text("1 reported")
         expect(historical).not_to_contain_text("1 left")
+        expect(historical.locator(".space-times")).to_have_count(0)
         for scenario in ("Cancelled", "Display suppressed"):
             page.select_option("#replay", scenario)
             expect(page.locator("#rows details")).to_have_count(0)
@@ -62,12 +65,42 @@ def main():
         page.select_option("#replay", "Filling quickly")
         figure = page.locator("#rows details[open] .space-figure").first
         expect(figure.get_by_role("img")).to_be_visible()
-        expect(figure.locator(".projection")).to_contain_text("Est. full")
+        expect(figure.locator(".projection")).to_have_text("Projected at recent rate")
         expect(figure).to_contain_text("2.4 spaces/min")
-        expect(figure).to_contain_text("Departure 3:00 PM")
+        expect(figure.locator(".space-time-departure")).to_contain_text("3:00 PM")
+        expect(figure.locator(".space-time-full")).to_contain_text(
+            "About 10 min before estimated departure"
+        )
         expect(figure).to_contain_text("before the tollbooth")
         if args.screenshot:
             page.screenshot(path=args.screenshot)
+        page.select_option("#replay", "Room likely")
+        expect(page.locator("#rows .space-time-departure").first).to_be_visible()
+        expect(page.locator("#rows .space-time-full")).to_have_count(0)
+        for seconds, label in [
+            (0, "At estimated departure"),
+            (25, "Less than 1 min after estimated departure"),
+        ]:
+            result = page.evaluate(
+                """seconds => {
+                    const departure = Date.parse("2026-11-01T01:59:00-07:00") / 1000;
+                    const offset = departure - 300;
+                    return spaceHistoryChart({
+                        state: seconds ? "tight" : "filling", departure, fill: departure + seconds,
+                        points: [[offset - 300, 20], [offset, 10]]
+                    });
+                }""",
+                seconds,
+            )
+            assert label in result
+        fallen_back = page.evaluate("""() => {
+            const departure = Date.parse("2026-11-01T01:59:00-07:00") / 1000;
+            return spaceHistoryChart({
+                state: "tight", departure, fill: departure + 120,
+                points: [[departure - 600, 20], [departure - 300, 10]]
+            });
+        }""")
+        assert "1:59 AM PDT" in fallen_back and "1:01 AM PST" in fallen_back
         page.locator(".dates button").nth(2).click()
         expect(page.locator("#rows details")).to_have_count(0)
         page.select_option("#route", "8")

@@ -8,7 +8,7 @@ Twenty seeds across four directions, five initial delays, and two berth arrangem
 
 ### Around transitions
 
-The following counts use 6,348 event-adjacent probes. A poll can belong to both samples, so the fixed-grid and transition totals should be read independently.
+The following counts use 6,348 event-adjacent probes. Some poll times occur in both samples. Each runs from a fresh collector state using only observations on its own schedule, so the two totals should be read independently.
 
 | Berth arrangement and observed phase | Decisions with a next boat | Wrong next boat | More than ten minutes early |
 |---|---:|---:|---:|

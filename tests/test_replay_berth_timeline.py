@@ -1,5 +1,8 @@
+from backend import replay
 from backend.database import init_db
+from scripts import replay_berth_timeline
 from scripts.replay_berth_timeline import run_case, timeline
+from scripts.stress_route_forecasts import instant
 from tests.scenarios import _BI, _SEA
 
 
@@ -56,15 +59,27 @@ def test_collector_clears_completed_sailings_after_a_four_hour_hold(
         "backend.database.get_db_path", lambda: tmp_path / "forecast.db"
     )
     init_db()
-    trace = list(run_case(_SEA, _BI, "sea-bi", 240, True, 2))
-    independent = list(run_case(_SEA, _BI, "sea-bi", 240, False, 2))
+    observed = []
+    collect_once = replay_berth_timeline.collect_once
+
+    def record_poll(**kwargs):
+        observed.append((replay.current_time() - instant(0)).total_seconds() / 60)
+        return collect_once(**kwargs)
+
+    monkeypatch.setattr(replay_berth_timeline, "collect_once", record_poll)
+    trace = list(run_case(_SEA, _BI, "sea-bi", 240, True, 2, sample="fixed_grid"))
+    independent = list(
+        run_case(_SEA, _BI, "sea-bi", 240, False, 2, sample="fixed_grid")
+    )
+    grid = list(range(15, 301, 15))
+    assert observed == grid * 2
     assert trace[0]["expected"].keys() == {"A", "B"}
     assert trace[0]["first_on_board"] == independent[0]["first_on_board"]
     assert trace[0]["estimates"] == independent[0]["estimates"]
     assert (
-        [row["minute"] for row in trace if "fixed_grid" in row["samples"]]
-        == [row["minute"] for row in independent if "fixed_grid" in row["samples"]]
-        == list(range(15, 301, 15))
+        [row["minute"] for row in trace]
+        == [row["minute"] for row in independent]
+        == grid
     )
     assert next(row["phase"] for row in trace if row["minute"] == 120) == "berth_wait"
     assert (
@@ -72,9 +87,14 @@ def test_collector_clears_completed_sailings_after_a_four_hour_hold(
         == "return_arrived"
     )
     assert any(row["phase"] == "berth_wait" for row in trace)
+    edge = list(run_case(_SEA, _BI, "sea-bi", 240, True, 2, sample="transition"))
+    independent_edge = list(
+        run_case(_SEA, _BI, "sea-bi", 240, False, 2, sample="transition")
+    )
+    assert edge[0]["first_on_board"] == independent_edge[0]["first_on_board"]
+    assert edge[0]["estimates"] == independent_edge[0]["estimates"]
     assert any(
-        row["phase"] == "turnaround" and row["expected"].keys() == {"B"}
-        for row in trace
+        row["phase"] == "turnaround" and row["expected"].keys() == {"B"} for row in edge
     )
     assert trace[-1]["phase"] == "return_arrived"
     assert trace[-1]["expected"] == trace[-1]["estimates"] == {}

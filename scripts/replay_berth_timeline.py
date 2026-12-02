@@ -153,7 +153,7 @@ def timeline(origin, dest, route, delay, shared, seed):
         )
 
 
-def run_case(origin, dest, route, delay, shared, seed):
+def run_case(origin, dest, route, delay, shared, seed, *, sample):
     # Share one state cache across frames. Reset it before the next world.
     with (
         patch.object(next_sailings, "CACHED_DELAYS", {}),
@@ -166,6 +166,8 @@ def run_case(origin, dest, route, delay, shared, seed):
         for minute, phase, operations, scenario, samples in timeline(
             origin, dest, route, delay, shared, seed
         ):
+            if sample not in samples:
+                continue
             now = instant(minute)
             with (
                 patch.object(replay, "_replay_time", now),
@@ -202,7 +204,6 @@ def run_case(origin, dest, route, delay, shared, seed):
             yield dict(
                 minute=minute,
                 phase=phase,
-                samples=samples,
                 expected=expected,
                 estimates={
                     boat: (stamp - instant(0).timestamp()) / 60
@@ -228,13 +229,15 @@ def suite(seeds):
         for (origin, dest, route), delay, shared, seed in product(
             DIRECTIONS, DELAYS, (False, True), range(seeds)
         ):
-            for decision in run_case(origin, dest, route, delay, shared, seed):
-                key = (
-                    ("shared_berth" if shared else "independent_berths")
-                    + "/"
-                    + decision["phase"]
-                )
-                for sample in decision["samples"]:
+            for sample in totals:
+                for decision in run_case(
+                    origin, dest, route, delay, shared, seed, sample=sample
+                ):
+                    key = (
+                        ("shared_berth" if shared else "independent_berths")
+                        + "/"
+                        + decision["phase"]
+                    )
                     stats = totals[sample][key]
                     stats["decisions"] += 1
                     stats["next_available"] += bool(decision["expected"])

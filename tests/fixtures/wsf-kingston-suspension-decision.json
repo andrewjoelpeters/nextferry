@@ -1,0 +1,73 @@
+{
+  "windows": [
+    {
+      "incident": "crew-shortage-2026-10-05",
+      "origin": 8,
+      "destination": 12,
+      "last_allowed": "2026-10-05T07:10:00-07:00",
+      "end_exclusive": "2026-10-06T03:00:00-07:00",
+      "known_at": "2026-10-05T13:52:55.020Z",
+      "source": "https://bsky.app/profile/ferries.wsdot.wa.gov/post/3mx52timyg324"
+    },
+    {
+      "incident": "rail-closure-2026-10-06",
+      "origin": 12,
+      "destination": 8,
+      "last_allowed": "2026-10-06T18:10:00-07:00",
+      "end_exclusive": "2026-10-07T09:35:00-07:00",
+      "known_at": "2026-09-29T09:00:00-07:00",
+      "source": "https://content.govdelivery.com/accounts/WADOT/bulletins/42d0d60"
+    },
+    {
+      "incident": "rail-closure-2026-10-06",
+      "origin": 8,
+      "destination": 12,
+      "last_allowed": "2026-10-06T19:00:00-07:00",
+      "end_exclusive": "2026-10-07T10:20:00-07:00",
+      "known_at": "2026-09-29T09:00:00-07:00",
+      "source": "https://content.govdelivery.com/accounts/WADOT/bulletins/42d0d60"
+    }
+  ],
+  "slots": [
+    {
+      "origin": 8,
+      "destination": 12,
+      "scheduled": "2026-10-05T07:10:00-07:00"
+    },
+    {
+      "origin": 8,
+      "destination": 12,
+      "scheduled": "2026-10-05T07:55:00-07:00"
+    },
+    {
+      "origin": 12,
+      "destination": 8,
+      "scheduled": "2026-10-06T18:10:00-07:00"
+    },
+    {
+      "origin": 12,
+      "destination": 8,
+      "scheduled": "2026-10-06T19:00:00-07:00"
+    },
+    {
+      "origin": 12,
+      "destination": 8,
+      "scheduled": "2026-10-07T09:35:00-07:00"
+    },
+    {
+      "origin": 8,
+      "destination": 12,
+      "scheduled": "2026-10-06T19:00:00-07:00"
+    },
+    {
+      "origin": 8,
+      "destination": 12,
+      "scheduled": "2026-10-07T09:35:00-07:00"
+    },
+    {
+      "origin": 8,
+      "destination": 12,
+      "scheduled": "2026-10-07T10:20:00-07:00"
+    }
+  ]
+}

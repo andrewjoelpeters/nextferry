@@ -1,4 +1,5 @@
 import sqlite3
+from types import SimpleNamespace
 
 from backend import queue_cameras as cams
 
@@ -6,6 +7,9 @@ from backend import queue_cameras as cams
 def test_poll_history_keeps_missing_and_repeated_images(tmp_path, monkeypatch):
     path = tmp_path / "camera.db"
     now = 10000
+    monkeypatch.setattr(
+        cams.shutil, "disk_usage", lambda _: SimpleNamespace(free=cams.MIN_FREE_BYTES)
+    )
     monkeypatch.setattr(cams.time, "time", lambda: now)
     monkeypatch.setattr(cams, "CAMERAS", {"road": "road", "dock": "dock"})
 
@@ -31,8 +35,6 @@ def test_poll_history_keeps_missing_and_repeated_images(tmp_path, monkeypatch):
 
 
 def test_disk_reserve_suspends_collection_and_recovers(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-
     free = 1
     monkeypatch.setattr(cams.shutil, "disk_usage", lambda _: SimpleNamespace(free=free))
     monkeypatch.setattr(cams, "fetch_frame", lambda _: b"frame")
@@ -50,6 +52,9 @@ def test_official_outage_image_does_not_count_as_a_road_observation(
 ):
     import hashlib
 
+    monkeypatch.setattr(
+        cams.shutil, "disk_usage", lambda _: SimpleNamespace(free=cams.MIN_FREE_BYTES)
+    )
     monkeypatch.setattr(cams, "fetch_frame", lambda _: b"test outage card")
     monkeypatch.setattr(
         cams, "UNAVAILABLE_FRAME", hashlib.sha256(b"test outage card").hexdigest()

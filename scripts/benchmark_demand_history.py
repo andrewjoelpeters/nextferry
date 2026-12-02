@@ -3,7 +3,7 @@
 import argparse
 import json
 import sqlite3
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from contextlib import closing
 from datetime import date, datetime, timedelta
 from itertools import groupby
@@ -11,7 +11,26 @@ from pathlib import Path
 
 from backend.drive_on import forecast, outcome
 from backend.drive_on_evaluation import PAIRS
+from backend.fill_risk_shadow import VERSION, features, probabilities
 from backend.replay import PT
+
+
+def previous_space(previous, cutoff):
+    if previous is None:
+        return "unknown"
+    scheduled, frames = previous
+    if not 0 < cutoff - scheduled <= 90 * 60:
+        return "unknown"
+    for stamp, rows in reversed(frames):
+        if stamp > cutoff:
+            continue
+        if cutoff - stamp > 45 * 60 or len(rows) != 1:
+            break
+        vessel, count, capacity = next(iter(rows))
+        if vessel and count is not None and capacity and 0 <= count <= capacity:
+            return "zero" if count == 0 else "positive"
+        break
+    return "unknown"
 
 
 def examples(db, lead, test_start):
@@ -28,7 +47,8 @@ def examples(db, lead, test_start):
             events[origin, dest, scheduled, vessel].add(actual)
     records = db.execute("""SELECT departing_terminal_id,arriving_terminal_id,
         unixepoch(departure_time),unixepoch(collected_at),vessel_name,drive_up_space_count,max_space_count
-        FROM sailing_space_snapshots ORDER BY 1,2,3,4""")
+        FROM sailing_space_snapshots WHERE unixepoch(collected_at) IS NOT NULL ORDER BY 1,2,3,4""")
+    previous = defaultdict(deque)
     for (a, b, scheduled), group in groupby(records, key=lambda r: r[:3]):
         if scheduled is None or (a, b) not in PAIRS:
             continue
@@ -38,6 +58,20 @@ def examples(db, lead, test_start):
             for stamp, rows in groupby(group, key=lambda r: r[3])
         ]
         past = [(t, rows) for t, rows in frames if t <= cutoff]
+        issue = past[-1][0] if past else cutoff
+        preceding = previous[a, b]
+        while preceding and preceding[0][0] < cutoff - 90 * 60 - 360:
+            preceding.popleft()
+        last_visible = next(
+            (
+                slot
+                for slot in reversed(preceding)
+                if slot[0] < issue and slot[1][0][0] <= issue
+            ),
+            None,
+        )
+        carryover = previous_space(last_visible, issue)
+        preceding.append((scheduled, frames))
         if not past:
             continue
         stamp, rows = past[-1]
@@ -78,86 +112,125 @@ def examples(db, lead, test_start):
                 label, _ = outcome(future, stamp, actual)
                 if label is False and missing_count:
                     label = None
-        local = datetime.fromtimestamp(scheduled, PT)
-        day = (local - timedelta(hours=3)).date()
-        yield (
-            day,
-            a,
-            min(9, 10 * spaces // capacity),
-            day.weekday() >= 5,
-            local.hour // 3,
-            trend,
-            label,
-        )
+        day, key = features(a, scheduled, spaces, capacity)
+        yield (day, *key, trend, carryover, label)
+
+
+def fit_counts(rows, train_end):
+    counts = defaultdict(Counter)
+    for day, origin, room, weekend, period, trend, carryover, label in rows:
+        if day >= train_end or label is None:
+            continue
+        calendar = (origin, room, weekend, period)
+        for key in (
+            (),
+            calendar[:1],
+            calendar[:2],
+            calendar,
+            (origin, trend),
+            (*calendar, carryover),
+        ):
+            counts[key][label] += 1
+    return {key: (values[True], values.total()) for key, values in counts.items()}
 
 
 def benchmark(rows, test_start, test_rows=None):
     # A full service week between historical examples and test predictions.
     train_end = test_start - timedelta(days=7)
-    counts = defaultdict(Counter)
+    if test_rows is None:
+        rows = list(rows)
+    counts = fit_counts(rows, train_end)
     sums = Counter()
-    totals = Counter(available=0, resolved=0, reported_zero=0)
+    totals = Counter(
+        available=0,
+        resolved=0,
+        reported_zero=0,
+        room_calls=0,
+        previous_sailing_observed=0,
+    )
+    warnings = {
+        name: Counter(flagged=0, resolved=0, later_zero=0)
+        for name in ("calendar", "previous_sailing")
+    }
     weeks = defaultdict(Counter)
     calibration = defaultdict(Counter)
-    ordered = sorted(rows, key=lambda r: r[0])
-    if test_rows is not None:
-        ordered = [r for r in ordered if r[0] < train_end] + sorted(
-            (r for r in test_rows if r[0] >= test_start), key=lambda r: r[0]
-        )
-    for day, origin, room, weekend, period, trend, label in ordered:
-        keys = ((), (origin,), (origin, room), (origin, room, weekend, period))
-        trend_key = (origin, trend)
-        if day < train_end and label is not None:
-            for key in (*keys, trend_key):
-                counts[key][label] += 1
-        elif day >= test_start:
+    conditioned_calibration = defaultdict(Counter)
+    for day, origin, room, weekend, period, trend, carryover, label in (
+        rows if test_rows is None else test_rows
+    ):
+        if day >= test_start:
             totals["available"] += 1
-            if label is None:
-                continue
-            totals["resolved"] += 1
-            totals["reported_zero"] += int(label)
 
             def smoothed(key, prior):
-                bucket = counts[key]
-                return (bucket[True] + 20 * prior) / (bucket.total() + 20)
+                zero, total = counts.get(key, (0, 0))
+                return (zero + 20 * prior) / (total + 20)
 
             overall = smoothed((), 0.5)
             direction = smoothed((origin,), overall)
             capacity = smoothed((origin, room), direction)
-            probability = smoothed((origin, room, weekend, period), capacity)
+            probability, conditioned = probabilities(
+                counts, (origin, room, weekend, period), carryover
+            )
+            if trend == "space":
+                totals["room_calls"] += 1
+                for name, risk in [
+                    ("calendar", probability),
+                    ("previous_sailing", conditioned),
+                ]:
+                    if risk >= 0.20:
+                        warnings[name]["flagged"] += 1
+                        if label is not None:
+                            warnings[name]["resolved"] += 1
+                            warnings[name]["later_zero"] += int(label)
+            totals["previous_sailing_observed"] += carryover != "unknown"
+            if label is None:
+                continue
+            totals["resolved"] += 1
+            totals["reported_zero"] += int(label)
             rates = dict(
                 overall=overall,
                 direction=direction,
                 capacity=capacity,
                 calendar=probability,
-                trend=smoothed(trend_key, direction),
+                previous_sailing=conditioned,
+                trend=smoothed((origin, trend), direction),
             )
             for name, predicted in rates.items():
                 sums[name] += (predicted - label) ** 2
-            band = calibration[min(4, int(5 * probability))]
-            band["n"] += 1
-            band["forecast_sum"] += probability
-            band["observed"] += int(label)
+            for risk, bands in (
+                (probability, calibration),
+                (conditioned, conditioned_calibration),
+            ):
+                band = bands[min(4, int(5 * risk))]
+                band["n"] += 1
+                band["forecast_sum"] += risk
+                band["observed"] += int(label)
             week = weeks[day - timedelta(days=day.weekday())]
             week["gain"] += (capacity - label) ** 2 - (probability - label) ** 2
             week["n"] += 1
-    if not counts[()].total():
+    if not counts.get(()):
         raise ValueError("No resolved training labels before the embargo")
-    return dict(
-        training_labels=counts[()].total(),
-        **totals,
-        brier={k: round(v / totals["resolved"], 5) for k, v in sums.items()},
-        calendar_winning_weeks=sum(w["gain"] > 0 for w in weeks.values()),
-        scored_weeks=len(weeks),
-        calibration=[
+
+    def reliability(bands):
+        return [
             dict(
                 lower=k / 5,
                 n=v["n"],
                 forecast=round(v["forecast_sum"] / v["n"], 3),
                 observed=round(v["observed"] / v["n"], 3),
             )
-            for k, v in sorted(calibration.items())
-        ],
+            for k, v in sorted(bands.items())
+        ]
+
+    return dict(
+        training_labels=counts[()][1],
+        **totals,
+        brier={k: round(v / totals["resolved"], 5) for k, v in sums.items()},
+        calendar_winning_weeks=sum(w["gain"] > 0 for w in weeks.values()),
+        scored_weeks=len(weeks),
+        room_warnings={k: dict(v) for k, v in warnings.items()},
+        calibration=reliability(calibration),
+        previous_sailing_calibration=reliability(conditioned_calibration),
     )
 
 
@@ -172,12 +245,34 @@ if __name__ == "__main__":
         type=Path,
         help="Score this separate archive with the same pre-cutoff training labels",
     )
+    parser.add_argument(
+        "--write-model", type=Path, help="Export the pre-embargo 30-minute model counts"
+    )
     args = parser.parse_args()
     with closing(
         sqlite3.connect(args.index.resolve().as_uri() + "?mode=ro", uri=True)
     ) as db:
         for lead in (5, 15, 30):
             train = list(examples(db, lead, args.test_start))
+            if lead == 30 and args.write_model:
+                end = args.test_start - timedelta(days=7)
+                counts = fit_counts(train, end)
+                args.write_model.write_text(
+                    json.dumps(
+                        dict(
+                            version=VERSION,
+                            train_end=end.isoformat(),
+                            counts=[
+                                [key, zero, total]
+                                for key, (zero, total) in sorted(
+                                    counts.items(), key=lambda item: repr(item[0])
+                                )
+                            ],
+                        ),
+                        separators=(",", ":"),
+                    )
+                    + "\n"
+                )
             test = None
             if args.test_index:
                 with closing(

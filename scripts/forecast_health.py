@@ -6,8 +6,10 @@ import sqlite3
 from contextlib import closing
 from datetime import date, datetime, timedelta
 from html import escape
+from itertools import groupby
 from pathlib import Path
 
+from backend.queue_cameras import CAMERAS
 from backend.replay import PT
 from scripts.backtest_overdue_dock import prospective
 
@@ -39,7 +41,12 @@ def chart(days, key):
     path = []
     dots = []
     move = True
+    previous_scope = None
     for i, (day, value) in enumerate(zip(days, values, strict=True)):
+        scope = days[day].get(15, {}).get("score_scope", "assignment_history")
+        if scope != previous_scope:
+            move = True
+        previous_scope = scope
         if value is None:
             move = True
             continue
@@ -140,7 +147,92 @@ def load_shadow(path, days):
         return prospective(db, int(start.timestamp()), int(end.timestamp()))
 
 
-def render(days, shadow=None):
+def load_public_feeds(directory, day):
+    """Measure the archived observations available for one completed service day."""
+    start = datetime(day.year, day.month, day.day, 3, tzinfo=PT)
+    end = (start + timedelta(days=1)).timestamp()
+    start = start.timestamp()
+    series = {"WSF alert feed": []} | {
+        f"Camera · {name.replace('_', ' ')}": [] for name in CAMERAS
+    }
+
+    alerts = directory / "wsf-bulletins.db"
+    if alerts.is_file():
+        with closing(
+            sqlite3.connect(alerts.resolve().as_uri() + "?mode=ro", uri=True)
+        ) as db:
+            series["WSF alert feed"] = db.execute(
+                """SELECT received_ms / 1000.0, revision_ms FROM bulletin_polls
+                   WHERE received_ms >= ? AND received_ms < ?""",
+                (int(start * 1000), int(end * 1000)),
+            ).fetchall()
+    cameras = directory / "kingston-cameras.db"
+    if cameras.is_file():
+        with closing(
+            sqlite3.connect(cameras.resolve().as_uri() + "?mode=ro", uri=True)
+        ) as db:
+            for camera, stamp, digest in db.execute(
+                """SELECT camera, received_at, digest FROM camera_polls
+                   WHERE received_at >= ? AND received_at < ?""",
+                (start, end),
+            ):
+                label = f"Camera · {camera.replace('_', ' ')}"
+                if label in series:
+                    series[label].append((stamp, digest))
+
+    result = {}
+    for label, polls in series.items():
+        usable = sorted(
+            (stamp, revision) for stamp, revision in polls if revision is not None
+        )
+        times = [start, *(stamp for stamp, _ in usable), end]
+        repeated_minutes = None
+        if label != "WSF alert feed" and usable:
+            repeated_minutes = 0
+            for _, group in groupby(usable, key=lambda poll: poll[1]):
+                stamps = [stamp for stamp, _ in group]
+                repeated_minutes = max(repeated_minutes, (stamps[-1] - stamps[0]) / 60)
+        result[label] = dict(
+            polls=len(polls),
+            failures=len(polls) - len(usable),
+            distinct=len({revision for _, revision in usable}),
+            last_success=max((stamp for stamp, _ in usable), default=None),
+            repeated_minutes=repeated_minutes,
+            gap_minutes=max(b - a for a, b in zip(times, times[1:], strict=False)) / 60,
+        )
+    return result
+
+
+def public_feeds_section(feeds):
+    if feeds is None:
+        return ""
+    rows = []
+    for label, entry in feeds.items():
+        stamp = entry["last_success"]
+        last = (
+            datetime.fromtimestamp(stamp, PT).strftime("%I:%M:%S %p %Z")
+            if stamp is not None
+            else "—"
+        )
+        repeated = entry["repeated_minutes"]
+        repeat_text = f"{repeated:.1f}" if repeated is not None else "—"
+        rows.append(
+            f'<tr><th scope="row">{escape(label)}</th><td>{entry["polls"]}</td>'
+            f"<td>{entry['failures']}</td><td>{entry['distinct']}</td>"
+            f"<td>{last}</td><td>{entry['gap_minutes']:.1f}</td><td>{repeat_text}</td></tr>"
+        )
+    return (
+        "<h2>Public evidence for the latest service day</h2>"
+        "<p>A successful poll can repeat an alert list or camera image. The longest gap "
+        "between successful receipts includes the service-day boundaries. Matching image bytes show no change in the archived view.</p>"
+        '<div style="overflow-x:auto"><table><thead><tr><th>Feed</th><th>Polls</th><th>Unusable</th>'
+        "<th>Distinct revisions or images</th><th>Last successful receipt</th>"
+        "<th>Longest gap (min)</th><th>Same image (min)</th></tr></thead>"
+        f"<tbody>{''.join(rows)}</tbody></table></div>"
+    )
+
+
+def render(days, shadow=None, public_feeds=None):
     sources = {
         row.get("source", "unspecified")
         for leads in days.values()
@@ -151,6 +243,18 @@ def render(days, shadow=None):
     source = escape(next(iter(sources), "no reports"))
     last = max(days)
     alerts = []
+    for label, entry in (public_feeds or {}).items():
+        if not entry["polls"]:
+            alerts.append(f"{label}: no archived polls on {last}.")
+        # The overnight collector sleeps for ten minutes between cycles.
+        elif entry["gap_minutes"] > 15:
+            alerts.append(
+                f"{label}: {entry['gap_minutes']:.1f} minutes without a successful receipt on {last}."
+            )
+        if (entry["repeated_minutes"] or 0) >= 30:
+            alerts.append(
+                f"{label}: same image bytes received over {entry['repeated_minutes']:.1f} minutes on {last}."
+            )
     unassessed = []
     for lead in (5, 15, 30):
         row = days[last].get(lead)
@@ -176,6 +280,8 @@ def render(days, shadow=None):
         missing = required.difference(row)
         if row.get("source") == "published":
             for key in (
+                "departure_issued",
+                "departure_late_over_2",
                 "timetable_slots",
                 "timetable_issued",
                 "timetable_no_recent_publication",
@@ -215,17 +321,32 @@ def render(days, shadow=None):
         # Compare within lead only. This is a triage signal, not a significance test.
         for numerator, denominator, label in [
             ("false_reassurance", "predicted_space", "false room"),
-            ("departure_late_over_10", "departure_samples", "late departure misses"),
+            (
+                "departure_late_over_2",
+                "departure_samples",
+                "departure misses (>2 min)",
+            ),
+            (
+                "departure_late_over_10",
+                "departure_samples",
+                "departure misses (>10 min)",
+            ),
         ]:
             prior_rates = []
             for day, leads in days.items():
                 past = leads.get(lead, {})
-                if day < last and past.get(denominator, 0) >= 10 and numerator in past:
+                if (
+                    day < last
+                    and past.get(denominator, 0) >= 10
+                    and past.get(numerator) is not None
+                    and past.get("score_scope", "assignment_history")
+                    == row.get("score_scope", "assignment_history")
+                ):
                     prior_rates.append(past[numerator] / past[denominator])
             if (
                 len(prior_rates) >= 7
                 and row.get(denominator, 0) >= 10
-                and numerator in row
+                and row.get(numerator) is not None
             ):
                 current = row[numerator] / row[denominator]
                 if current > max(prior_rates):
@@ -255,6 +376,17 @@ def render(days, shadow=None):
                 cell("scored"),
                 f"{cell('conditional_scored')} / {cell('conditional_issued')}",
                 f"{cell('false_reassurance')} / {cell('predicted_space')}",
+                (
+                    "Latest outlook"
+                    if row.get("score_scope") == "latest_outlook"
+                    else "Assignment history"
+                    if row
+                    else "—"
+                ),
+                cell("outlook_missing_at_cutoff"),
+                cell("assignment_absent_from_outlook"),
+                f"{cell('departure_samples')} / {cell('departure_issued')}",
+                f"{cell('departure_late_over_2')} / {cell('departure_samples')}",
                 f"{cell('departure_late_over_10')} / {cell('departure_samples')}",
                 cell("departure_mae_minutes"),
                 f"{cell('fill_time_bracketed')} / {cell('fill_time_issued')}",
@@ -271,8 +403,9 @@ def render(days, shadow=None):
     <section>{"".join(chart(days, key) for key in METRICS)}</section>
     {("<details><summary>Comparisons with insufficient data</summary><ul>" + "".join(f"<li>{v}</li>" for v in unassessed) + "</ul></details>") if unassessed else ""}
     {shadow_section(shadow)}
-    <h2>Outcomes by lead time</h2><p>Timetable coverage counts a direction-minute when a dated schedule available at the cutoff listed service in that direction for the day. Gaps can hide sailings. Outlook calls use the collector generation clock. Late misses are predictions over ten minutes after actual departure. Dashes indicate missing measurements.</p>
-    <main><table><thead><tr>{"".join(f"<th>{v}</th>" for v in ["Service day", "Lead (min)", "Calls / timetable slots", "Timetable direction-minutes covered / possible", "Slots without recent outlook", "Slots absent from latest outlook", "Eligible", "Fill scored", "Conditional warnings resolved / issued", "False room / room", "Late misses / departures", "Departure MAE (min)", "Fill times bracketed / issued", "Median minimum fill error (min)", "Median observation interval (min)", "Fill estimates early / late"])}</tr></thead>
+    {public_feeds_section(public_feeds)}
+    <h2>Outcomes by lead time</h2><p>Timetable coverage counts a direction-minute when a dated schedule available at the cutoff listed service in that direction for the day. Gaps can hide sailings. Outlook calls use the collector generation clock. Departure misses count outlook estimates more than two or ten minutes after recorded departure. New daily reports score the latest complete outlook within six minutes of the cutoff, including timetable-based estimates. Earlier reports may use the latest row for an assignment. Resolved estimates have a matching departure outcome. Dashes indicate missing measurements.</p>
+    <main><table><thead><tr>{"".join(f"<th>{v}</th>" for v in ["Service day", "Lead (min)", "Calls / timetable slots", "Timetable direction-minutes covered / possible", "Slots without recent outlook", "Slots absent from latest outlook", "Eligible", "Fill scored", "Conditional warnings resolved / issued", "False room / room", "Scoring sample", "Assignments without a recent outlook", "Assignments absent from latest outlook", "Departure outcomes / estimates", "Over 2 min late / outcomes", "Over 10 min late / outcomes", "Departure MAE (min)", "Fill times bracketed / issued", "Median minimum fill error (min)", "Median observation interval (min)", "Fill estimates early / late"])}</tr></thead>
     <tbody>{"".join(rows)}</tbody></table></main></html>""",
         alerts,
     )
@@ -295,10 +428,17 @@ if __name__ == "__main__":
         type=Path,
         help="Collector SQLite export for matched overdue departure forecasts",
     )
+    parser.add_argument(
+        "--archives",
+        type=Path,
+        help="Directory containing the WSF bulletin and Kingston camera archives",
+    )
     args = parser.parse_args()
     days = load_days(args.directory, args.through)
     html, warnings = render(
-        days, load_shadow(args.shadow_db, days) if args.shadow_db else None
+        days,
+        load_shadow(args.shadow_db, days) if args.shadow_db else None,
+        load_public_feeds(args.archives, args.through) if args.archives else None,
     )
     args.output.write_text(html)
     print(json.dumps({"through": args.through.isoformat(), "warnings": warnings}))

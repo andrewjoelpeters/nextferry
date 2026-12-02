@@ -501,3 +501,53 @@ def test_drive_on_outlook_in_sailing_row():
     signal["vessel"] = "Different vessel"
     assert "Last report ·" not in render()
     assert "Current car space unknown" not in render()
+
+
+def test_cancelled_card_leaves_room_for_three_sailing_reminders(tmp_path, monkeypatch):
+    from contextlib import closing
+
+    from backend.collector import _templates
+    from backend.database import get_connection, init_db
+    from backend.drive_on import build_outlook
+    from tests.test_drive_on import _capacity_terminal
+
+    monkeypatch.setattr("backend.database.get_db_path", lambda: tmp_path / "ferry.db")
+    init_db()
+    sailings = [
+        _make_sailing(minutes, vessel)
+        for minutes, vessel in [
+            (10, "Cancelled first"),
+            (30, "First alternative"),
+            (50, "Second alternative"),
+            (190, "Cancelled later"),
+            (210, "Third alternative"),
+            (230, "Fourth alternative"),
+        ]
+    ]
+    route = _make_route(sailings)
+    terminals = [
+        _capacity_terminal(sailing, 0, cancelled=True)
+        for sailing in (sailings[0], sailings[3])
+    ]
+    now = int(datetime.now(PT).timestamp())
+    with closing(get_connection()) as db:
+        outlook = build_outlook(db, [route], terminals, now)
+    assert [row["vessel"] for row in outlook if row["state"] == "cancelled"] == [
+        "Cancelled first",
+        "Cancelled later",
+    ]
+    assert "Third alternative" not in {row["vessel"] for row in outlook}
+
+    routes = process_routes_for_display([route], outlook=outlook)
+    rows = routes[0]["schedules"][0]["sailings"]
+    assert [row["vessel_name"] for row in rows] == [
+        "Cancelled first",
+        "First alternative",
+        "Second alternative",
+        "Cancelled later",
+        "Third alternative",
+    ]
+    assert [row["cancelled"] for row in rows] == [True, False, False, True, False]
+    html = _templates.get_template("next_sailings_fragment.html").render(routes=routes)
+    assert html.count(">Cancelled</span>") == 2
+    assert html.count("openAlertPicker(this)") == 3

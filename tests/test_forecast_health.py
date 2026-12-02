@@ -41,6 +41,26 @@ def test_monitor_compares_costly_errors_only_at_matching_lead(tmp_path):
     assert len(alerts) == 1 and "15-minute false room rate 10.0%" in alerts[0]
     for leads in days.values():
         for row in leads.values():
+            row.update(departure_issued=14, departure_late_over_2=0)
+    days[last][15]["departure_late_over_2"] = 2
+    with_departure, warnings = render(days)
+    assert "<td>10 / 14</td><td>2 / 10</td><td>0 / 10</td>" in with_departure
+    assert any("15-minute departure misses (>2 min) rate 20.0%" in w for w in warnings)
+    assert not any(
+        w.startswith("5-minute departure misses (>2 min) rate") for w in warnings
+    )
+    days[last][15].update(
+        score_scope="latest_outlook",
+        outlook_missing_at_cutoff=3,
+        assignment_absent_from_outlook=4,
+    )
+    scoped, warnings = render(days)
+    assert "<td>Latest outlook</td><td>3</td><td>4</td>" in scoped
+    assert not any(
+        w.startswith("15-minute departure misses (>2 min) rate") for w in warnings
+    )
+    for leads in days.values():
+        for row in leads.values():
             row.update(
                 source="published",
                 timetable_slots=2,
@@ -62,6 +82,15 @@ def test_monitor_compares_costly_errors_only_at_matching_lead(tmp_path):
     days[last][5].update(fill_time_bracketed=1, fill_time_issued=1)
     _, incomplete = render(days)
     assert any("fill_time_median_bracket_minutes" in warning for warning in incomplete)
+    del days[last][15]["departure_issued"]
+    days[last][15]["departure_late_over_2"] = None
+    _, unavailable = render(days)
+    assert any(
+        "departure_issued, departure_late_over_2" in warning for warning in unavailable
+    )
+    assert not any(
+        "15-minute departure misses (>2 min) rate" in warning for warning in unavailable
+    )
 
 
 def test_incomplete_legacy_report_is_flagged(tmp_path):
@@ -141,3 +170,69 @@ def test_shadow_view_uses_matching_service_dates_and_resolved_polls(
     assert "Seattle → Bainbridge" in html and "Inbound dwell" in html
     assert "Already departed at issue" in html
     assert "No saved shadow forecasts" in shadow_section([])
+
+
+def test_public_evidence_distinguishes_poll_failures_and_repeated_observations(
+    tmp_path,
+):
+    import sqlite3
+    from contextlib import closing
+    from datetime import datetime
+
+    from backend.replay import PT
+    from scripts.forecast_health import load_public_feeds
+
+    day = date(2026, 10, 31)
+    start = int(datetime(2026, 10, 31, 3, tzinfo=PT).timestamp())
+    with closing(sqlite3.connect(tmp_path / "wsf-bulletins.db")) as db, db:
+        db.execute("CREATE TABLE bulletin_polls(received_ms, revision_ms)")
+        db.executemany(
+            "INSERT INTO bulletin_polls VALUES (?, ?)",
+            [
+                (start * 1000, 1),
+                ((start + 300) * 1000, 1),
+                ((start + 600) * 1000, None),
+                ((start + 90000) * 1000, 2),
+            ],
+        )
+    with closing(sqlite3.connect(tmp_path / "kingston-cameras.db")) as db, db:
+        db.execute("CREATE TABLE camera_polls(camera, received_at, digest)")
+        db.executemany(
+            "INSERT INTO camera_polls VALUES (?, ?, ?)",
+            [
+                ("lindvog", start + 10, "jpeg"),
+                ("lindvog", start + 310, "jpeg"),
+                ("barber", start + 12, None),
+                ("terminal", start - 1, "outside"),
+            ],
+        )
+        db.executemany(
+            "INSERT INTO camera_polls VALUES (?, ?, ?)",
+            [
+                ("toll_booths", stamp, "repeated")
+                for stamp in reversed(range(start, start + 90000, 300))
+            ],
+        )
+    feeds = load_public_feeds(tmp_path, day)
+    assert feeds["WSF alert feed"] == dict(
+        polls=3,
+        failures=1,
+        distinct=1,
+        last_success=start + 300,
+        repeated_minutes=None,
+        gap_minutes=1495,
+    )
+    assert feeds["Camera · lindvog"]["distinct"] == 1
+    assert feeds["Camera · toll booths"]["gap_minutes"] == 5
+    assert feeds["Camera · toll booths"]["repeated_minutes"] == 1495
+    assert feeds["Camera · barber"]["last_success"] is None
+    assert feeds["Camera · terminal"]["polls"] == 0
+    html, warnings = render(load_days(tmp_path, day), public_feeds=feeds)
+    assert "Distinct revisions or images" in html
+    assert "<td>5.0</td><td>1495.0</td>" in html
+    assert "Camera · terminal: no archived polls" in html
+    assert any("1495.0 minutes without a successful receipt" in w for w in warnings)
+    assert any("same image bytes received over 1495.0 minutes" in w for w in warnings)
+    feeds["WSF alert feed"]["gap_minutes"] = 10.01
+    _, warnings = render(load_days(tmp_path, day), public_feeds=feeds)
+    assert not any("WSF alert feed" in w for w in warnings)

@@ -39,6 +39,7 @@ from .database import extract_sailing_events, get_connection, get_db_path, init_
 from .display_processing import process_routes_for_display
 from .drive_on import build_outlook, record_outlook, save_replay
 from .drive_on_evaluation import daily_report
+from .fill_risk_shadow import record_fill_risk
 from .live_data import build_ferry_data
 from .next_sailings import get_next_sailings, get_vessels_with_delays
 from .queue_cameras import archive_cameras
@@ -458,6 +459,12 @@ def main(argv: list[str] | None = None) -> None:
                     outlook = artifacts["outlook.json"]
                     record_outlook(conn, outlook["sailings"])
                     save_replay(conn, "outlook", outlook["now"], outlook)
+                if not scenario_path:
+                    try:
+                        with closing(get_connection()) as conn, conn:
+                            record_fill_risk(conn, outlook["sailings"])
+                    except Exception:
+                        logger.exception("Drive-on probability shadow log failed")
             if history_written:
                 try:
                     extract_sailing_events()

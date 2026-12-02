@@ -108,7 +108,8 @@ def build_outlook(conn, routes, terminals, now):
                         availability = "reported" if count is not None else "withheld"
                     else:
                         availability = "reassigned"
-                if dep > now + 3 * 3600:
+                # A confirmed cancellation matters even beyond the space forecast horizon.
+                if not cancelled and dep > now + 3 * 3600:
                     continue
                 # A reassignment or conflicting report starts a new history, even when
                 # the original vessel later returns to the same scheduled departure.

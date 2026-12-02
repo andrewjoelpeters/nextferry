@@ -78,8 +78,8 @@ def _sailing_events(sailing, schedule, info, departure) -> list[SailingEvent]:
         if (
             eta
             and (not at_dock or isinstance(trace, EtaBoundedTrace))
-            and (not left or eta > left)
-            and eta >= current_time()
+            and (not left or eta.timestamp() > left.timestamp())
+            and eta.timestamp() >= current_time().timestamp()
         ):
             arrival = _event(
                 "Arrives",
@@ -235,6 +235,8 @@ def _space_outlook(row, delayed):
 def _departure_estimate(sailing):
     if sailing.scheduled_departure is None:
         return None
+    if isinstance(sailing.prediction_trace, EtaBoundedTrace):
+        return sailing.prediction_trace.predicted_departure
     return sailing.scheduled_departure + timedelta(
         minutes=sailing.delay_in_minutes or 0
     )

@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from statistics import median
 
 from .inbound_dwell import live_candidate
+from .inbound_position import POSITION_SHADOW_VERSION
 from .replay import PT
 from .sailing_space import reported_count, space_reports
 
@@ -97,6 +98,8 @@ def build_outlook(conn, routes, terminals, now):
                     sailing.vessel_name,
                 )
                 predicted = dep + 60 * (sailing.delay_in_minutes or 0)
+                trace = getattr(sailing, "prediction_trace", None)
+                rejected_eta = getattr(trace, "rejected_wsdot_eta", None)
                 count, capacity, cancelled = None, None, False
                 slot = key[:3]
                 report = current.get(slot)
@@ -144,6 +147,14 @@ def build_outlook(conn, routes, terminals, now):
                 if cancelled:
                     state, fill, count, points = "cancelled", None, None, []
                     evidence = {"reason": "cancelled"}
+                position_shadow = getattr(trace, "position_eta_shadow", None)
+                # An outlook's issue clock is recorded at whole-second precision.
+                if position_shadow and (
+                    cancelled
+                    or availability in ("ambiguous", "reassigned")
+                    or not -1 < now - position_shadow.reported_at.timestamp() <= 180
+                ):
+                    position_shadow = None
                 # Evaluate the overdue-clock challenger only when the published
                 # estimate is in the current minute and the live assignment is docked.
                 shadow = None
@@ -186,6 +197,25 @@ def build_outlook(conn, routes, terminals, now):
                         .isoformat(),
                         points=points[-30:],
                         breaks=breaks,
+                        **(
+                            {"rejected_wsdot_eta": int(rejected_eta.timestamp())}
+                            if rejected_eta is not None
+                            else {}
+                        ),
+                        **(
+                            {
+                                "position_eta_shadow": {
+                                    "reported_at": position_shadow.reported_at.timestamp(),
+                                    "arrival": position_shadow.arrival.timestamp(),
+                                    "departure": int(
+                                        position_shadow.departure.timestamp()
+                                    ),
+                                    "version": POSITION_SHADOW_VERSION,
+                                }
+                            }
+                            if position_shadow is not None
+                            else {}
+                        ),
                     )
                 )
     return result

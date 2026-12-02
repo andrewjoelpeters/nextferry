@@ -155,7 +155,9 @@ def _collect_cycle(
     schedule_requested_at = current_time()
     schedules = {r["route_id"]: get_schedule_today(r["route_id"]) for r in ROUTES}
     routes_data = get_next_sailings(
-        vessel_positions=vessels, schedules_by_route=schedules
+        vessel_positions=vessels,
+        schedules_by_route=schedules,
+        vessel_received_at=vessel_received_at,
     )
     generated_at = current_time()
     last_updated = generated_at.strftime("%I:%M:%S %p").lstrip("0")

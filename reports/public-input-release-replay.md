@@ -18,7 +18,7 @@ PYTHONPATH=/path/to/candidate uv run python /path/to/review/scripts/replay_publi
   /tmp/ferry-inputs.ndjson --artifacts-dir /tmp/ferry-candidate > /tmp/ferry-candidate.ndjson
 ```
 
-The reconstructed issue uses the later of the fleet and terminal-space receipt clocks. Both ends of both schedule requests must be within the replayed Pacific service day and before the poll. In collectors with source receipt clocks, the harness passes through the fleet and terminal-space clocks separately from issue generation. Each run starts with an empty local database, records outlooks as the capture advances and persists history on the normal cadence. These are cold-start forecasts on shared public inputs. The production collector has its own accumulated history and receipt timing. A single capture uses one Pacific service day’s schedule. Foreground interruptions and lost responses can leave a sailing unresolved. When fleet data are missing, the replay leaves the board blank and retains any terminal-space observation for outcome scoring. Use a common recorded outcome stream for both variants. The [public terminal-space scorer](https://github.com/andrewjoelpeters/nextferry/pull/201) accepts the replay's NDJSON shape.
+The reconstructed issue uses the later of the fleet and terminal-space receipt clocks. Both ends of both schedule requests must be within the replayed Pacific service day and before the poll. In collectors with source receipt clocks, the harness passes through the fleet and terminal-space clocks separately from issue generation. Each run starts with an empty local database, records outlooks as the capture advances and persists history on the normal cadence using fleet request start as the cycle-start proxy. A failed history write stays due at the next poll. These are cold-start forecasts on shared public inputs. The production collector has its own accumulated history and receipt timing. A single capture uses one Pacific service day’s schedule. Foreground interruptions and lost responses can leave a sailing unresolved. When fleet data are missing, the replay leaves the board blank and retains any terminal-space observation for outcome scoring. Use a common recorded outcome stream for both variants. The [public terminal-space scorer](https://github.com/andrewjoelpeters/nextferry/pull/201) accepts the replay's NDJSON shape.
 
 ## Controlled release checks
 
@@ -28,7 +28,7 @@ In a second controlled case, the inbound vessel feed supplied an ETA three hours
 
 ## Verify the combined private collectors
 
-On the combined checkout, add `--shadow-db` to exercise the same prediction archive writer used by the live collector. Use a new destination file. The replay publishes no artifacts or reminders, uses captured receipt clocks for history and resets the previous vessel observation after a failed fleet request.
+On the combined checkout, add `--shadow-db` to exercise the same prediction archive writer used by the live collector. Use a new destination file. The replay publishes no artifacts or reminders, stamps history writes at reconstructed generation, retains the individual source receipts, and resets the previous vessel observation after a failed fleet request.
 
 ```sh
 uv run python -m scripts.replay_public_inputs /tmp/ferry-inputs.ndjson \
@@ -39,6 +39,6 @@ uv run python -m scripts.forecast_health /path/to/backtests \
   --vessel-fill-db /tmp/replayed-ferry.db --output /tmp/replayed-health.html
 ```
 
-Use the capture's Pacific service date for the score window. The export contains replay evidence only. Both studies need prospective live outcomes. On the December 2 capture, all 42 paired public NDJSON outputs and all four artifacts per issue matched the staged checkout byte for byte. The private dock watcher monitored all 42 issues. The capture contained no eligible dock-arrival changes or timed fill forecasts at the cutoff.
+Use the capture's Pacific service date for the score window. The export contains replay evidence only. Both studies need prospective live outcomes. On the December 2 capture, all 42 paired public NDJSON outputs and all four artifacts per issue matched the staged checkout byte for byte. The private dock watcher monitored all 42 issues. Four successful history snapshots were due on the recorded request-start cadence. The capture contained no eligible dock-arrival changes or timed fill forecasts at the cutoff.
 
 The controlled combined replay in `tests/test_replay_public_inputs.py` exercises both models in one process and exports one SQLite database. The dock comparison saved matched errors of seven minutes and two minutes. The fill comparison saved a changed time, and both point estimates fell inside its observed positive-to-zero interval. Prediction Health displayed both comparisons from that export.

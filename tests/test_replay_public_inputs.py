@@ -132,7 +132,7 @@ def test_collectors_use_saved_fleet_receipt_and_later_generation(tmp_path, monke
 
     monkeypatch.setattr(collector, "get_next_sailings", forecast)
     monkeypatch.setattr(collector, "_collect_cycle", tracked_cycle)
-    replayed = replay_artifacts(
+    replayed, _ = replay_artifacts(
         tmp_path / "scenario.json",
         raw,
         receipt(now - 15, raw["vessels"]),
@@ -262,7 +262,10 @@ def combined_capture(start):
                 }
             ],
         }
-        rows.append(poll(at(minute).timestamp(), fleet=fleet, space=[terminal]))
+        # Separate source receipts by fifteen seconds.
+        request = poll(at(minute).timestamp(), fleet=fleet, space=[terminal])
+        request["terminal_space"]["received"] = at(minute).timestamp() + 15
+        rows.append(request)
     return rows
 
 
@@ -308,7 +311,19 @@ def test_full_replay_records_both_private_predictions_without_changing_board(
         )
 
     t = start.timestamp()
-    with closing(sqlite3.connect(db_path)) as db:
+    with closing(
+        sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
+    ) as db:
+        assert db.execute("PRAGMA journal_mode").fetchone() == ("delete",)
+        space_clock = db.execute(
+            "SELECT MIN(collected_at) FROM sailing_space_snapshots"
+        ).fetchone()[0]
+        fleet_write, fleet_receipt = db.execute(
+            "SELECT collected_at, position_received_at FROM vessel_snapshots ORDER BY id LIMIT 1"
+        ).fetchone()
+        assert datetime.fromisoformat(space_clock).timestamp() == t - 900 + 15
+        assert datetime.fromisoformat(fleet_write).timestamp() == t - 900 + 15
+        assert datetime.fromisoformat(fleet_receipt).timestamp() == t - 900
         dock = score_dock(db, t - 1200, t + 3600)
         fill = score_fill(db, t - 1200, t + 3600)["total"]["fill_timing"]
         assert dock["coverage"]["monitored_issues"] == 11
@@ -330,3 +345,33 @@ def test_shadow_export_wont_overwrite_an_existing_database(tmp_path, monkeypatch
     with pytest.raises(SystemExit, match="2"):
         main()
     assert path.read_text() == "original"
+
+
+def test_history_cadence_uses_start_and_retries_after_failed_write(
+    tmp_path, monkeypatch, capsys
+):
+    from scripts import replay_public_inputs
+
+    t = datetime(2026, 7, 2, 12, tzinfo=PT).timestamp()
+    capture = [header(t - 10)]
+    for offset, complete in ((0, 0.2), (299, 300.5), (302, 302.2), (310, 310.2)):
+        frame = poll(t + offset, fleet=[])
+        frame["terminal_space"]["received"] = t + complete
+        capture.append(frame)
+    source = tmp_path / "inputs.ndjson"
+    source.write_text("".join(json.dumps(row) + "\n" for row in capture))
+    monkeypatch.setattr("sys.argv", ["replay_public_inputs", str(source)])
+    calls = []
+    results = iter((True, False, False, True))
+
+    def run(path, scenario, fleet, space, persist_history, **options):
+        calls.append(persist_history)
+        return {
+            "outlook.json": {"now": int(space["received"]), "sailings": []},
+            "ferry-data.json": [],
+        }, next(results)
+
+    monkeypatch.setattr(replay_public_inputs, "replay_artifacts", run)
+    main()
+    assert calls == [True, False, True, True]
+    assert len(capsys.readouterr().out.splitlines()) == 4

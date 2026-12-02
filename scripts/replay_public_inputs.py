@@ -125,21 +125,27 @@ def replay_artifacts(
         class ReplayDateTime(datetime):
             @classmethod
             def now(cls, tz=None):
-                captured = datetime.fromtimestamp(fleet["received"], PT)
-                return captured.astimezone(tz) if tz else captured.replace(tzinfo=None)
+                return (
+                    generated.astimezone(tz) if tz else generated.replace(tzinfo=None)
+                )
 
         stack.enter_context(patch.object(data_collector, "datetime", ReplayDateTime))
         if dock_arrival is None:
-            return collector.collect_once(persist_history=persist_history)
-        artifacts, _, history_written, inputs = collector._collect_cycle(
-            persist_history, persist_departure_positions=True, dock_arrival=dock_arrival
-        )
-        collector.archive_prediction_issue(
-            artifacts["outlook.json"], inputs, dock_arrival=dock_arrival
-        )
+            artifacts, _, history_written, *_ = collector._collect_cycle(
+                persist_history
+            )
+        else:
+            artifacts, _, history_written, inputs = collector._collect_cycle(
+                persist_history,
+                persist_departure_positions=True,
+                dock_arrival=dock_arrival,
+            )
+            collector.archive_prediction_issue(
+                artifacts["outlook.json"], inputs, dock_arrival=dock_arrival
+            )
         if history_written:
             collector.extract_sailing_events()
-        return artifacts
+        return artifacts, history_written
 
 
 def export_shadow_db(destination):
@@ -147,6 +153,7 @@ def export_shadow_db(destination):
         path = Path(temp) / "shadows.db"
         with closing(get_connection()) as source, closing(sqlite3.connect(path)) as db:
             source.backup(db)
+            db.execute("PRAGMA journal_mode=DELETE")
         os.link(path, destination)
 
 
@@ -193,8 +200,9 @@ def main():
             received = space["received"]
             outlook = observed_fleet = None
             if scenario is not None:
-                persist_history = received >= next_history
-                artifacts = replay_artifacts(
+                started = fleet["started"]
+                persist_history = started >= next_history
+                artifacts, history_written = replay_artifacts(
                     path,
                     scenario,
                     fleet,
@@ -202,8 +210,8 @@ def main():
                     persist_history,
                     dock_arrival=dock_arrival,
                 )
-                if persist_history:
-                    next_history = received + collector.HISTORY_SECONDS
+                if history_written:
+                    next_history = started + collector.HISTORY_SECONDS
                 outlook = artifacts["outlook.json"]
                 observed_fleet = artifacts["ferry-data.json"]
                 if args.artifacts_dir is not None:

@@ -46,6 +46,10 @@ def fill_bracket(rows, issue, first_zero, capacity):
     return None
 
 
+def usable_capacity(capacity):
+    return capacity if capacity is not None and capacity > 0 else None
+
+
 def usable_count(remaining, capacity):
     return (
         remaining
@@ -142,7 +146,7 @@ def score(
                     and stamp >= archive_received_before
                 ):
                     continue
-                deck = c if c and c > 0 else None
+                deck = usable_capacity(c)
                 groups[*key, v].append(
                     (stamp, usable_count(n, deck), deck, None, None, None)
                 )
@@ -175,8 +179,9 @@ def score(
                 if (since or 0) <= row["scheduled"] < (until or 2**62)
             )
         for a, b, d, v, t, n, c, p, state, fill, availability in records:
-            count = usable_count(n, c) if availability == "reported" else None
-            groups[a, b, d, v].append((t, count, c, p, state, fill))
+            deck = usable_capacity(c)
+            count = usable_count(n, deck) if availability == "reported" else None
+            groups[a, b, d, v].append((t, count, deck, p, state, fill))
             assignments[a, b, d][v].append(t)
             if availability in ("ambiguous", "reassigned") or state == "cancelled":
                 assignments[a, b, d][None].append(t)

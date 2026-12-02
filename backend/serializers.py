@@ -178,6 +178,7 @@ class EtaBoundedTrace(BaseModel):
     """ETA at the destination terminal."""
     arrival_source: Literal["wsdot_eta", "estimated_crossing"]
     """Whether the arrival time is an official WSDOT ETA or our own crossing estimate."""
+    rejected_wsdot_eta: datetime | None = None
     arriving_terminal_name: str
     """Name of the terminal where the vessel arrives before the predicted departure."""
     turnaround_minutes: float
@@ -194,6 +195,8 @@ class EtaBoundedTrace(BaseModel):
     def explanation(self) -> str:
         """Human-readable description of this prediction step."""
         arrival_source = " (WSDOT)" if self.arrival_source == "wsdot_eta" else ""
+        if self.rejected_wsdot_eta is not None:
+            arrival_source = " (crossing estimate)"
         delay_label = f" (+{self.delay_minutes} min)" if self.delay_minutes > 0 else ""
         return (
             f"Arrives {self.arriving_terminal_name} · Est. "

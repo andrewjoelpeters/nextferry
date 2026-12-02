@@ -96,6 +96,11 @@ def build_outlook(conn, routes, terminals, now):
                     sailing.vessel_name,
                 )
                 predicted = dep + 60 * (sailing.delay_in_minutes or 0)
+                rejected_eta = getattr(
+                    getattr(sailing, "prediction_trace", None),
+                    "rejected_wsdot_eta",
+                    None,
+                )
                 count, capacity, cancelled = None, None, False
                 slot = key[:3]
                 report = current.get(slot)
@@ -185,6 +190,11 @@ def build_outlook(conn, routes, terminals, now):
                         .isoformat(),
                         points=points[-30:],
                         breaks=breaks,
+                        **(
+                            {"rejected_wsdot_eta": int(rejected_eta.timestamp())}
+                            if rejected_eta is not None
+                            else {}
+                        ),
                     )
                 )
     return result

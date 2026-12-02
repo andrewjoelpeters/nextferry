@@ -178,7 +178,9 @@ def test_history_uses_elapsed_time_through_idle_and_active_polls(monkeypatch, tm
     monkeypatch.setenv("RAILWAY_VOLUME_MOUNT_PATH", str(tmp_path))
     monkeypatch.setattr(collector, "_collect_cycle", cycle)
     monkeypatch.setattr(collector, "write_local", lambda *_: None)
-    monkeypatch.setattr(collector, "init_db", lambda: None)
+    monkeypatch.setattr("backend.database.get_db_path", lambda: tmp_path / "ferry.db")
+    monkeypatch.setattr(collector, "archive_bulletins", lambda _: None)
+    monkeypatch.setattr(collector, "archive_cameras", lambda _: None)
     monkeypatch.setattr(collector, "extract_sailing_events", lambda: None)
     monkeypatch.setattr(collector.time, "monotonic", lambda: elapsed)
     monkeypatch.setattr(collector.time, "sleep", sleep)
@@ -548,3 +550,69 @@ def test_shadow_uses_existing_api_calls_and_keeps_receipt_order(
         now.timestamp() + n for n in (1, 3, 9)
     )
     assert "delay_fill_shadow" not in artifacts["outlook.json"]
+
+
+@pytest.mark.parametrize("replacement", ("new_count", "missing_slot", "failed_score"))
+def test_same_second_replacement_never_inherits_old_vessel_score(
+    tmp_path, monkeypatch, replacement
+):
+    from contextlib import closing
+
+    from backend import collector
+    from backend.database import get_connection
+    from backend.drive_on import read_replay_artifact
+    from tests.test_delay_fill_shadow import inbound, outlook
+
+    monkeypatch.delenv("NEXTFERRY_SCENARIO", raising=False)
+    monkeypatch.setattr("backend.database.get_db_path", lambda: tmp_path / "ferry.db")
+    original = outlook()
+    when = original["observed"]
+    rows = (
+        [dict(original, remaining=47, state="tight")]
+        if replacement != "missing_slot"
+        else []
+    )
+    next_outlook = {"now": when, "sailings": rows}
+    receptions = iter(
+        (
+            ({"now": when, "sailings": [original]}, when + 0.2),
+            (next_outlook, when + 0.6),
+        )
+    )
+
+    def cycle(*_):
+        saved, generated = next(receptions)
+        return (
+            {"outlook.json": saved, "meta.json": {"route_count": 1, "vessel_count": 1}},
+            60,
+            False,
+            ([inbound(when)], when - 8, when - 5, generated),
+        )
+
+    monkeypatch.setattr(collector, "_collect_cycle", cycle)
+    args = ["--once", "--no-upload", "--output-dir", str(tmp_path / "out")]
+    collector.main(args)
+    with closing(get_connection()) as db:
+        assert (
+            db.execute("SELECT forecast_state FROM delay_fill_shadow").fetchone()[0]
+            == "space"
+        )
+
+    if replacement == "failed_score":
+
+        def fail(*_):
+            raise RuntimeError("simulated replacement failure")
+
+        monkeypatch.setattr(collector, "record_delay_fill", fail)
+
+    collector.main(args)
+    with closing(get_connection()) as db:
+        assert read_replay_artifact(db, "outlook", when) == json.loads(
+            json.dumps(next_outlook)
+        )
+        scores = db.execute(
+            "SELECT forecast_state,generated FROM delay_fill_shadow"
+        ).fetchall()
+        assert [tuple(row) for row in scores] == (
+            [("tight", when + 0.6)] if replacement == "new_count" else []
+        )

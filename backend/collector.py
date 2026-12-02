@@ -472,17 +472,27 @@ def main(argv: list[str] | None = None) -> None:
                     outlook = artifacts["outlook.json"]
                     record_outlook(conn, outlook["sailings"])
                     save_replay(conn, "outlook", outlook["now"], outlook)
+                    # The replay key has whole-second precision. Invalidate its
+                    # old scores even when the replacement has no eligible slots.
+                    conn.execute(
+                        "DELETE FROM delay_fill_shadow WHERE observed=?",
+                        (outlook["now"],),
+                    )
+                    if not scenario_path:
+                        conn.execute("SAVEPOINT delay_fill")
+                        try:
+                            record_delay_fill(conn, outlook["sailings"], *delay_inputs)
+                        except Exception:
+                            conn.execute("ROLLBACK TO delay_fill")
+                            logger.exception("Vessel-aware fill shadow log failed")
+                        finally:
+                            conn.execute("RELEASE delay_fill")
                 if not scenario_path:
                     try:
                         with closing(get_connection()) as conn, conn:
                             record_fill_risk(conn, outlook["sailings"])
                     except Exception:
                         logger.exception("Drive-on probability shadow log failed")
-                    try:
-                        with closing(get_connection()) as conn, conn:
-                            record_delay_fill(conn, outlook["sailings"], *delay_inputs)
-                    except Exception:
-                        logger.exception("Vessel-aware fill shadow log failed")
             if history_written:
                 try:
                     extract_sailing_events()

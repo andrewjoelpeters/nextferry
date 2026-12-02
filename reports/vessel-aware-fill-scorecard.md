@@ -19,3 +19,15 @@ uv run python -m scripts.score_vessel_fill_shadow /path/to/ferry.db \
 Each section reports how many slots were seen, how many saved room calls lacked a pair, how many labels resolved, and the room-call counts and false-room rates for each policy. The disagreement counts separate room calls the vessel model would add or remove and identify their known misses. The total, per-day and per-direction rows make a gain or drop in coverage visible. A zero denominator yields a missing rate. `--check` exits with status 1 if the latest requested day has no resolved pair.
 
 A controlled two-sailing replay produced one room call for the saved policy and one for the vessel model. The saved room call later reached zero. The vessel model assigned its room call to the sailing with confirmed space and made no false-room call. This validates the join and the denominator. An actual promotion decision needs future service days with comparable room coverage, resolved positives, and enough false-room events to measure the change. Check saved room calls outside the paired cohort before drawing a coverage conclusion.
+
+## View in Prediction Health
+
+Pass the same database export to Prediction Health alongside the ordinary daily backtest reports.
+
+```sh
+uv run python -m scripts.forecast_health /path/to/backtests \
+  --through 2026-12-01 --vessel-fill-db /path/to/ferry.db \
+  --output /tmp/forecast-health.html
+```
+
+The panel shows how often each policy offers room among paired forecasts and how often those room calls were wrong among outcomes that resolved. Open the daily and direction details to see the underlying counts. The display covers 28 days, with evidence limited to the forecast issues still in the export. With `--check`, no pairs, no resolved outcomes, or saved room calls without a matching shadow score on the latest requested day also trigger a readiness failure.

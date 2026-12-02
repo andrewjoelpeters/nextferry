@@ -1,0 +1,185 @@
+"""Render the paired vessel-aware drive-on comparison for Prediction Health."""
+
+import sqlite3
+from contextlib import closing
+from datetime import datetime, time, timedelta
+
+from backend.replay import PT
+from scripts.score_vessel_fill_shadow import score
+
+POLICIES = {
+    "saved": "Saved forecast",
+    "calendar": "Calendar guard",
+    "space_trend": "Space trend",
+    "vessel_risk": "Vessel-aware",
+}
+DIRECTIONS = {
+    "3-7": "Bainbridge → Seattle",
+    "7-3": "Seattle → Bainbridge",
+    "8-12": "Edmonds → Kingston",
+    "12-8": "Kingston → Edmonds",
+}
+CSS = """
+.fill-comparison { width:100%; }
+.fill-comparison th, .fill-comparison td { width:35%; padding:.55rem .65rem; text-align:left; }
+.fill-comparison th:first-child { width:30%; padding-left:0; }
+.fill-measure { display:flex; flex-wrap:wrap; justify-content:space-between; gap:.15rem .5rem; }
+.fill-track { height:.35rem; margin-top:.35rem; background:#e4ecef; }
+.fill-track > span { display:block; height:100%; background:#216780; }
+.fill-errors .fill-track > span { background:#9d4a2b; }
+.fill-note { max-width:68ch; }
+.fill-details { margin:1rem 0; }
+.fill-details summary { cursor:pointer; }
+.fill-details summary:focus-visible { outline:2px solid #216780; outline-offset:3px; }
+.fill-detail-table { overflow-x:auto; margin-top:.5rem; }
+.fill-detail-table th:first-child { text-align:left; }
+@media (max-width:35rem) { .fill-comparison th, .fill-comparison td { padding:.45rem .25rem; } }
+"""
+
+
+def load_vessel_fill(path, days):
+    start = datetime.combine(min(days), time(3), PT).timestamp()
+    end = datetime.combine(max(days) + timedelta(days=1), time(3), PT).timestamp()
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        db.execute("BEGIN")
+        tables = {
+            name
+            for (name,) in db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }
+        if (
+            not {
+                "outlook_clocks",
+                "drive_on_replays",
+                "delay_fill_shadow",
+                "sailing_events",
+            }
+            <= tables
+        ):
+            return {"schema_missing": True}
+        return score(db, start, end)
+
+
+def ratio_bar(numerator, denominator, empty):
+    if not denominator:
+        return f"<small>{empty}</small>"
+    fraction = numerator / denominator
+    return (
+        f'<div class="fill-measure"><span>{numerator:,} / {denominator:,}</span>'
+        f"<span>{fraction:.1%}</span></div>"
+        '<div class="fill-track" aria-hidden="true">'
+        f'<span style="width:{fraction:.4%}"></span></div>'
+    )
+
+
+def false_room(group, policy):
+    stats = group["policies"][policy]
+    return (
+        f"{stats['false_room']:,} / {stats['resolved_room']:,}"
+        if stats["resolved_room"]
+        else "—"
+    )
+
+
+def details(summary, heading, groups):
+    rows = []
+    for label, group in groups:
+        cells = (
+            (
+                group["coverage"].get("paired", 0),
+                group["resolved"],
+                group["saved_room_without_pair"],
+                false_room(group, "saved"),
+                false_room(group, "vessel_risk"),
+            )
+            if group is not None
+            else ("—",) * 5
+        )
+        rows.append(
+            f'<tr><th scope="row">{label}</th>'
+            + "".join(
+                f"<td>{cell:,}</td>" if isinstance(cell, int) else f"<td>{cell}</td>"
+                for cell in cells
+            )
+            + "</tr>"
+        )
+    return (
+        f'<details class="fill-details"><summary>{summary}</summary>'
+        f'<div class="fill-detail-table"><table><thead><tr><th scope="col">{heading}</th>'
+        '<th scope="col">Paired</th><th scope="col">Outcomes</th><th scope="col">Saved room without a pair</th>'
+        '<th scope="col">Saved false room</th><th scope="col">Vessel-aware false room</th></tr></thead>'
+        f"<tbody>{''.join(rows)}</tbody></table></div></details>"
+    )
+
+
+def vessel_fill_section(report, days):
+    if report is None:
+        return "", []
+    heading = (
+        '<div role="region" aria-labelledby="vessel-fill">'
+        '<h2 id="vessel-fill">Vessel-aware drive-on forecast</h2>'
+    )
+    if report.get("schema_missing"):
+        message = "This SQLite export lacks the tables needed to pair saved outlooks with vessel-aware scores."
+        return heading + f"<p>{message}</p></div>", [message]
+
+    last = str(max(days))
+    latest = report["by_day"].get(last, {})
+    warnings = []
+    if not latest.get("coverage", {}).get("paired"):
+        warnings.append(f"No paired vessel-aware fill forecasts on {last}.")
+    elif not latest["resolved"]:
+        warnings.append(f"No resolved vessel-aware fill outcomes on {last}.")
+    if latest.get("saved_room_without_pair"):
+        warnings.append(
+            f"Saved room calls lack vessel-aware pairs on {last} ({latest['saved_room_without_pair']:,})."
+        )
+
+    total = report["total"]
+    pairs = total["coverage"].get("paired", 0)
+    paired_days = sum(
+        bool(group["coverage"].get("paired")) for group in report["by_day"].values()
+    )
+    forecasts = "forecast" if pairs == 1 else "forecasts"
+    outcome = "outcome" if total["resolved"] == 1 else "outcomes"
+    subtitle = (
+        f"{report['lead_minutes']} minutes before schedule · {pairs:,} paired {forecasts} · "
+        f"{total['resolved']:,} resolved {outcome} · {paired_days}/{len(days)} days paired"
+    )
+    if not pairs:
+        comparison = "<p>No paired forecasts in this date range.</p>"
+    else:
+        rows = []
+        for key, title in POLICIES.items():
+            stats = total["policies"][key]
+            rows.append(
+                f'<tr><th scope="row">{title}</th>'
+                f"<td>{ratio_bar(stats['room_calls'], pairs, 'No paired calls')}</td>"
+                f'<td class="fill-errors">{ratio_bar(stats["false_room"], stats["resolved_room"], "No resolved room calls")}</td></tr>'
+            )
+        comparison = (
+            '<table class="fill-comparison" aria-labelledby="vessel-fill">'
+            '<thead><tr><th scope="col">Policy</th><th scope="col">Room calls / paired</th>'
+            '<th scope="col">False room / resolved room</th></tr></thead>'
+            f"<tbody>{''.join(rows)}</tbody></table>"
+        )
+    daily = details(
+        "Daily pairing and outcomes",
+        "Pacific service day",
+        (
+            (str(day), report["by_day"].get(str(day)))
+            for day in sorted(days, reverse=True)
+        ),
+    )
+    directions = details(
+        "Pairing and outcomes by direction",
+        "Direction",
+        ((label, report["by_direction"].get(key)) for key, label in DIRECTIONS.items()),
+    )
+    gap = total["saved_room_without_pair"]
+    warning = f'<p class="fill-note">Saved room calls without a matching shadow score · {gap:,}</p>'
+    return (
+        f'{heading}<p class="fill-note">{subtitle}</p>{comparison}{warning}{daily}{directions}</div>',
+        warnings,
+    )

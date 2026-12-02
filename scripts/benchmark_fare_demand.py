@@ -51,12 +51,11 @@ def read_crosstab(raw):
         if label in columns[day]:
             raise ValueError(f"Duplicate vehicle class on {day}")
         columns[day][label] = index
-    if (
-        not columns
-        or columns.keys() != fare_columns.keys()
-        or any(classes.keys() != VEHICLE_CLASSES for classes in columns.values())
-    ):
-        raise ValueError("Expected all five vehicle fare classes on each date")
+    complete = {
+        day for day, classes in columns.items() if classes.keys() == VEHICLE_CLASSES
+    }
+    if not complete:
+        raise ValueError("No dates contain all five vehicle fare classes")
 
     sailings = defaultdict(list)
     totals = defaultdict(int)
@@ -68,14 +67,15 @@ def read_crosstab(raw):
             indices = classes.values()
             if not any(row[index] for index in fare_columns[day]):
                 continue
-            if not any(row[index] for index in indices):
+            if day in complete and not any(row[index] for index in indices):
                 sailings[day, slot].append((vessel, None))
                 continue
             counts = {index: fare_count(row[index]) for index in indices}
             for index, value in counts.items():
                 totals[index] += value
-            sailings[day, slot].append((vessel, sum(counts.values())))
-            reported_days.add(day)
+            if day in complete:
+                sailings[day, slot].append((vessel, sum(counts.values())))
+                reported_days.add(day)
     for classes in columns.values():
         for index in classes.values():
             if fare_count(rows[3][index]) != totals[index]:
@@ -93,12 +93,15 @@ def read_crosstab(raw):
             continue
         eligible.append((day, slot, matches[0][1]))
     return eligible, {
-        "date_groups": len(columns),
+        "date_groups": len(fare_columns),
         "dates_with_vehicle_cells": len(reported_days),
+        "incomplete_vehicle_dates": sorted(
+            day.isoformat() for day in fare_columns.keys() - complete
+        ),
         "ambiguous_slots": ambiguous,
         "eligible_slots": len(eligible),
-        "first_export_date": min(columns).isoformat(),
-        "last_export_date": max(columns).isoformat(),
+        "first_export_date": min(fare_columns).isoformat(),
+        "last_export_date": max(fare_columns).isoformat(),
         "sha256": hashlib.sha256(raw).hexdigest(),
     }
 
@@ -150,7 +153,14 @@ def estimates(prior, day, slot):
 def evaluate(rows, test_start):
     training = [row for row in rows if row[0] < test_start]
     testing = [row for row in rows if row[0] >= test_start]
-    prior = fit(training)
+    return {
+        "training_slots": len(training),
+        "test_start": test_start.isoformat(),
+        **evaluate_prior(fit(training), testing),
+    }
+
+
+def evaluate_prior(prior, testing):
     if not testing:
         raise ValueError("No eligible fares in the evaluation block")
     errors = defaultdict(list)
@@ -166,9 +176,7 @@ def evaluate(rows, test_start):
         ):
             errors[method].append(abs(estimate["median_vehicle_fares"] - count))
     return {
-        "training_slots": len(training),
         "test_slots": len(testing),
-        "test_start": test_start.isoformat(),
         "exact_test_support": support,
         "mean_absolute_error_vehicle_fares": {
             key: round(mean(values), 2) for key, values in errors.items()

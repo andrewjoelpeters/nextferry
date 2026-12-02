@@ -8,6 +8,7 @@ from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import NamedTuple
 
 import backend
 from backend.next_sailings import (
@@ -16,6 +17,19 @@ from backend.next_sailings import (
     predict_eta_bounded_delay,
 )
 from backend.replay import PT
+
+
+class Case(NamedTuple):
+    scheduled: float
+    assigned: float
+    left: float | None
+    baseline: float
+    actual: float | None
+    route: str
+    replacement: datetime | None
+    vessel: str
+    direction: tuple
+    poll: tuple
 
 
 def cases(db, lead):
@@ -96,7 +110,18 @@ def cases(db, lead):
             replacement = _inbound_eta_fallback(
                 clock(eta), clock(left), clock(issue), route
             )
-        yield scheduled, assigned, left, estimate[0], actual, route, replacement
+        yield Case(
+            scheduled,
+            assigned,
+            left,
+            estimate[0],
+            actual,
+            route,
+            replacement,
+            vessel,
+            (a, b),
+            poll,
+        )
 
 
 def clock(stamp):
@@ -146,6 +171,9 @@ def score(paths, lead):
                 actual,
                 route,
                 replacement,
+                _vessel,
+                _direction,
+                _poll,
             ) in cases(db, lead):
                 block = "June–July" if summer else seasonal_block(scheduled)
                 totals = blocks[block]
@@ -183,6 +211,13 @@ def score(paths, lead):
     return {"lead_minutes": lead, "blocks": blocks, "development_reserve_grid": fit}
 
 
+def add_archive_reader(worktree):
+    if worktree:
+        # Reuse #146's offline reader without replacing this checkout's predictor.
+        sys.path.append(str(worktree.resolve()))
+        backend.__path__.append(str(worktree.resolve() / "backend"))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("seasonal", type=Path)
@@ -194,11 +229,7 @@ def main():
     )
     parser.add_argument("--lead", type=int, choices=(5, 10, 15), default=15)
     args = parser.parse_args()
-    if args.reader_worktree:
-        # Reuse #146's offline reader while keeping the runtime predictor from
-        # this checkout. The reader's WSF post decoder lives alongside it.
-        sys.path.append(str(args.reader_worktree.resolve()))
-        backend.__path__.append(str(args.reader_worktree.resolve() / "backend"))
+    add_archive_reader(args.reader_worktree)
     print(
         json.dumps(
             score(((args.seasonal, False), (args.summer, True)), args.lead), indent=2

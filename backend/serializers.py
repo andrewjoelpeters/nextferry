@@ -168,6 +168,12 @@ def _fmt(dt: datetime) -> str:
     return dt.strftime("%I:%M %p").lstrip("0")
 
 
+class PositionEtaShadow(BaseModel):
+    reported_at: datetime
+    arrival: datetime
+    departure: datetime
+
+
 class EtaBoundedTrace(BaseModel):
     """Trace for delays predicted via ETA + turnaround bounds."""
 
@@ -179,6 +185,7 @@ class EtaBoundedTrace(BaseModel):
     arrival_source: Literal["wsdot_eta", "estimated_crossing"]
     """Whether the arrival time is an official WSDOT ETA or our own crossing estimate."""
     rejected_wsdot_eta: datetime | None = None
+    position_eta_shadow: PositionEtaShadow | None = None
     arriving_terminal_name: str
     """Name of the terminal where the vessel arrives before the predicted departure."""
     turnaround_minutes: float

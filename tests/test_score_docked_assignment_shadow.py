@@ -112,3 +112,19 @@ def test_outcomes_keep_partial_competitors_and_adjacent_export_claims(tmp_path):
     [slot] = matches
     assert shared == {slot}
     assert ("puyallup", None) in matches[slot]
+
+
+def test_anonymous_vessel_is_unresolved_with_or_without_a_named_competitor(tmp_path):
+    watch = tmp_path / "watch.csv"
+    header = "Vessel,Departing,Arriving,Scheduled Depart,Actual Depart,Date\n"
+    named = "Spokane,Kingston,Edmonds,21:40,22:18,11/25/2025\n"
+    anonymous = ",Kingston,Edmonds,21:40,22:19,11/25/2025\n"
+    day = date(2025, 11, 25)
+    for body in (anonymous, named + anonymous, anonymous + named):
+        watch.write_text(header + body)
+        outcomes, shared = export_outcomes([watch], day, day)
+        [slot] = outcomes
+        assert ("", None) in outcomes[slot]
+        assert (
+            compare({}, outcomes[slot], slot in shared)["timing"] == "unresolved_export"
+        )

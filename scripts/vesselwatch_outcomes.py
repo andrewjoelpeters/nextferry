@@ -31,7 +31,7 @@ def export_outcomes(paths, start, end):
             names.update(vessel_key(row.get("Vessel")) for row in reader)
     outcomes = defaultdict(set)
     claims = defaultdict(set)
-    for name in names - {""}:
+    for name in names:
         exports, _ = read_exports(
             paths,
             name,
@@ -43,7 +43,9 @@ def export_outcomes(paths, start, end):
         for (direction, wall), minutes in exports.items():
             key = *direction, wall.replace(tzinfo=PT).timestamp()
             for minute in minutes:
-                clocks = export_minutes(wall, minute) if minute is not None else ()
+                clocks = (
+                    export_minutes(wall, minute) if name and minute is not None else ()
+                )
                 for stamp in clocks:
                     claims[direction, name, stamp].add(wall)
                 if usable_clock(wall) and start <= wall.date() <= end:

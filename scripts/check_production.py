@@ -103,6 +103,23 @@ def verify_collector_board(request, base, sha, after):
         response.dispose()
 
 
+def verify_meta(meta, sha, after, now):
+    if sha and meta.get("release_sha") != sha:
+        raise ValueError("Collector release does not match the expected SHA")
+    stamp = datetime.fromisoformat(meta["generated_at"])
+    if stamp.utcoffset() is None:
+        raise ValueError("Snapshot timestamp has no time zone")
+    if stamp > now + timedelta(seconds=60):
+        raise ValueError("Collector snapshot timestamp is in the future")
+    if after and stamp <= after:
+        raise ValueError(
+            f"Collector snapshot has not advanced past {after.isoformat()}"
+        )
+    if meta["vessel_count"] <= 0 or meta["route_count"] <= 0:
+        raise ValueError("No vessels or routes in the collector snapshot")
+    return stamp
+
+
 def verify_snapshot(request, base, sha, after, *, collector_only=False):
     from playwright.sync_api import Error as PlaywrightError
 
@@ -116,19 +133,9 @@ def verify_snapshot(request, base, sha, after, *, collector_only=False):
             ):
                 raise ValueError("Worker release does not match the expected SHA")
             meta = read_json(request, f"{base}/live/meta.json")
-            if sha and meta.get("release_sha") != sha:
-                raise ValueError("Collector release does not match the expected SHA")
-            stamp = datetime.fromisoformat(meta["generated_at"])
-            if stamp.utcoffset() is None:
-                raise ValueError("Snapshot timestamp has no time zone")
-            if after and stamp <= after:
-                raise ValueError(
-                    f"Collector snapshot has not advanced past {after.isoformat()}"
-                )
+            stamp = verify_meta(meta, sha, after, datetime.now(UTC))
             outlook = read_json(request, f"{base}/live/outlook.json")
             verify_outlook(outlook, sha, after, datetime.now(UTC))
-            if meta["vessel_count"] <= 0 or meta["route_count"] <= 0:
-                raise ValueError("No vessels or routes in the collector snapshot")
             if collector_only:
                 verify_collector_board(request, base, sha, after)
             return stamp

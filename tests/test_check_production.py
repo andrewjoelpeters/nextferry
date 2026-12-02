@@ -6,6 +6,7 @@ import pytest
 from scripts.check_production import (
     verify_board_fragment,
     verify_collector_board,
+    verify_meta,
     verify_outlook,
 )
 
@@ -91,3 +92,18 @@ def test_collector_preflight_reads_the_public_htmx_board_and_rejects_an_old_rele
         timeout=15_000,
     )
     response.dispose.assert_called_once()
+
+
+def test_metadata_cannot_supply_a_future_or_pre_activation_timestamp():
+    now = datetime.fromtimestamp(150, UTC)
+    after = datetime.fromtimestamp(100.5, UTC)
+    meta = {"release_sha": "new", "route_count": 2, "vessel_count": 4}
+    for stamp, message in ((100.25, "has not advanced"), (210.000001, "in the future")):
+        meta["generated_at"] = datetime.fromtimestamp(stamp, UTC).isoformat()
+        with pytest.raises(ValueError, match=message):
+            verify_meta(meta, "new", after, now)
+    current = datetime.fromtimestamp(100.75, UTC)
+    assert (
+        verify_meta(dict(meta, generated_at=current.isoformat()), "new", after, now)
+        == current
+    )

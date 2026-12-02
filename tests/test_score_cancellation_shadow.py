@@ -6,6 +6,7 @@ from datetime import date, datetime
 from backend import bulletin_history
 from backend.database import get_connection, init_db
 from backend.drive_on import save_replay
+from scripts import score_cancellation_shadow
 from scripts.score_cancellation_shadow import named_slots, score, shadow_at
 
 RESET = "Sea/BI - Schedule reset due to late vessels, 9:45 pm sailings cancelled"
@@ -70,7 +71,16 @@ def test_daily_shadow_joins_exact_receipts_outlooks_and_any_operating_boat(
         closing(get_connection()) as history,
         closing(sqlite3.connect(archive_path)) as archive,
     ):
-        for issue in (first, first + 1, first + 100, first + 300, first + 901):
+        for seconds, availability in (
+            (0, "reported"),
+            (1, "reported"),
+            (100, "reported"),
+            (101, "reassigned"),
+            (102, "ambiguous"),
+            (300, "reported"),
+            (901, "reported"),
+        ):
+            issue = first + seconds
             save_replay(
                 history,
                 "outlook",
@@ -83,7 +93,10 @@ def test_daily_shadow_joins_exact_receipts_outlooks_and_any_operating_boat(
                             "destination": 8,
                             "scheduled": king_slot,
                             "vessel": "Walla Walla",
-                            "state": "space",
+                            "state": "space"
+                            if availability == "reported"
+                            else "unknown",
+                            "availability": availability,
                         },
                         {
                             "origin": 8,
@@ -101,20 +114,31 @@ def test_daily_shadow_joins_exact_receipts_outlooks_and_any_operating_boat(
                day_of_week,hour_of_day) VALUES (30,'Spokane',12,8,?,?,20,5,14)""",
             ("2026-10-24T14:30:00-07:00", "2026-10-24T14:50:00-07:00"),
         )
-        result = score(archive, history, date(2026, 10, 24))
+        original_audit = score_cancellation_shadow.audit_published
+        audits = []
 
-        assert result["saved_outlooks"] == 5
+        def counted_audit(*args):
+            audits.append(args[-1])
+            return original_audit(*args)
+
+        monkeypatch.setattr(score_cancellation_shadow, "audit_published", counted_audit)
+        result = score(archive, history, date(2026, 10, 24))
+        assert [int(cutoff.timestamp()) for cutoff in audits] == [first + 1]
+
+        assert result["saved_outlooks"] == 7
         assert result["alert_coverage_by_issue"] == {
             "missing_alert_poll": 1,
-            "fresh": 3,
+            "fresh": 5,
             "stale_alert_poll": 1,
         }
         assert result["named_slot_issue_counts"] == {
-            "different_vessel": 2,
+            "different_vessel": 4,
+            "ambiguous": 2,
             "would_exclude": 2,
         }
         assert result["distinct_slots_by_status"] == {
             "different_vessel": 1,
+            "ambiguous": 1,
             "would_exclude": 1,
         }
         assert result["first_proposal_outcomes"] == {"departed_after_issue": 1}
@@ -122,3 +146,7 @@ def test_daily_shadow_joins_exact_receipts_outlooks_and_any_operating_boat(
         assert suggestion["issue"] == first + 1
         assert suggestion["departure_evidence"] == [stamp("14:50:00")]
         assert shadow_at(archive, history, first + 300) == ("fresh", [])
+        for seconds, availability in ((101, "reassigned"), (102, "ambiguous")):
+            _, checks = shadow_at(archive, history, first + seconds)
+            [unmatched] = [check for check in checks if check["state"] == "ambiguous"]
+            assert unmatched["published"][0]["availability"] == availability

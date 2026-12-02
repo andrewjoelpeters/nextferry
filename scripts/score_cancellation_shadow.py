@@ -112,7 +112,6 @@ def shadow_at(archive, history, issue):
         published[row["origin"], row["destination"], row["scheduled"]].append(row)
 
     checks = []
-    proposals = []
     for key, directives in sorted(notices.items()):
         rows = published[key]
         directive = directives[0]
@@ -122,7 +121,10 @@ def shadow_at(archive, history, issue):
             state = "absent_from_outlook"
         elif rows[0]["state"] == "cancelled":
             state = "already_cancelled"
-        elif directive["named_vessel"] and not rows[0].get("vessel"):
+        elif directive["named_vessel"] and (
+            not rows[0].get("vessel")
+            or rows[0].get("availability") in ("reassigned", "ambiguous")
+        ):
             state = "ambiguous"
         elif directive["named_vessel"] and vessel_key(rows[0]["vessel"]) != vessel_key(
             directive["named_vessel"]
@@ -130,7 +132,6 @@ def shadow_at(archive, history, issue):
             state = "different_vessel"
         else:
             state = "would_exclude"
-            proposals.append(directive)
         checks.append(
             {
                 "slot": key,
@@ -138,34 +139,16 @@ def shadow_at(archive, history, issue):
                 "state": state,
                 "notice": directive,
                 "published": [
-                    {"vessel": row.get("vessel"), "state": row["state"]} for row in rows
+                    {
+                        "vessel": row.get("vessel"),
+                        "state": row["state"],
+                        "availability": row.get("availability"),
+                    }
+                    for row in rows
                 ],
             }
         )
 
-    if proposals:
-        audit = audit_published(
-            archive,
-            history,
-            {"slots": [], "named_cancellations": proposals},
-            datetime.fromtimestamp(issue, UTC),
-        )
-        outcomes = {
-            (
-                row["origin"],
-                row["destination"],
-                int(datetime.fromisoformat(row["scheduled"]).timestamp()),
-            ): row
-            for row in audit["decisions"]
-            if row["suppressed"]
-        }
-        for check in checks:
-            if check["state"] == "would_exclude":
-                event = outcomes[check["slot"]]
-                check.update(
-                    outcome=event["outcome"],
-                    departure_evidence=event["departure_evidence"],
-                )
     return "fresh", checks
 
 
@@ -184,12 +167,36 @@ def score(archive, history, day):
     for (issue,) in issues:
         status, checks = shadow_at(archive, history, issue)
         poll_coverage[status] += 1
+        proposals = []
         for check in checks:
             state, slot = check["state"], check["slot"]
             observations[state] += 1
             distinct[state].add(slot)
-            if state == "would_exclude":
-                first_proposals.setdefault(slot, check)
+            if state == "would_exclude" and slot not in first_proposals:
+                proposals.append(check)
+        if not proposals:
+            continue
+        audit = audit_published(
+            archive,
+            history,
+            {
+                "slots": [],
+                "named_cancellations": [check["notice"] for check in proposals],
+            },
+            datetime.fromtimestamp(issue, UTC),
+        )
+        outcomes = {}
+        for row in audit["decisions"]:
+            if row["suppressed"]:
+                scheduled = int(datetime.fromisoformat(row["scheduled"]).timestamp())
+                outcomes[row["origin"], row["destination"], scheduled] = row
+        for check in proposals:
+            event = outcomes[check["slot"]]
+            check.update(
+                outcome=event["outcome"],
+                departure_evidence=event["departure_evidence"],
+            )
+            first_proposals[check["slot"]] = check
     return {
         "service_day": day.isoformat(),
         "saved_outlooks": len(issues),

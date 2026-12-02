@@ -25,6 +25,8 @@ def read_json(request, url):
 def verify_outlook(outlook, sha, after, now):
     if not isinstance(outlook, dict):
         raise ValueError("Expected a public outlook object")
+    if not isinstance(outlook.get("sailings"), list):
+        raise ValueError("Public outlook is missing its sailings array")
     if sha and outlook.get("release_sha") != sha:
         raise ValueError("Public outlook does not match the expected release SHA")
     issue = outlook["now"]

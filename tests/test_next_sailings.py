@@ -781,6 +781,91 @@ def test_archived_walla_walla_eta_outlier_uses_the_crossing_estimate(
     assert rows[0]["rejected_wsdot_eta"] == int(vessel.eta.timestamp())
 
 
+@pytest.mark.parametrize("position_age", [90, 181])
+def test_archived_tacoma_position_is_a_shadow_on_the_immediate_return(
+    monkeypatch, tmp_path, position_age
+):
+    from contextlib import closing
+    from types import SimpleNamespace
+
+    from backend import next_sailings
+    from backend.database import get_connection, init_db
+    from backend.drive_on import build_outlook
+
+    now = datetime(2026, 1, 30, 17, 20, tzinfo=PT)
+    monkeypatch.setattr(next_sailings, "current_time", lambda: now)
+    monkeypatch.setattr("backend.database.get_db_path", lambda: tmp_path / "shadow.db")
+    init_db()
+    vessel = _make_vessel(
+        at_dock=False,
+        scheduled_departure=now - timedelta(minutes=35),
+        name="Tacoma",
+    )
+    vessel.left_dock = now.replace(hour=16, minute=54, second=31)
+    vessel.eta = now.replace(minute=51)
+    vessel.delay = vessel.left_dock - vessel.scheduled_departure
+    vessel.timestamp = now - timedelta(seconds=position_age)
+    vessel.latitude, vessel.longitude, vessel.speed = 47.606548, -122.488743, 12.3
+    vessel.departing_terminal_id, vessel.arriving_terminal_id = 7, 3
+    current = _make_directional_sailing(0, vessel="Tacoma").model_copy(
+        update={
+            "departing_terminal_id": 7,
+            "arriving_terminal_id": 3,
+            "scheduled_departure": vessel.scheduled_departure,
+        }
+    )
+    returning = current.model_copy(
+        update={
+            "departing_terminal_id": 3,
+            "arriving_terminal_id": 7,
+            "scheduled_departure": now.replace(minute=35),
+        }
+    )
+    later = current.model_copy(
+        update={
+            "departing_terminal_id": 7,
+            "arriving_terminal_id": 3,
+            "scheduled_departure": now.replace(hour=19, minute=0),
+        }
+    )
+    _, following, next_trip = get_next_sailings_by_boat(
+        {1: [current, returning, later]}, [vessel]
+    )[1]
+    trace = following.inbound_prediction_trace
+    assert trace.predicted_departure == now.replace(hour=18, minute=1)
+    assert following.inbound_vessel_eta == vessel.eta
+    assert next_trip.prediction_trace.position_eta_shadow is None
+    with closing(get_connection()) as db:
+        rows = build_outlook(
+            db,
+            [
+                SimpleNamespace(
+                    schedules=[
+                        SimpleNamespace(
+                            departing_terminal_id=3,
+                            arriving_terminal_id=7,
+                            times=[following],
+                        )
+                    ]
+                )
+            ],
+            [],
+            int(now.timestamp()),
+        )
+    assert rows[0]["departure"] == int(trace.predicted_departure.timestamp())
+    if position_age > 180:
+        assert trace.position_eta_shadow is None
+        assert "position_eta_shadow" not in rows[0]
+    else:
+        assert rows[0]["position_eta_shadow"]["departure"] == int(
+            now.replace(minute=44).timestamp()
+        )
+        assert (
+            rows[0]["position_eta_shadow"]["reported_at"]
+            == vessel.timestamp.timestamp()
+        )
+
+
 def test_inbound_eta_guard_respects_plausible_remaining_crossing_time():
     from backend.next_sailings import _inbound_eta_fallback
 

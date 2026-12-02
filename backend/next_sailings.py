@@ -9,12 +9,14 @@ from zoneinfo import ZoneInfo
 from backend.config import CROSSING_TIME_MINUTES, ROUTES
 
 from .database import get_docked_since
+from .inbound_position import arrival_ceiling
 from .replay import PT, current_time
 from .serializers import (
     DirectionalSailing,
     DirectionalSchedule,
     EtaBoundedTrace,
     FlatPropagationTrace,
+    PositionEtaShadow,
     RawDirectionalSchedule,
     RouteSchedule,
     Vessel,
@@ -312,7 +314,7 @@ def propigate_delays(
 # ---------------------------------------------------------------------------
 
 
-def _predict_return(previous, following, route, now):
+def _predict_return(previous, following, route, now, vessel=None):
     """Predict the next turn from the preceding trip's departure and crossing."""
     delay = previous.delay_in_minutes or 0
     departure = datetime.fromtimestamp(
@@ -383,6 +385,37 @@ def _predict_return(previous, following, route, now):
     )
     if trace:
         trace.rejected_wsdot_eta = rejected_wsdot_eta
+        if (
+            vessel
+            and vessel.timestamp
+            and vessel.timestamp.utcoffset() is not None
+            and source == "wsdot_eta"
+        ):
+            ceiling = arrival_ceiling(
+                (previous.departing_terminal_id, previous.arriving_terminal_id),
+                (vessel.latitude, vessel.longitude),
+                vessel.speed,
+                vessel.timestamp.timestamp(),
+                previous.vessel_left_dock.timestamp()
+                if previous.vessel_left_dock
+                else None,
+                now.timestamp(),
+                CROSSING_TIME_MINUTES[route] * 60,
+            )
+            if ceiling is not None and ceiling < eta.timestamp():
+                alternate = predict_eta_bounded_delay(
+                    delay,
+                    datetime.fromtimestamp(ceiling, UTC),
+                    following.scheduled_departure,
+                    route,
+                    arrival_source="estimated_crossing",
+                )
+                if alternate and alternate.delay_minutes < trace.delay_minutes:
+                    trace.position_eta_shadow = PositionEtaShadow(
+                        reported_at=vessel.timestamp,
+                        arrival=alternate.predicted_arrival,
+                        departure=alternate.predicted_departure,
+                    )
         following.delay_in_minutes = trace.delay_minutes
         following.prediction_trace = trace
         if live and (
@@ -464,7 +497,9 @@ def _predict_assigned_sailings(sailings, vessel):
                 != _delay_service_day(following.scheduled_departure)
             ):
                 break
-            _predict_return(previous, following, route, now)
+            _predict_return(
+                previous, following, route, now, vessel if previous is current else None
+            )
 
     if current.departed:
         last_departure = current.vessel_left_dock or current.scheduled_departure

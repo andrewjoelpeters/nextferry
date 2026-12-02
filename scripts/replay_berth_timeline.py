@@ -153,7 +153,7 @@ def timeline(origin, dest, route, delay, shared, seed):
         )
 
 
-def run_case(origin, dest, route, delay, shared, seed, *, sample):
+def run_case(origin, dest, route, delay, shared, seed, *, sample, include_board=False):
     # Share one state cache across frames. Reset it before the next world.
     with (
         patch.object(next_sailings, "CACHED_DELAYS", {}),
@@ -183,11 +183,12 @@ def run_case(origin, dest, route, delay, shared, seed, *, sample):
             }
             # The collector builds alert metadata in the order rendered on the board.
             prefix = f"{origin['id']}-{dest['id']}-"
-            board = [
-                row["vessel"]
+            board_rows = [
+                (key, row)
                 for key, row in artifacts["meta.json"]["alert_trips"].items()
                 if key.startswith(prefix) and row["state"] != "ended"
             ]
+            board = [row["vessel"] for _, row in board_rows]
             if (
                 outlook["now"] != now.timestamp()
                 or forecasts.keys() - expected.keys()
@@ -201,7 +202,7 @@ def run_case(origin, dest, route, delay, shared, seed, *, sample):
             error = None
             if first is not None and actual is not None:
                 error = (forecasts[first] - instant(actual).timestamp()) / 60
-            yield dict(
+            decision = dict(
                 minute=minute,
                 phase=phase,
                 expected=expected,
@@ -214,6 +215,18 @@ def run_case(origin, dest, route, delay, shared, seed, *, sample):
                 absent=actual is not None and first is None,
                 error_minutes=error,
             )
+            if include_board:
+                decision["board"] = [
+                    dict(
+                        vessel=row["vessel"],
+                        state=row["state"],
+                        scheduled=(int(key.rsplit("-", 1)[-1]) - instant(0).timestamp())
+                        / 60,
+                        estimate=decision["estimates"][row["vessel"]],
+                    )
+                    for key, row in board_rows
+                ]
+            yield decision
 
 
 def suite(seeds):

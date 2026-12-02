@@ -1063,3 +1063,68 @@ def test_overlapping_published_assignments_cannot_create_live_return(monkeypatch
     _, returning = get_next_sailings_by_boat({1: [current, overlap]}, [vessel])[1]
     assert returning.prediction_trace is None
     assert returning.inbound_vessel_name is None
+
+
+def test_repeated_pacific_hour_keeps_the_two_sailing_assignments_distinct(monkeypatch):
+    from backend import next_sailings
+
+    first = datetime(2026, 11, 1, 1, 20, tzinfo=PT)
+    second = first.replace(fold=1)
+    now = second.replace(minute=15)
+    monkeypatch.setattr(next_sailings, "current_time", lambda: now)
+    monkeypatch.setattr(next_sailings, "get_docked_since", lambda *args: None)
+    sailings = [
+        _make_directional_sailing(0).model_copy(update={"scheduled_departure": stamp})
+        for stamp in (first, second)
+    ]
+    vessel = _make_vessel(scheduled_departure=second)
+
+    for positions in ([], [vessel]):
+        board = get_next_sailings_by_boat({1: sailings}, positions)[1]
+        assert [trip.scheduled_departure.isoformat() for trip in board] == [
+            second.isoformat()
+        ]
+        assert board[0].vessel_at_dock is (True if positions else None)
+
+
+@pytest.mark.parametrize("fixed_offset", [False, True])
+@pytest.mark.parametrize(
+    ("scheduled", "now"),
+    [
+        (
+            datetime(2026, 11, 1, 1, 55, tzinfo=PT),
+            datetime(2026, 11, 1, 1, 5, tzinfo=PT, fold=1),
+        ),
+        (
+            datetime(2026, 3, 8, 1, 55, tzinfo=PT),
+            datetime(2026, 3, 8, 3, 5, tzinfo=PT),
+        ),
+    ],
+)
+def test_dock_departure_forecast_uses_elapsed_minutes_across_pacific_clock_change(
+    monkeypatch, scheduled, now, fixed_offset
+):
+    from backend import next_sailings
+    from backend.display_processing import _departure_estimate
+    from backend.live_data import build_ferry_data
+
+    monkeypatch.setattr(next_sailings, "current_time", lambda: now)
+    monkeypatch.setattr(next_sailings, "get_docked_since", lambda *args: None)
+    monkeypatch.setattr(next_sailings, "CACHED_DELAYS", {})
+    vessel = _make_vessel(scheduled_departure=scheduled)
+    vessel.eta = scheduled.replace(minute=50)
+    if fixed_offset:
+        scheduled = datetime.fromisoformat(scheduled.isoformat())
+        vessel.scheduled_departure = scheduled
+    trip = _make_directional_sailing(0).model_copy(
+        update={"scheduled_departure": scheduled}
+    )
+
+    monkeypatch.setattr(next_sailings, "get_vessel_positions", lambda: [vessel])
+    next_sailings.get_vessels_with_delays()
+    assert vessel.delay == timedelta(minutes=10)
+    board = get_next_sailings_by_boat({1: [trip]}, [vessel])[1][0]
+    expected = now.isoformat()
+    assert board.prediction_trace.predicted_departure.isoformat() == expected
+    assert _departure_estimate(board).isoformat() == expected
+    assert build_ferry_data([vessel])[0]["PredictedDeparture"] == expected

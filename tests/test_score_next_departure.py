@@ -1,0 +1,104 @@
+import sqlite3
+from contextlib import closing
+from datetime import date, datetime
+
+import pytest
+
+from backend.drive_on import save_replay
+from backend.replay import PT
+from scripts.score_next_departure import score, service_start
+
+DAY = date(2026, 11, 29)
+START = service_start(DAY)
+
+
+def archive():
+    db = sqlite3.connect(":memory:")
+    db.executescript("""
+        CREATE TABLE drive_on_replays(
+            artifact, observed, payload, PRIMARY KEY (artifact, observed)
+        );
+        CREATE TABLE sailing_events(
+            departing_terminal_id, arriving_terminal_id, scheduled_departure,
+            vessel_name, actual_departure
+        );
+    """)
+    return db
+
+
+def event(db, scheduled, time, vessel):
+    db.execute(
+        "INSERT INTO sailing_events VALUES (3,7,?,?,?)",
+        (
+            datetime.fromtimestamp(START + scheduled, PT).isoformat(),
+            vessel,
+            datetime.fromtimestamp(START + time, PT).isoformat(),
+        ),
+    )
+
+
+def row(scheduled, estimate, vessel, state="unknown"):
+    return dict(
+        origin=3,
+        destination=7,
+        scheduled=START + scheduled,
+        departure=START + estimate,
+        vessel=vessel,
+        state=state,
+        availability="missing",
+    )
+
+
+def outlook(db, offset, rows):
+    issue = START + offset
+    save_replay(db, "outlook", issue, {"now": issue, "sailings": rows})
+
+
+def test_scores_vessel_order_and_clock_on_shared_issues_during_long_delay():
+    with closing(archive()) as ref, closing(archive()) as candidate:
+        event(ref, -10800, 300, "Delayed")
+        event(ref, 600, 750, "Following")
+        rows = [row(600, 1000, "Following"), row(-10800, 1400, "Delayed")]
+        improved = [row(600, 750, "Following"), row(-10800, 360, "Delayed")]
+        outlook(ref, 0, rows)
+        outlook(candidate, 0, improved)
+        # At the 03:05 decision the recorded 03:05 boat has already left;
+        # the candidate has an older issue and cannot be paired with this one.
+        outlook(ref, 300, rows)
+        report = score(ref, candidate, DAY, DAY)
+
+    overall = report["groups"]["3-7"]
+    late = report["groups"]["120m_or_more"]
+    assert overall["known_next"] == 3
+    assert overall["paired_issues"] == late["shared_scored"] == 1
+    assert late["shared_sailings"] == 1
+    assert late["reference"]["wrong_next_vessel"] == 1
+    assert late["reference"]["late_over_10"] == 1
+    assert late["candidate"]["wrong_next_vessel"] == 0
+    assert late["candidate"]["absolute_error_seconds"] == 60
+    assert report["groups"]["next_two_within_15m"]["shared_scored"] == 1
+
+
+def test_does_not_skip_ambiguous_earliest_event_or_score_through_a_cancellation():
+    with closing(archive()) as ref, closing(archive()) as candidate:
+        event(ref, 100, 200, "First")
+        event(ref, 100, 1000, "Conflicting assignment")
+        event(ref, 400, 500, "Following")
+        rows = [row(100, 200, "First", "cancelled"), row(400, 500, "Following")]
+        for db in (ref, candidate):
+            outlook(db, 0, rows)
+        report = score(ref, candidate, DAY, DAY)
+
+    counts = report["groups"]["3-7"]
+    assert counts["ambiguous_next"] == 3
+    assert counts["known_next"] == 1
+    assert counts["reference"]["issued"] == 2
+    assert counts["reference"]["scored"] == 1
+    assert counts["reference"]["wrong_next_sailing"] == 0
+
+
+def test_rejects_an_outlook_with_a_future_payload_clock():
+    with closing(archive()) as ref, closing(archive()) as candidate:
+        save_replay(ref, "outlook", START, {"now": START + 300, "sailings": []})
+        with pytest.raises(ValueError, match="Outlook payload clock"):
+            score(ref, candidate, DAY, DAY)

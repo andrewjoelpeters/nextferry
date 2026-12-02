@@ -61,6 +61,8 @@ def check(browser, base, view):
     initial_card = card.element_handle()
     card.locator("summary").click()
     expect(card).to_have_attribute("open", "")
+    expect(card.locator(".space-time-departure")).to_be_visible()
+    expect(card.locator(".space-time-full")).to_be_visible()
     warning = page.locator(
         "#feed-status" if view == "/drive-on" else "#space-freshness"
     )
@@ -78,6 +80,8 @@ def check(browser, base, view):
     page.clock.fast_forward(122_000)
     expect(warning).to_be_visible()
     expect(card).to_have_attribute("open", "")
+    expect(card.locator(".space-times")).to_be_hidden()
+    expect(card.locator(".space-figure svg")).to_be_visible()
     # Simulate a restored tab. No navigation, pull-to-refresh or reload.
     state.update(stamp=initial + 153, interval=600, offline=False)
     with page.expect_response(lambda r: r.url.endswith("/next-sailings") and r.ok):
@@ -88,6 +92,7 @@ def check(browser, base, view):
     expect(warning).to_be_hidden()
     expect(card).to_have_attribute("open", "")
     expect(card).to_be_visible()
+    expect(card.locator(".space-times")).to_be_visible()
     # A minute into an advertised ten-minute idle interval is still fresh.
     page.clock.fast_forward(61_000)
     expect(warning).to_be_hidden()

@@ -3,7 +3,7 @@
 import argparse
 import json
 import sqlite3
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from contextlib import closing
 from datetime import date, datetime, timedelta
 from itertools import groupby
@@ -46,8 +46,8 @@ def examples(db, lead, test_start):
             events[origin, dest, scheduled, vessel].add(actual)
     records = db.execute("""SELECT departing_terminal_id,arriving_terminal_id,
         unixepoch(departure_time),unixepoch(collected_at),vessel_name,drive_up_space_count,max_space_count
-        FROM sailing_space_snapshots ORDER BY 1,2,3,4""")
-    previous = {}
+        FROM sailing_space_snapshots WHERE unixepoch(collected_at) IS NOT NULL ORDER BY 1,2,3,4""")
+    previous = defaultdict(deque)
     for (a, b, scheduled), group in groupby(records, key=lambda r: r[:3]):
         if scheduled is None or (a, b) not in PAIRS:
             continue
@@ -56,8 +56,19 @@ def examples(db, lead, test_start):
             (stamp, set(r[4:] for r in rows))
             for stamp, rows in groupby(group, key=lambda r: r[3])
         ]
-        carryover = previous_space(previous.get((a, b)), cutoff)
-        previous[a, b] = (scheduled, frames)
+        preceding = previous[a, b]
+        while preceding and preceding[0][0] < cutoff - 90 * 60:
+            preceding.popleft()
+        last_visible = next(
+            (
+                slot
+                for slot in reversed(preceding)
+                if slot[0] < cutoff and slot[1][0][0] <= cutoff
+            ),
+            None,
+        )
+        carryover = previous_space(last_visible, cutoff)
+        preceding.append((scheduled, frames))
         past = [(t, rows) for t, rows in frames if t <= cutoff]
         if not past:
             continue

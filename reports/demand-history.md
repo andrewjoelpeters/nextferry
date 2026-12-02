@@ -23,7 +23,7 @@ For reproduction, run `uv run python -m scripts.benchmark_demand_history /path/t
 
 ## Does the previous sailing help?
 
-I tested whether a recent count for the preceding observed scheduled slot in the same direction helps forecast zero on the next sailing. The preceding slot must be scheduled within 90 minutes before cutoff. Its count must be the most recent receipt at cutoff, at most 45 minutes old, and unambiguous. A zero or positive count adds one step to the same smoothed capacity-and-calendar model. With unavailable evidence the model uses the calendar forecast. The experiment reuses the earlier training and evaluation blocks, which have already been inspected during development.
+I tested whether a recent count for the preceding observed scheduled slot in the same direction helps forecast zero on the next sailing. The preceding slot must be scheduled within 90 minutes before cutoff. Select the closest preceding slot that had been observed by cutoff. Its latest receipt by cutoff must be at most 45 minutes old and unambiguous. A zero or positive count adds one step to the same smoothed capacity-and-calendar model. With unavailable evidence the model uses the calendar forecast. The experiment reuses the earlier training and evaluation blocks, which have already been inspected during development.
 
 | Archive | Lead | Resolved | Calendar Brier score | With previous sailing |
 |---|---:|---:|---:|---:|

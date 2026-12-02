@@ -37,6 +37,17 @@ def test_missing_count_censors_open_but_preserves_a_confirmed_zero():
             "INSERT INTO sailing_space_snapshots VALUES(3,7,'2026-01-06T15:00Z',?,'A',?,100)",
             (f"2026-01-06T14:{minute}Z", count),
         )
+    # A preceding slot observed before the cutoff provides context. A closer
+    # scheduled slot visible only in a later receipt cannot replace it.
+    db.execute(
+        "INSERT INTO sailing_space_snapshots VALUES(3,7,'2026-01-06T14:15Z','2026-01-06T14:15Z','A',0,100)"
+    )
+    [target] = list(examples(db, 5, date(2026, 1, 5)))
+    assert target[-2:] == ("zero", True)
+    db.execute(
+        "INSERT INTO sailing_space_snapshots VALUES(3,7,'2026-01-06T14:35Z','2026-01-06T14:56Z','A',80,100)"
+    )
+    assert list(examples(db, 5, date(2026, 1, 5))) == [target]
     assert list(examples(db, 5, date(2026, 1, 5)))[0][-1] is True
     db.execute(
         "UPDATE sailing_space_snapshots SET drive_up_space_count=2 WHERE drive_up_space_count=0"

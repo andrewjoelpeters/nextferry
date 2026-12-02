@@ -2,67 +2,14 @@
 
 import argparse
 import json
-import re
 import sqlite3
 from contextlib import closing
 from datetime import datetime
-from html.parser import HTMLParser
 from pathlib import Path
 
 from backend.bulletin_history import bulletins_at
 from backend.replay import PT
-
-
-class PlainText(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.parts = []
-
-    def handle_starttag(self, tag, attrs):
-        if tag in {"br", "p", "div", "li", "tr"}:
-            self.parts.append(" ")
-
-    def handle_endtag(self, tag):
-        if tag in {"p", "div", "li", "tr"}:
-            self.parts.append(" ")
-
-    def handle_data(self, data):
-        self.parts.append(data)
-
-
-def plain(value):
-    parser = PlainText()
-    parser.feed(value or "")
-    parser.close()
-    return " ".join("".join(parser.parts).split())
-
-
-def driver_wait_notice(title):
-    """Decode the observed WSF single-terminal headlines, leaving other text unknown."""
-    headline = re.sub(r"^edm/king\s*-\s*(?:update\s*[-:]\s*)?", "", title.casefold())
-    cleared = re.fullmatch(
-        r"no extended wait for drivers departing (?:the )?(edmonds|kingston)(?: terminal)?",
-        headline,
-    )
-    if cleared:
-        return dict(terminal=cleared[1], status="cleared", estimated_hours=None)
-
-    notice = re.fullmatch(
-        r"(edmonds|kingston) terminal status\s*-\s*"
-        r"(no extended wait|(?:one|two|three|[123]) hour wait)(?: for drivers)?"
-        r"(?:, (no wsp boarding pass required|wsp boarding pass required))?",
-        headline,
-    )
-    if not notice:
-        return None
-    amount = notice[2].split()[0]
-    hours = {"1": 1, "one": 1, "2": 2, "two": 2, "3": 3, "three": 3}.get(amount)
-    result = dict(
-        terminal=notice[1], status="wait" if hours else "cleared", estimated_hours=hours
-    )
-    if notice[3]:
-        result["wsp_boarding_pass_required"] = notice[3] == "wsp boarding pass required"
-    return result
+from backend.terminal_waits import driver_wait_notice, plain
 
 
 def route_messages(payload, route):

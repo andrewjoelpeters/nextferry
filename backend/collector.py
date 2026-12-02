@@ -45,6 +45,7 @@ from .next_sailings import get_next_sailings, get_vessels_with_delays
 from .queue_cameras import archive_cameras
 from .replay import PT, activate_replay, current_time, get_replay_time
 from .sailing_space import build_sailing_space_lookup
+from .terminal_waits import load_waits
 from .timetable import build_week, timetable_rows
 from .wsdot_client import get_sailing_space, get_schedule_today
 
@@ -183,6 +184,9 @@ def _collect_cycle(persist_history, interval_override=None):
             "interval": interval,
             "day": service_day,
             "sailings": outlook,
+            "terminal_waits": load_waits(
+                get_db_path().parent / "wsf-bulletins.db", generated_at
+            ),
             "today": timetable_rows(schedules.values()),
         },
         "ferry-data.json": ferry_data,

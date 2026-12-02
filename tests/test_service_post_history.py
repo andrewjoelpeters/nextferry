@@ -3,6 +3,7 @@ from contextlib import closing
 from datetime import datetime
 from types import SimpleNamespace
 
+import pytest
 import requests
 
 from backend import service_post_history as history
@@ -48,7 +49,7 @@ def test_archive_uses_first_seen_and_index_times_for_each_post_revision(
             "https://wsdot.com/ferries/schedule/bulletin.aspx#120525",
             "https://other.example/ferries/schedule/bulletin.aspx#120526",
         )
-    feeds = iter([[first], [first, revision], [revision]])
+    feeds = iter([[first, first], [first, revision], [revision]])
     clocks = iter([epoch("13:53:00"), epoch("13:55:00"), epoch("13:57:00")])
 
     def fetch(_, *, params, timeout):
@@ -126,3 +127,58 @@ def test_multiple_official_links_leave_the_bulletin_id_unresolved():
         )
         is None
     )
+
+
+@pytest.mark.parametrize(
+    "malformation", ["null_facet", "null_feature", "bad_uri", "duplicate"]
+)
+def test_malformed_feed_is_recorded_as_a_failed_poll(
+    tmp_path, monkeypatch, malformation
+):
+    first = post("same", "2026-10-05T13:51:00Z")
+    if malformation == "null_facet":
+        first["post"]["record"]["facets"] = [None]
+    elif malformation == "null_feature":
+        first["post"]["record"]["facets"] = [{"features": [None]}]
+    elif malformation == "bad_uri":
+        first["post"]["uri"] += "/another"
+    feed = [first]
+    if malformation == "duplicate":
+        feed.append(post("same", "2026-10-05T13:51:00Z", text="Contradiction"))
+    monkeypatch.setattr(
+        history.requests,
+        "get",
+        lambda *args, **kwargs: SimpleNamespace(
+            raise_for_status=lambda: None, json=lambda: {"feed": feed}
+        ),
+    )
+    received = epoch("13:53:00")
+    monkeypatch.setattr(history, "time_ns", lambda: received * 1_000_000)
+    path = tmp_path / "posts.db"
+    history.archive_service_posts(path)
+    with closing(sqlite3.connect(path)) as db:
+        result = replay(db, 0, received)
+    assert result["last_attempt_status"] == "failed"
+    assert result["posts"] == []
+
+
+def test_submicrosecond_index_clock_is_rounded_up_at_replay_cutoff(
+    tmp_path, monkeypatch
+):
+    item = post("precise", "2026-10-05T13:53:00.000000999Z")
+    monkeypatch.setattr(
+        history.requests,
+        "get",
+        lambda *args, **kwargs: SimpleNamespace(
+            raise_for_status=lambda: None, json=lambda: {"feed": [item]}
+        ),
+    )
+    cutoff = epoch("13:53:00")
+    monkeypatch.setattr(history, "time_ns", lambda: cutoff * 1_000_000)
+    path = tmp_path / "posts.db"
+    history.archive_service_posts(path)
+    with closing(sqlite3.connect(path)) as db:
+        assert replay(db, 0, cutoff)["posts"] == []
+        seen = replay(db, 0, cutoff + 1)["posts"]
+    assert seen[0]["available_ms"] == cutoff + 1
+    assert seen[0]["indexed_at"] == "2026-10-05T13:53:00.000000999Z"

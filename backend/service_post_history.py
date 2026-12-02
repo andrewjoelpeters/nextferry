@@ -4,14 +4,18 @@ import logging
 import re
 import sqlite3
 from contextlib import closing
-from datetime import datetime
-from math import ceil
+from datetime import UTC, datetime
 from time import time_ns
 
 from .wsdot_client import requests
 
 ACCOUNT = "did:plc:mooauhyi27jxxgybaa2wdqph"
 POST_PREFIX = f"at://{ACCOUNT}/app.bsky.feed.post/"
+RECORD_KEY = re.compile(r"[A-Za-z0-9._~:\-]{1,512}")
+POST_CLOCK = re.compile(
+    r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.([0-9]+))?(Z|[+-]\d{2}:\d{2})"
+)
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 BULLETIN_LINK = re.compile(
     r"https://(?:www\.)?wsdot\.com/ferries/schedule/bulletin\.aspx#([0-9]{1,10})",
     re.IGNORECASE,
@@ -19,11 +23,30 @@ BULLETIN_LINK = re.compile(
 logger = logging.getLogger(__name__)
 
 
+def objects(value):
+    if not isinstance(value, list) or any(not isinstance(item, dict) for item in value):
+        raise ValueError("Invalid objects in WSF service feed")
+    return value
+
+
+def indexed_millis(value):
+    parts = POST_CLOCK.fullmatch(value)
+    if not parts or parts[3] == "-00:00":
+        raise ValueError("Invalid WSF service post clock")
+    clock = datetime.fromisoformat(parts[1] + parts[3]) - EPOCH
+    fraction = parts[2] or ""
+    return (
+        (clock.days * 86400 + clock.seconds) * 1000
+        + int(fraction[:3].ljust(3, "0"))
+        + bool(fraction[3:].strip("0"))
+    )
+
+
 def linked_bulletin(record):
     ids = {
         int(match[1])
-        for facet in record.get("facets", [])
-        for feature in facet.get("features", [])
+        for facet in objects(record.get("facets", []))
+        for feature in objects(facet["features"])
         if feature.get("$type") == "app.bsky.richtext.facet#link"
         and isinstance(link := feature.get("uri"), str)
         and (match := BULLETIN_LINK.fullmatch(link))
@@ -43,11 +66,8 @@ def feed_posts():
         timeout=(3, 8),
     )
     response.raise_for_status()
-    feed = response.json()["feed"]
-    if not isinstance(feed, list):
-        raise ValueError("Invalid service post feed")
     posts = {}
-    for item in feed:
+    for item in objects(response.json()["feed"]):
         post = item["post"]
         if item.get("reason") or post["author"]["did"] != ACCOUNT:
             continue
@@ -59,25 +79,24 @@ def feed_posts():
                 isinstance(value, str) for value in (uri, cid, indexed, created, text)
             )
             or not uri.startswith(POST_PREFIX)
-            or not uri[len(POST_PREFIX) :]
             or not cid
         ):
             raise ValueError("Invalid WSF service post")
-        indexed_clock = datetime.fromisoformat(indexed)
-        if (
-            indexed_clock.utcoffset() is None
-            or datetime.fromisoformat(created).utcoffset() is None
-        ):
-            raise ValueError("WSF service post is missing a clock offset")
-        posts[uri, cid] = (
+        key = uri[len(POST_PREFIX) :]
+        if key in (".", "..") or not RECORD_KEY.fullmatch(key):
+            raise ValueError("Invalid WSF service post key")
+        indexed_millis(created)
+        revision = (
             uri,
             cid,
             created,
             indexed,
-            ceil(indexed_clock.timestamp() * 1000),
+            indexed_millis(indexed),
             text,
             linked_bulletin(record),
         )
+        if posts.setdefault((uri, cid), revision) != revision:
+            raise ValueError("Conflicting copies of a WSF post revision")
     return posts.values()
 
 

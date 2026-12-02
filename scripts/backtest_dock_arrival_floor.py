@@ -61,7 +61,10 @@ def inbound_arrival_floor(previous, current, before, now, direction, route):
         return None
 
     # 18 m/s is a generous speed bound. The berth area begins 500 m out.
-    earliest = prior_clock + max(0, distance(*inbound, origin) - 500) / 18
+    remaining = distance(*inbound, origin) - 500
+    if remaining <= 0:
+        return None
+    earliest = prior_clock + remaining / 18
     return earliest if earliest <= dock_clock else None
 
 
@@ -88,15 +91,52 @@ def frame(directory, received, vessel_id, name):
         matches = [
             row
             for row in map(json.loads, source)
-            if row["InService"] is True
-            and (row["VesselID"] == vessel_id or row["VesselName"] == name)
+            if row["VesselID"] == vessel_id or row["VesselName"] == name
         ]
-    if len(matches) != 1 or (matches[0]["VesselID"], matches[0]["VesselName"]) != (
-        vessel_id,
-        name,
+    if (
+        len(matches) != 1
+        or matches[0]["InService"] is not True
+        or (matches[0]["VesselID"], matches[0]["VesselName"]) != (vessel_id, name)
     ):
         return None
     return matches[0]
+
+
+def previous_fleet_receipts(directory):
+    """Use complete poll order, even if a poll has no matching vessel."""
+    times = []
+    for path in directory.glob("vessels_*.jsonl"):
+        try:
+            stamp = datetime.strptime(
+                path.stem.removeprefix("vessels_"), "%Y%m%d_%H%M%S"
+            ).replace(tzinfo=PT)
+        except ValueError:
+            continue
+        if stamp.utcoffset() == stamp.replace(fold=1).utcoffset():
+            times.append(stamp.timestamp())
+    times.sort()
+    return dict(zip(times[1:], times[:-1], strict=True))
+
+
+def resolved_departures(actuals):
+    """Exclude competing vessel assignments and cross-slot clock aliases."""
+    names_by_slot = defaultdict(set)
+    slots_by_clock = defaultdict(set)
+    for (*slot, name), clocks in actuals.items():
+        slot = tuple(slot)
+        names_by_slot[slot].add(name)
+        for clock in clocks:
+            slots_by_clock[name, clock].add(slot)
+    conflicts = {slot for slot, names in names_by_slot.items() if len(names) > 1}
+    conflicts.update(key[:3] for key, clocks in actuals.items() if len(clocks) != 1)
+    for slots in slots_by_clock.values():
+        if len(slots) > 1:
+            conflicts.update(slots)
+    return {
+        key: next(iter(clocks))
+        for key, clocks in actuals.items()
+        if key[:3] not in conflicts and len(clocks) == 1
+    }, conflicts
 
 
 def evaluate(db, directory, history):
@@ -136,6 +176,8 @@ def evaluate(db, directory, history):
         ):
             actuals[a, b, slot, name].add(departure)
 
+    actuals, conflicts = resolved_departures(actuals)
+    preceding = previous_fleet_receipts(directory)
     summary = defaultdict(Counter)
     changed = []
     for vessel_id, rows in visits.items():
@@ -154,8 +196,7 @@ def evaluate(db, directory, history):
             if not levels:
                 continue
             seen.update((slot, level) for level in levels)
-            labels = actuals.get(slot, ())
-            actual = next(iter(labels)) if len(labels) == 1 else None
+            actual = actuals.get(slot)
             for level in levels:
                 summary[level, route].update(
                     observed=1,
@@ -163,6 +204,7 @@ def evaluate(db, directory, history):
                     leaves_within_10=actual is not None and 0 < actual - now <= 600,
                     already_left=actual is not None and actual <= now,
                     unresolved=actual is None,
+                    conflicting_assignment=slot[:3] in conflicts,
                 )
             if index == 0:
                 continue
@@ -171,6 +213,7 @@ def evaluate(db, directory, history):
             ]
             if not (
                 0 < now - before <= MAX_TRANSITION_GAP
+                and preceding.get(now) == before
                 and not prior_docked
                 and prior_slot is not None
                 and prior_name == name

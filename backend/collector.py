@@ -36,6 +36,7 @@ from .data_collector import (
     store_vessels_to_db,
 )
 from .database import extract_sailing_events, get_connection, get_db_path, init_db
+from .departure_positions import record_departure_positions
 from .display_processing import process_routes_for_display
 from .drive_on import build_outlook, record_outlook, save_replay
 from .drive_on_evaluation import daily_report
@@ -44,8 +45,9 @@ from .next_sailings import get_next_sailings, get_vessels_with_delays
 from .queue_cameras import archive_cameras
 from .replay import PT, activate_replay, current_time, get_replay_time
 from .sailing_space import build_sailing_space_lookup
+from .service_post_history import archive_service_posts
 from .timetable import build_week, timetable_rows
-from .wsdot_client import get_sailing_space, get_schedule_today
+from .wsdot_client import get_sailing_space, get_schedule_today, get_vessel_positions
 
 logger = logging.getLogger(__name__)
 
@@ -112,19 +114,33 @@ def poll_interval(now, vessels, schedules_by_route, schedule_requested_at):
 
 
 def collect_once(*, persist_history: bool = True) -> dict[str, Any]:
-    artifacts, _, history_written = _collect_cycle(persist_history)
+    artifacts, _, history_written = _collect_cycle(
+        persist_history,
+        persist_departure_positions=persist_history and get_replay_time() is None,
+    )
     if history_written:
         extract_sailing_events()
     return artifacts
 
 
-def _collect_cycle(persist_history, interval_override=None):
+def _collect_cycle(
+    persist_history, interval_override=None, *, persist_departure_positions=False
+):
     """Fetch WSDOT data and build the live artifacts.
 
     Raises if vessel or sailing data cannot be fetched so the caller can keep
     serving the previous R2 objects instead of publishing a broken snapshot.
     """
-    vessels = get_vessels_with_delays()
+    positions = get_vessel_positions()
+    vessel_received_at = current_time()
+    if persist_departure_positions:
+        try:
+            with closing(get_connection()) as conn, conn:
+                conn.execute("PRAGMA busy_timeout=100")
+                record_departure_positions(conn, positions, vessel_received_at)
+        except Exception:
+            logger.exception("Failed to archive departure positions")
+    vessels = get_vessels_with_delays(positions)
 
     try:
         terminals = get_sailing_space()
@@ -165,7 +181,7 @@ def _collect_cycle(persist_history, interval_override=None):
     history_written = False
     if persist_history:
         try:
-            store_vessels_to_db(vessels)
+            store_vessels_to_db(vessels, received_at=vessel_received_at)
             if terminals:
                 flattened = flatten_sailing_space(terminals)
                 store_sailing_space_to_db(next_two_departures_per_route(flattened))
@@ -381,6 +397,7 @@ def main(argv: list[str] | None = None) -> None:
         for collect, filename in [
             (archive_bulletins, "wsf-bulletins.db"),
             (archive_cameras, "kingston-cameras.db"),
+            (archive_service_posts, "wsf-service-posts.db"),
         ]:
             try:
                 collect(directory / filename)
@@ -431,7 +448,9 @@ def main(argv: list[str] | None = None) -> None:
             timetable_job = timetable_executor.submit(publish_week)
         try:
             artifacts, suggested_interval, history_written = _collect_cycle(
-                not args.no_history and started >= next_history, args.interval
+                not args.no_history and started >= next_history,
+                args.interval,
+                persist_departure_positions=not args.no_history and not scenario_path,
             )
             if history_written:
                 next_history = started + HISTORY_SECONDS

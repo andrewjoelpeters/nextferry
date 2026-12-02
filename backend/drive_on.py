@@ -10,6 +10,7 @@ from .replay import PT
 from .sailing_space import reported_count, space_reports
 
 VERSION = "recent-slope-v3"
+REPLAY_RETENTION_SECONDS = 90 * 86400
 
 
 def forecast_with_evidence(points, now, departure):
@@ -240,7 +241,7 @@ def outcome(samples, when, actual):
 
 
 def save_replay(conn, artifact, observed, payload):
-    """Keep one week of exact UI replays; numerical prediction history remains available."""
+    """Retain exact outlooks and timetable revisions for prospective scoring."""
     conn.execute(
         "INSERT OR REPLACE INTO drive_on_replays VALUES(?,?,?)",
         (
@@ -251,7 +252,7 @@ def save_replay(conn, artifact, observed, payload):
     )
     conn.execute(
         "DELETE FROM drive_on_replays WHERE artifact=? AND observed<?",
-        (artifact, observed - 7 * 86400),
+        (artifact, observed - REPLAY_RETENTION_SECONDS),
     )
 
 

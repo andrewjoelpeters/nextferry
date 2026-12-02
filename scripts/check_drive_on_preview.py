@@ -40,6 +40,20 @@ def main():
         expect(timing.locator(".space-time-full")).to_contain_text(
             "About 3 min after estimated departure"
         )
+        page.evaluate("""() => {
+            const row = live.sailings[0];
+            row.position_eta_shadow = {departure: row.departure + 60};
+            row.departure += 12 * 60;
+            row.rejected_wsdot_eta = row.departure + 2 * 86400;
+            // The collector derives fill state from the same guarded departure.
+            row.state = "filling";
+            render();
+        }""")
+        expect(timing.locator(".space-time-departure")).to_contain_text("3:12 PM")
+        expect(timing.locator(".space-time-full dt")).to_have_text("Projected full")
+        expect(timing.locator(".space-time-full")).to_contain_text(
+            "before estimated departure"
+        )
         page.select_option("#replay", "Late boat · archived observations")
         historical = page.locator("#rows details[open] .space-figure").first
         expect(historical).to_contain_text("1 reported")

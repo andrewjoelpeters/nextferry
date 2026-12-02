@@ -72,6 +72,15 @@ def test_monitor_compares_costly_errors_only_at_matching_lead(tmp_path):
     days[last][5].update(fill_time_bracketed=1, fill_time_issued=1)
     _, incomplete = render(days)
     assert any("fill_time_median_bracket_minutes" in warning for warning in incomplete)
+    del days[last][15]["departure_issued"]
+    days[last][15]["departure_late_over_2"] = None
+    _, unavailable = render(days)
+    assert any(
+        "departure_issued, departure_late_over_2" in warning for warning in unavailable
+    )
+    assert not any(
+        "15-minute departure misses (>2 min) rate" in warning for warning in unavailable
+    )
 
 
 def test_incomplete_legacy_report_is_flagged(tmp_path):

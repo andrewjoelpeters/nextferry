@@ -275,6 +275,8 @@ def render(days, shadow=None, public_feeds=None):
         missing = required.difference(row)
         if row.get("source") == "published":
             for key in (
+                "departure_issued",
+                "departure_late_over_2",
                 "timetable_slots",
                 "timetable_issued",
                 "timetable_no_recent_publication",
@@ -328,12 +330,16 @@ def render(days, shadow=None, public_feeds=None):
             prior_rates = []
             for day, leads in days.items():
                 past = leads.get(lead, {})
-                if day < last and past.get(denominator, 0) >= 10 and numerator in past:
+                if (
+                    day < last
+                    and past.get(denominator, 0) >= 10
+                    and past.get(numerator) is not None
+                ):
                     prior_rates.append(past[numerator] / past[denominator])
             if (
                 len(prior_rates) >= 7
                 and row.get(denominator, 0) >= 10
-                and numerator in row
+                and row.get(numerator) is not None
             ):
                 current = row[numerator] / row[denominator]
                 if current > max(prior_rates):
@@ -382,7 +388,7 @@ def render(days, shadow=None, public_feeds=None):
     {("<details><summary>Comparisons with insufficient data</summary><ul>" + "".join(f"<li>{v}</li>" for v in unassessed) + "</ul></details>") if unassessed else ""}
     {shadow_section(shadow)}
     {public_feeds_section(public_feeds)}
-    <h2>Outcomes by lead time</h2><p>Timetable coverage counts a direction-minute when a dated schedule available at the cutoff listed service in that direction for the day. Gaps can hide sailings. Outlook calls use the collector generation clock. Departure misses count outlook estimates more than two or ten minutes after recorded departure. Resolved estimates have a matching departure outcome. Dashes indicate missing measurements.</p>
+    <h2>Outcomes by lead time</h2><p>Timetable coverage counts a direction-minute when a dated schedule available at the cutoff listed service in that direction for the day. Gaps can hide sailings. Outlook calls use the collector generation clock. Departure misses count outlook estimates more than two or ten minutes after recorded departure. The ETA sample uses the latest assignment estimate saved within six minutes of the cutoff, including timetable-based estimates. Resolved estimates have a matching departure outcome. Dashes indicate missing measurements.</p>
     <main><table><thead><tr>{"".join(f"<th>{v}</th>" for v in ["Service day", "Lead (min)", "Calls / timetable slots", "Timetable direction-minutes covered / possible", "Slots without recent outlook", "Slots absent from latest outlook", "Eligible", "Fill scored", "Conditional warnings resolved / issued", "False room / room", "Departure outcomes / estimates", "Over 2 min late / outcomes", "Over 10 min late / outcomes", "Departure MAE (min)", "Fill times bracketed / issued", "Median minimum fill error (min)", "Median observation interval (min)", "Fill estimates early / late"])}</tr></thead>
     <tbody>{"".join(rows)}</tbody></table></main></html>""",
         alerts,

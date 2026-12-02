@@ -5,7 +5,7 @@ Collect the position estimate alongside the current prediction. At 15 minutes be
 | At 15 minutes before schedule | Issued in both | Resolved in both | Changed among resolved | Over 10 min late | Over 10 min early | New over 5 min early |
 |---|---:|---:|---:|---:|---:|---:|
 | Aug–Nov 2025, development | 3,134 | 3,053 | 7 | 49 → 45 | 121 → 121 | 0 |
-| December 2025 | 709 | 668 | 6 | 11 → 8 | 14 → 14 | 0 |
+| December 2025 | 709 | 668 | 5 | 11 → 8 | 14 → 14 | 0 |
 | January–March 2026 | 1,488 | 1,431 | 6 | 37 → 34 | 32 → 32 | 0 |
 | June–July 2026, receipt-time sensitivity | 458 | 453 | 3 | 7 → 7 | 20 → 20 | 1 |
 
@@ -17,7 +17,7 @@ At the January 30 cutoff of 5:20 p.m., Tacoma was nearing Bainbridge from Seattl
 
 ## Inputs and limits
 
-- Consider only a boat underway on the exact preceding assignment with an accepted WSF ETA. Require an explicit vessel clock from the last three minutes, a valid observed departure no later than that clock, speed from 8 to 29 knots, and a position inside the route corridor at least 800 meters from the origin.
+- Consider only a boat underway on the exact preceding assignment with an accepted WSF ETA. Require an explicit vessel clock from the last three minutes, no earlier than the reported dock departure and no later than the fleet receipt. Reject speeds outside 8–29 knots and positions outside the route corridor, within 800 meters of the origin, or too far from the origin for the elapsed time at 18 meters per second with a 500-meter allowance. Check age again at outlook generation, and omit cancelled or ambiguously assigned sailings.
 - Scale the normal crossing time by straight-line distance remaining. Reserve five minutes for terminal approach and allow five minutes beyond the position estimate before suggesting a change. These constants are development choices from the earlier archive. Apply the same turnaround model as the existing estimate. Save an alternate only if the resulting departure estimate is earlier. The live estimate, arrival reminder and drive-on forecast use the current departure logic.
 - Reconstruct the forecast at the cutoff using the latest eligible public vessel and space receipts, require the same unique vessel assignment and use the same subsequent WSF departure for both variants. The historical replay uses the normal crossing when timetable details are unavailable. The legacy summer archive has location and speed but no original position clock. The summer check uses receipt time as a proxy and reports separately. WSF positions and departure records can disagree, and the available disruptions do not establish behavior during genuine multi-hour crossings. [WSF vessel locations](https://www.wsdot.wa.gov/ferries/api/vessels/documentation/rest.html) · [WSDOT terminal coordinates](https://wsdot.wa.gov/publications/manuals/fulltext/M3082/AppendixX.pdf)
 
@@ -34,7 +34,7 @@ Run with `--lead 10` and `--lead 5` for the other cutoffs.
 
 ## Score saved forecasts
 
-Once the shadow collector has run, materialize a departure-only comparison archive. The command preserves the original issue times and other fields. Evaluate departure changes separately from drive-on outcomes because the copied drive-on forecasts were computed against the original departure estimates.
+Once the shadow collector has run, materialize a departure-only comparison archive. The command preserves the original issue times and other fields and rejects an outlook whose payload clock disagrees with its archive key. Evaluate departure changes separately from drive-on outcomes because the copied drive-on forecasts were computed against the original departure estimates.
 
 ```sh
 uv run python -m scripts.materialize_position_eta_shadow /path/to/reference.db /path/to/candidate.db

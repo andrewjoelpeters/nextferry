@@ -21,12 +21,15 @@ def distance(lat, lon, terminal):
     )
 
 
-def arrival_ceiling(direction, coordinates, speed, observed, left, now, crossing):
+def arrival_ceiling(
+    direction, coordinates, speed, observed, left, received, now, crossing
+):
     """Return the latest position-model arrival, in epoch seconds."""
     if (
         observed is None
         or left is None
-        or not left <= observed <= now <= observed + 180
+        or received is None
+        or not left <= observed <= received <= now <= observed + 180
         or speed is None
         or not 8 <= speed <= 29
     ):
@@ -39,7 +42,9 @@ def arrival_ceiling(direction, coordinates, speed, observed, left, now, crossing
     travelled = distance(lat, lon, origin)
     remaining = distance(lat, lon, destination)
     if not (
-        travelled >= 800 and remaining <= leg and travelled + remaining <= leg + 1500
+        800 <= travelled <= 500 + 18 * (observed - left)
+        and remaining <= leg
+        and travelled + remaining <= leg + 1500
     ):
         return None
 

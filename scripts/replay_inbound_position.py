@@ -107,6 +107,7 @@ def compare(seasonal, summer, captures, lead):
                         speed,
                         source,
                         left,
+                        receipt,
                         issue,
                         CROSSING_TIME_MINUTES[case.route] * 60,
                     )

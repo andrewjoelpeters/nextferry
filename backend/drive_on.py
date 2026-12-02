@@ -160,6 +160,13 @@ def build_outlook(conn, routes, terminals, now):
                 trace = getattr(sailing, "prediction_trace", None)
                 rejected_eta = getattr(trace, "rejected_wsdot_eta", None)
                 position_shadow = getattr(trace, "position_eta_shadow", None)
+                # An outlook's issue clock is recorded at whole-second precision.
+                if position_shadow and (
+                    cancelled
+                    or availability in ("ambiguous", "reassigned")
+                    or not -1 < now - position_shadow.reported_at.timestamp() <= 180
+                ):
+                    position_shadow = None
                 result.append(
                     dict(
                         origin=key[0],

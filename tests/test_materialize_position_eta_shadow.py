@@ -27,8 +27,13 @@ def test_position_shadow_archive_preserves_exact_issues_and_changes_only_departu
     past_departure = dict(
         row, position_eta_shadow=dict(departure=900, version=POSITION_SHADOW_VERSION)
     )
-    original = dict(now=1000, sailings=[row, different_version, past_departure])
-    unchanged = zlib.compress(json.dumps(dict(now=1020, sailings=[row])).encode())
+    cancelled = dict(row, state="cancelled")
+    original = dict(
+        now=1000, sailings=[row, different_version, past_departure, cancelled]
+    )
+    unchanged = zlib.compress(
+        json.dumps(dict(now=1010, sailings=[different_version])).encode()
+    )
     with closing(sqlite3.connect(reference)) as db:
         db.execute("CREATE TABLE drive_on_replays (artifact, observed, payload)")
         db.executemany(
@@ -45,7 +50,20 @@ def test_position_shadow_archive_preserves_exact_issues_and_changes_only_departu
     assert untouched == unchanged
     assert json.loads(zlib.decompress(saved)) == dict(
         original,
-        sailings=[dict(row, departure=2050), different_version, past_departure],
+        sailings=[
+            dict(row, departure=2050),
+            different_version,
+            past_departure,
+            cancelled,
+        ],
     )
     with pytest.raises(FileExistsError):
         materialize(reference, candidate)
+
+    invalid = tmp_path / "invalid.db"
+    with closing(sqlite3.connect(reference)) as db:
+        db.execute("UPDATE drive_on_replays SET observed=1020 WHERE observed=1010")
+        db.commit()
+    with pytest.raises(ValueError, match="Outlook clock does not match"):
+        materialize(reference, invalid)
+    assert not invalid.exists()

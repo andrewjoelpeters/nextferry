@@ -781,9 +781,12 @@ def test_archived_walla_walla_eta_outlier_uses_the_crossing_estimate(
     assert rows[0]["rejected_wsdot_eta"] == int(vessel.eta.timestamp())
 
 
-@pytest.mark.parametrize("position_age", [90, 181])
+@pytest.mark.parametrize(
+    "position_age,receipt_age,publish_lag,expected_shadow",
+    [(90, 85, 0, True), (181, 176, 0, False), (90, 95, 0, False), (90, 85, 91, False)],
+)
 def test_archived_tacoma_position_is_a_shadow_on_the_immediate_return(
-    monkeypatch, tmp_path, position_age
+    monkeypatch, tmp_path, position_age, receipt_age, publish_lag, expected_shadow
 ):
     from contextlib import closing
     from types import SimpleNamespace
@@ -829,7 +832,9 @@ def test_archived_tacoma_position_is_a_shadow_on_the_immediate_return(
         }
     )
     _, following, next_trip = get_next_sailings_by_boat(
-        {1: [current, returning, later]}, [vessel]
+        {1: [current, returning, later]},
+        [vessel],
+        vessel_received_at=now - timedelta(seconds=receipt_age),
     )[1]
     trace = following.inbound_prediction_trace
     assert trace.predicted_departure == now.replace(hour=18, minute=1)
@@ -850,11 +855,10 @@ def test_archived_tacoma_position_is_a_shadow_on_the_immediate_return(
                 )
             ],
             [],
-            int(now.timestamp()),
+            int(now.timestamp()) + publish_lag,
         )
     assert rows[0]["departure"] == int(trace.predicted_departure.timestamp())
-    if position_age > 180:
-        assert trace.position_eta_shadow is None
+    if not expected_shadow:
         assert "position_eta_shadow" not in rows[0]
     else:
         assert rows[0]["position_eta_shadow"]["departure"] == int(
@@ -864,6 +868,14 @@ def test_archived_tacoma_position_is_a_shadow_on_the_immediate_return(
             rows[0]["position_eta_shadow"]["reported_at"]
             == vessel.timestamp.timestamp()
         )
+
+
+def test_position_ceiling_rejects_implausible_speed_since_departure():
+    from backend.inbound_position import TERMINALS, arrival_ceiling
+
+    assert (
+        arrival_ceiling((7, 3), TERMINALS[3], 15, 1001, 1000, 1001, 1001, 2100) is None
+    )
 
 
 def test_inbound_eta_guard_respects_plausible_remaining_crossing_time():

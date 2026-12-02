@@ -35,26 +35,26 @@ def materialize(reference, output):
                 WHERE artifact='outlook' ORDER BY observed
             """):
                 forecast = json.loads(zlib.decompress(payload))
+                if forecast.get("now") != stamp:
+                    raise ValueError(
+                        f"Outlook clock does not match its archive issue at {stamp}"
+                    )
                 changed = False
-                if forecast.get("now") == stamp:
-                    for row in forecast["sailings"]:
-                        shadow = row.get("position_eta_shadow")
-                        if (
-                            not shadow
-                            or shadow.get("version") != POSITION_SHADOW_VERSION
-                        ):
-                            continue
-                        departure = shadow.get("departure")
-                        if (
-                            row["departure"] is not None
-                            and type(departure) is int
-                            and max(row["scheduled"], stamp)
-                            <= departure
-                            < row["departure"]
-                        ):
-                            row["departure"] = departure
-                            changed = True
-                            changes += 1
+                for row in forecast["sailings"]:
+                    shadow = row.get("position_eta_shadow")
+                    if not shadow or shadow.get("version") != POSITION_SHADOW_VERSION:
+                        continue
+                    departure = shadow.get("departure")
+                    if (
+                        row["state"] != "cancelled"
+                        and row.get("availability") not in ("ambiguous", "reassigned")
+                        and row["departure"] is not None
+                        and type(departure) is int
+                        and max(row["scheduled"], stamp) <= departure < row["departure"]
+                    ):
+                        row["departure"] = departure
+                        changed = True
+                        changes += 1
                 candidate.execute(
                     "INSERT INTO drive_on_replays VALUES ('outlook', ?, ?)",
                     (

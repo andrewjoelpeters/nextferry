@@ -15,6 +15,7 @@ TERMINALS = {
     "bainbridge island": 3,
     "bainbridge": 3,
     "seattle": 7,
+    "colman": 7,
     "edmonds": 8,
     "kingston": 12,
 }

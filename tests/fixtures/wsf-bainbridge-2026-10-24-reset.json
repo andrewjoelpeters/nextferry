@@ -1,0 +1,121 @@
+{
+  "incident": "2026-10-24 Seattle–Bainbridge schedule reset",
+  "timetable_reference": "https://wsdot.com/Ferries/Schedule/scheduledetailbyroute.aspx?route=sea-bi&schedrouteid=2267",
+  "vesselwatch_reference": "https://wsdot.com/Ferries/VesselWatch/VesselWatchHis.aspx",
+  "published_notices": [
+    {
+      "uri": "at://did:plc:mooauhyi27jxxgybaa2wdqph/app.bsky.feed.post/3mynurxxjyl27",
+      "cid": "bafyreidofjyiws4rzn7vpjqk6mnfhrmogl54qsvjh4krujmhouvp2holgi",
+      "url": "https://bsky.app/profile/ferries.wsdot.wa.gov/post/3mynurxxjyl27",
+      "source_created_at": "2026-10-24T23:45:08.683560+00:00",
+      "public_indexed_at": "2026-10-24T23:45:08.949Z",
+      "summary": "Both vessels reported 35 to 45 minutes late."
+    },
+    {
+      "uri": "at://did:plc:mooauhyi27jxxgybaa2wdqph/app.bsky.feed.post/3myo2npljhb2h",
+      "cid": "bafyreiencw6nwosoafwu4agq2akh2jncob4gz4xzownum5aep6l6germde",
+      "url": "https://bsky.app/profile/ferries.wsdot.wa.gov/post/3myo2npljhb2h",
+      "source_created_at": "2026-10-25T01:30:08.132543+00:00",
+      "public_indexed_at": "2026-10-25T01:30:08.436Z",
+      "summary": "Both vessels reported 45 to 55 minutes late."
+    },
+    {
+      "uri": "at://did:plc:mooauhyi27jxxgybaa2wdqph/app.bsky.feed.post/3myodcy6ter2q",
+      "cid": "bafyreicwwukoee2yyfazexfwe3daxsp3tn3e2htb7umqa45o6tgkiaormy",
+      "url": "https://bsky.app/profile/ferries.wsdot.wa.gov/post/3myodcy6ter2q",
+      "source_created_at": "2026-10-25T04:05:11.732809+00:00",
+      "public_indexed_at": "2026-10-25T04:05:11.947Z",
+      "summary": "Both vessels reported 30 to 40 minutes late."
+    },
+    {
+      "uri": "at://did:plc:mooauhyi27jxxgybaa2wdqph/app.bsky.feed.post/3myohix7u6r2k",
+      "cid": "bafyreib6j7fcctcrwxvc3fjwks3aihbxp2nugqte34qkghq7wajbm2hshy",
+      "url": "https://bsky.app/profile/ferries.wsdot.wa.gov/post/3myohix7u6r2k",
+      "source_created_at": "2026-10-25T05:20:07.012529+00:00",
+      "public_indexed_at": "2026-10-25T05:20:07.236Z",
+      "summary": "Schedule reset. WSF reports the 9:45 p.m. sailings canceled."
+    }
+  ],
+  "named_cancellations": [
+    {
+      "origin": 3,
+      "destination": 7,
+      "scheduled": "2026-10-24T21:45:00-07:00",
+      "known_at": "2026-10-25T05:20:07.236Z",
+      "source": "https://bsky.app/profile/ferries.wsdot.wa.gov/post/3myohix7u6r2k",
+      "bulletin_id": 119199
+    },
+    {
+      "origin": 7,
+      "destination": 3,
+      "scheduled": "2026-10-24T21:45:00-07:00",
+      "known_at": "2026-10-25T05:20:07.236Z",
+      "source": "https://bsky.app/profile/ferries.wsdot.wa.gov/post/3myohix7u6r2k",
+      "bulletin_id": 119199
+    }
+  ],
+  "slots": [
+    {
+      "origin": 3,
+      "destination": 7,
+      "scheduled": "2026-10-24T17:35:00-07:00",
+      "reviewed_outcome": "operated",
+      "export_actual_clock": "17:31",
+      "export_vessel": "Wenatchee"
+    },
+    {
+      "origin": 3,
+      "destination": 7,
+      "scheduled": "2026-10-24T20:10:00-07:00",
+      "reviewed_outcome": "operated",
+      "export_actual_clock": "20:09",
+      "export_vessel": "Puyallup"
+    },
+    {
+      "origin": 7,
+      "destination": 3,
+      "scheduled": "2026-10-24T21:00:00-07:00",
+      "reviewed_outcome": "operated",
+      "export_actual_clock": "20:55",
+      "export_vessel": "Puyallup"
+    },
+    {
+      "origin": 3,
+      "destination": 7,
+      "scheduled": "2026-10-24T21:45:00-07:00",
+      "reviewed_outcome": "cancelled",
+      "outcome_source": "https://bsky.app/profile/ferries.wsdot.wa.gov/post/3myohix7u6r2k"
+    },
+    {
+      "origin": 7,
+      "destination": 3,
+      "scheduled": "2026-10-24T21:45:00-07:00",
+      "reviewed_outcome": "cancelled",
+      "outcome_source": "https://bsky.app/profile/ferries.wsdot.wa.gov/post/3myohix7u6r2k"
+    },
+    {
+      "origin": 3,
+      "destination": 7,
+      "scheduled": "2026-10-24T22:30:00-07:00",
+      "reviewed_outcome": "operated",
+      "export_actual_clock": "22:30",
+      "export_vessel": "Wenatchee"
+    },
+    {
+      "origin": 7,
+      "destination": 3,
+      "scheduled": "2026-10-24T22:40:00-07:00",
+      "reviewed_outcome": "operated",
+      "export_actual_clock": "22:47",
+      "export_vessel": "Puyallup"
+    },
+    {
+      "origin": 7,
+      "destination": 3,
+      "scheduled": "2026-10-24T23:15:00-07:00",
+      "reviewed_outcome": "operated",
+      "export_actual_clock": "23:17",
+      "export_vessel": "Wenatchee"
+    }
+  ]
+}

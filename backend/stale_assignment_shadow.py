@@ -108,12 +108,16 @@ class AssignmentHistory:
         by_vessel = defaultdict(list)
         for vessel_id, vessel, frame in observations:
             by_vessel[vessel_id].append((vessel, frame))
+        for vessel_id in self.frames.keys() - by_vessel.keys():
+            self.frames.pop(vessel_id)
         for vessel_id, reports in by_vessel.items():
             if len(reports) != 1 or reports[0][1] is None:
                 self.frames.pop(vessel_id, None)
                 continue
             vessel, frame = reports[0]
             history = self.frames[vessel_id]
+            if history and frame.received <= history[-1].received:
+                history.clear()
             while history and history[0].received < frame.received - LOOKBACK:
                 history.popleft()
             if (
@@ -158,6 +162,9 @@ def vessel_observations(vessels, received):
 
 
 def record_stale_assignment_flags(conn, history, rows, vessels, received, generated):
+    if not received <= generated:
+        history.frames.clear()
+        return
     candidates = list(history.observe(vessel_observations(vessels, received)))
     observed = int(generated)
     slots = Counter(
@@ -175,8 +182,9 @@ def record_stale_assignment_flags(conn, history, rows, vessels, received, genera
     conn.executemany(
         """INSERT INTO stale_assignment_shadow
         (observed,origin,destination,scheduled,vessel,version,generated,fleet_received,
-         position_reported,reverse_dock,reverse_underway)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+         position_reported,reverse_dock,reverse_underway,reverse_dock_received,
+         reverse_underway_received,reverse_scheduled,reverse_left_dock)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (
             (
                 observed,
@@ -187,6 +195,10 @@ def record_stale_assignment_flags(conn, history, rows, vessels, received, genera
                 current.source,
                 witness[0].source,
                 witness[1].source,
+                witness[0].received,
+                witness[1].received,
+                witness[1].scheduled,
+                witness[1].left,
             )
             for slot, current, witness in candidates
             if witness is not None

@@ -27,7 +27,7 @@ uv run python -m scripts.replay_stale_assignments /path/to/captures /path/to/sea
 
 ## Inspect the prospective shadow
 
-The collector uses the same candidate rule on existing fleet responses. It keeps up to 90 minutes of earlier observations in memory. Restarts and failed collection cycles clear them. A flag requires an exact vessel and slot match in the saved outlook, with a fresh position source at generation time. Replay and `--no-history` skip the flag. The archive keeps the evidence only while its outlook is retained.
+The collector uses the same candidate rule on existing fleet responses. It keeps up to 90 minutes of earlier observations in memory. Restarts, failed collection cycles and a receipt after generation clear them. If the vessel is missing from a complete fleet response, its history is discarded. A flag requires an exact vessel and slot match in the saved outlook, with a fresh position source at generation time. The row retains the reverse assignment and both witness source and receipt clocks. Replay and `--no-history` skip the flag. The archive keeps the evidence only while its outlook is retained.
 
 ```sql
 SELECT origin, destination, scheduled, vessel, version,

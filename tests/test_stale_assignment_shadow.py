@@ -29,17 +29,20 @@ def vessel(source, direction, scheduled, docked, coords, speed, *, left=None):
     )
 
 
-@pytest.mark.parametrize("fail_shadow", [False, True])
+@pytest.mark.parametrize(
+    "mode", ["normal", "failed_write", "future_receipt", "omitted_vessel"]
+)
 def test_collector_saves_private_witnesses_on_the_same_issue(
-    tmp_path, monkeypatch, fail_shadow
+    tmp_path, monkeypatch, mode
 ):
-    observations = iter(
-        (
-            (2430, vessel(2420, (7, 3), 2500, True, TERMINALS[7], 0)),
-            (3290, vessel(3280, (7, 3), 2500, False, (47.61, -122.44), 18, left=2520)),
-            (4000, vessel(3990, (3, 7), 1000, True, TERMINALS[3], 0)),
-        )
-    )
+    frames = [
+        (2430, vessel(2420, (7, 3), 2500, True, TERMINALS[7], 0)),
+        (3290, vessel(3280, (7, 3), 2500, False, (47.61, -122.44), 18, left=2520)),
+        (4000, vessel(3990, (3, 7), 1000, True, TERMINALS[3], 0)),
+    ]
+    if mode == "omitted_vessel":
+        frames.insert(2, (3600, None))
+    observations = iter(frames)
     call = dict(
         origin=3,
         destination=7,
@@ -58,6 +61,7 @@ def test_collector_saves_private_witnesses_on_the_same_issue(
 
     def collect(*args, **kwargs):
         observed, report = next(observations)
+        received = observed + int(observed == 4000 and mode == "future_receipt")
         outlook = saved if observed == 4000 else {"now": observed, "sailings": []}
         return (
             {
@@ -66,7 +70,7 @@ def test_collector_saves_private_witnesses_on_the_same_issue(
             },
             60,
             False,
-            ([report], observed, None, observed + 0.25),
+            ([report] if report is not None else [], received, None, observed + 0.25),
         )
 
     def pause(_):
@@ -83,7 +87,7 @@ def test_collector_saves_private_witnesses_on_the_same_issue(
     for name in ("archive_bulletins", "archive_cameras", "archive_service_posts"):
         monkeypatch.setattr(collector, name, lambda _: None)
     monkeypatch.setattr(collector.time, "sleep", pause)
-    if fail_shadow:
+    if mode == "failed_write":
         record = collector.record_stale_assignment_flags
 
         def fail_after_write(*args):
@@ -103,8 +107,12 @@ def test_collector_saves_private_witnesses_on_the_same_issue(
     with closing(get_connection()) as db:
         assert read_replay_artifact(db, "outlook", 4000) == saved
         rows = db.execute(
-            "SELECT generated,fleet_received,position_reported,reverse_dock,reverse_underway FROM stale_assignment_shadow"
+            """SELECT generated, fleet_received, position_reported, reverse_dock,
+                      reverse_underway, reverse_dock_received, reverse_underway_received,
+                      reverse_scheduled, reverse_left_dock FROM stale_assignment_shadow"""
         ).fetchall()
         assert [tuple(row) for row in rows] == (
-            [] if fail_shadow else [(4000.25, 4000, 3990, 2420, 3280)]
+            [(4000.25, 4000, 3990, 2420, 3280, 2430, 3290, 2500, 2520)]
+            if mode == "normal"
+            else []
         )

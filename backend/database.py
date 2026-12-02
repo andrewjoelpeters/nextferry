@@ -75,7 +75,9 @@ def init_db():
                 vessel TEXT NOT NULL, version TEXT NOT NULL,
                 generated REAL NOT NULL, fleet_received REAL NOT NULL,
                 position_reported REAL NOT NULL, reverse_dock REAL NOT NULL,
-                reverse_underway REAL NOT NULL,
+                reverse_underway REAL NOT NULL, reverse_dock_received REAL NOT NULL,
+                reverse_underway_received REAL NOT NULL, reverse_scheduled REAL NOT NULL,
+                reverse_left_dock REAL NOT NULL,
                 PRIMARY KEY(observed,origin,destination,scheduled,vessel,version)
             ) WITHOUT ROWID;
 

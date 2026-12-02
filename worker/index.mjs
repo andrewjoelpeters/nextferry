@@ -30,14 +30,15 @@ async function serveR2(request, env, key, fallbackType) {
   }
 
   const etag = object.httpEtag;
+  const headers = new Headers({ "cache-control": CACHE_CONTROL });
+  if (etag) headers.set("etag", etag);
+  if (key.endsWith("/outlook.json") && object.uploaded instanceof Date && Number.isFinite(object.uploaded.getTime())) {
+    headers.set("x-nextferry-uploaded-at", object.uploaded.toISOString());
+  }
   if (etag && request.headers.get("if-none-match") === etag) {
-    return new Response(null, {
-      status: 304,
-      headers: { etag, "cache-control": CACHE_CONTROL },
-    });
+    return new Response(null, { status: 304, headers });
   }
 
-  const headers = new Headers();
   if (typeof object.writeHttpMetadata === "function") {
     object.writeHttpMetadata(headers);
   } else if (object.httpMetadata?.contentType) {

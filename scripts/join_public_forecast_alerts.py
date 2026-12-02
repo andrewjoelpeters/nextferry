@@ -5,10 +5,9 @@ import json
 import sqlite3
 from collections import Counter
 from contextlib import closing
-from math import floor
 from pathlib import Path
 
-from backend.bulletin_history import bulletins_at
+from backend.bulletin_history import ConflictingBulletinIdentity, bulletins_at
 from backend.config import ROUTES
 from scripts.replay_bulletins import replay
 from scripts.score_public_predictions import score
@@ -20,7 +19,13 @@ ROUTE_IDS = {frozenset(route["terminals"]): route["route_id"] for route in ROUTE
 def as_of(seconds):
     # The existing archive floors receipts to milliseconds. Exclude the
     # bucket containing the cutoff when it could contain a later receipt.
-    return floor(seconds * 1000) - 1
+    numerator, denominator = seconds.as_integer_ratio()
+    return numerator * 1000 // denominator - 1
+
+
+def fresh_at(seconds, receipt_ms):
+    numerator, denominator = seconds.as_integer_ratio()
+    return numerator * 1000 <= (receipt_ms + MAX_ALERT_AGE_MS) * denominator
 
 
 def join(polls, archive, lead):
@@ -31,10 +36,20 @@ def join(polls, archive, lead):
         cutoff = as_of(sailing["cutoff"])
         board_receipt = sailing.get("received")
         since = as_of(board_receipt) if board_receipt is not None else cutoff
-        notices = replay(archive, route, since, cutoff)
-        if notices["age_seconds"] is None:
+        try:
+            notices = replay(archive, route, since, cutoff)
+        except ConflictingBulletinIdentity as exc:
+            status = "conflicting_bulletin_identity"
+            coverage[status] += 1
+            comparisons["unpaired"] += 1
+            sailing["wsf_alerts"] = dict(
+                status=status, board_receipt_to_cutoff="unpaired", error=str(exc)
+            )
+            continue
+        latest = bulletins_at(archive, cutoff)
+        if latest is None:
             status = "no_success"
-        elif notices["age_seconds"] * 1000 >= MAX_ALERT_AGE_MS:
+        elif not fresh_at(sailing["cutoff"], latest[0]):
             status = "stale"
         elif notices["snapshot"]:
             status = "fresh_with_notices"
@@ -46,7 +61,7 @@ def join(polls, archive, lead):
         comparison = "unpaired"
         if (
             earlier is not None
-            and since - earlier[0] < MAX_ALERT_AGE_MS
+            and fresh_at(board_receipt, earlier[0])
             and status.startswith("fresh_")
         ):
             overlapping_receipt = (

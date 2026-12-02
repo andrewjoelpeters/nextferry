@@ -63,6 +63,31 @@ def test_route_scope_errors_do_not_retract_a_bulletin(tmp_path, monkeypatch):
         assert json.loads(bh.bulletins_at(db, 13)[1]) == []
 
 
+def test_live_archive_rejects_conflicting_ids_and_keeps_identical_copies_once(
+    tmp_path, monkeypatch
+):
+    from unittest.mock import Mock
+
+    alert = dict(BulletinID=9, AffectedRouteIDs=[6], AlertFullTitle="Cancelled")
+    response = Mock()
+    response.json.side_effect = [
+        [alert, dict(alert)],
+        [alert, dict(alert, AlertFullTitle="Service restored")],
+    ]
+    clocks = iter([5_000_000, 6_000_000])
+    monkeypatch.setattr(bh, "time_ns", lambda: next(clocks))
+    monkeypatch.setattr(bh.requests, "get", lambda *args, **kwargs: response)
+    path = tmp_path / "wsf.db"
+    bh.archive_bulletins(path)
+    bh.archive_bulletins(path)
+    with sqlite3.connect(path) as db:
+        receipt, payload = bh.bulletins_at(db, 6)
+        assert receipt == 5 and json.loads(payload) == [alert]
+        assert db.execute(
+            "SELECT * FROM bulletin_polls ORDER BY received_ms"
+        ).fetchall() == [(5, 5), (6, None)]
+
+
 def test_route_replay_correction_outage_scope_change_and_recovery(
     tmp_path, monkeypatch
 ):

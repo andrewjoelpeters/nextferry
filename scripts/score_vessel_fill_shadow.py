@@ -18,6 +18,7 @@ from backend.timetable_coverage import MAX_FORECAST_AGE
 MODELS = ("calendar", "space_trend", "vessel_risk")
 POLICIES = ("saved", *MODELS)
 THRESHOLD = 0.05
+MAX_SPACE_RECEIPT_AGE = 180
 
 
 def clock_ok(stamp, clock):
@@ -25,7 +26,7 @@ def clock_ok(stamp, clock):
 
 
 def receipt_ok(clock):
-    return clock[1] is not None and 0 <= clock[0] - clock[1] <= 180
+    return clock[1] is not None and 0 <= clock[0] - clock[1] <= MAX_SPACE_RECEIPT_AGE
 
 
 def positive_deck(row):
@@ -42,11 +43,12 @@ def exact_count(row):
     )
 
 
-def saved_issues(db, start, end, last_outcome):
+def saved_issues(db, start, end, last_outcome, *, lead=LEAD_SECONDS):
     timeline = []
     outlooks = {}
     clocks = {}
     slots = set()
+    earliest_issue = start - lead - MAX_FORECAST_AGE
     for stamp, payload, generated, received in db.execute(
         """
         SELECT replay.observed, replay.payload, clocks.generated, clocks.space_received
@@ -54,7 +56,7 @@ def saved_issues(db, start, end, last_outcome):
         WHERE replay.artifact='outlook' AND replay.observed BETWEEN ? AND ?
         ORDER BY replay.observed
         """,
-        (start - LEAD_SECONDS - MAX_FORECAST_AGE, last_outcome),
+        (earliest_issue - MAX_SPACE_RECEIPT_AGE, last_outcome),
     ):
         archived = json.loads(zlib.decompress(payload))
         if archived.get("now") != stamp:
@@ -70,11 +72,13 @@ def saved_issues(db, start, end, last_outcome):
             slot = row["origin"], row["destination"], row["scheduled"]
             if slot[:2] in TRACKED_DIRECTIONS and start <= slot[2] < end:
                 frames[slot].append(row)
-                slots.add(slot)
-        for row in archived.get("today", ()):
-            slot = row["origin"], row["destination"], row["scheduled"]
-            if slot[:2] in TRACKED_DIRECTIONS and start <= slot[2] < end:
-                slots.add(slot)
+                if stamp >= earliest_issue:
+                    slots.add(slot)
+        if stamp >= earliest_issue:
+            for row in archived.get("today", ()):
+                slot = row["origin"], row["destination"], row["scheduled"]
+                if slot[:2] in TRACKED_DIRECTIONS and start <= slot[2] < end:
+                    slots.add(slot)
         timeline.append(stamp)
         outlooks[stamp] = frames
         clocks[stamp] = (generated, received) if generated is not None else None

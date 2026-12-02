@@ -33,3 +33,9 @@ The pilot collected 94 usable public boards, fleet responses and raw terminal-sp
 | Kingston → Edmonds | 7:56:54 a.m. | 48 | 6 |
 
 Across these same four sailings, mean absolute departure error was 86 seconds at the 30-minute cutoff, 101 seconds at the 15-minute cutoff and 123 seconds at the five-minute cutoff. The schedule-only error averaged 123 seconds. No zero was observed for these four sailings. This cycle verifies the joins and shows when the published board began answering the room question. Measuring missed fills requires cycles with observed zeros, and comparing model accuracy requires more service days and shared outcomes.
+
+### A reported count can outlive its sailing
+
+On the later Kingston → Edmonds cycle, Spokane was scheduled for 8:40 a.m. and WSF vessel telemetry recorded it leaving at **8:42:07 a.m. Pacific**. The last public outlook with a room forecast was received at 8:39:53. The next outlook, received at 8:40:23, kept the reported count of 59 and withheld the room forecast because its estimated departure had elapsed.
+
+The raw terminal feed returned 59 spaces at 8:41:53, then again on four reads after the recorded departure. The last was at **8:43:53**, 106 seconds after Spokane left. The sailing was absent on the next raw read at 8:44:23. The post-departure reads are excluded from the fill score. This is a concrete reason to use the vessel departure clock when interpreting the space feed and to avoid treating a newly received count as a current boarding estimate.

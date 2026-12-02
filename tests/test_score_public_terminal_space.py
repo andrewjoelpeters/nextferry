@@ -133,6 +133,21 @@ def test_reads_overlapping_a_cutoff_or_departure_do_not_count_as_post_cutoff_zer
     assert evidence(result) == {"status": "insufficient_terminal_space_coverage"}
 
 
+def test_terminal_space_retained_after_departure_does_not_extend_coverage():
+    polls = trace(
+        sample(1010, report(72)),
+        sample(1120, report(59)),
+        sample(1160, report(59)),
+    )
+    result = score_terminal_space(polls, 15)
+    assert evidence(result) == {
+        "status": "positive_through_near_departure_read",
+        "last_positive_received": 1010,
+        "last_positive_count": 72,
+    }
+    assert result["room_calls_with_terminal_zero"] == 0
+
+
 def test_legacy_capture_still_scores_departure_without_raw_space_evidence():
     result = score_terminal_space(trace(), 15)
     assert result["departure_coverage"] == {"scored": 1}

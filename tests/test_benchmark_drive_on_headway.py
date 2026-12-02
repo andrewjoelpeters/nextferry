@@ -43,3 +43,28 @@ def test_headway_cannot_use_a_future_left_dock_or_the_target_assignment():
     assert all(isnan(value) for value in headway_at(TARGET, 3100, polls, sorted(polls)))
     polls = {stamp: {"Spokane": {(*BEFORE[:-1], 2001)}} for stamp in (1850, 1900)}
     assert all(isnan(value) for value in headway_at(TARGET, 2000, polls, sorted(polls)))
+
+
+@pytest.mark.parametrize("ambiguous", (False, True))
+def test_headway_abstains_when_a_very_late_earlier_slot_may_have_departed_last(
+    ambiguous,
+):
+    late = (8, 12, 1800, True, False, None, 9500)
+    later_slot = (8, 12, 8900, True, False, None, 9000)
+    reports = {late, (*late[:-1], 9400)} if ambiguous else {late}
+    polls = {
+        9020: {"Puyallup": {later_slot}},
+        9290: {"Puyallup": {later_slot}},
+        9560: {"Spokane": reports},
+        9810: {"Spokane": {late}},
+    }
+    assert all(
+        isnan(value)
+        for value in headway_at((8, 12, 11000), 10000, polls, sorted(polls))
+    )
+
+
+def test_headway_requires_explicit_underway_status():
+    incomplete = (*BEFORE[:4], None, *BEFORE[5:])
+    polls = {stamp: {"Spokane": {incomplete}} for stamp in (1520, 1810)}
+    assert all(isnan(value) for value in headway_at(TARGET, 2000, polls, sorted(polls)))

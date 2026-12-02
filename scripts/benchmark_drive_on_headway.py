@@ -47,13 +47,15 @@ def headway_at(slot, issue, polls, receipts):
                     not active
                     or (origin, destination) != (a, b)
                     or scheduled is None
-                    or not issue - LOOKBACK <= scheduled < target
+                    or scheduled >= target
                 ):
                     continue
                 if len(reports) > 1:
                     ambiguous.add(scheduled)
-                elif (
-                    not docked and left is not None and scheduled - 300 <= left <= stamp
+                if (
+                    docked == 0
+                    and left is not None
+                    and scheduled - 300 <= left <= stamp
                 ):
                     previous[scheduled][vessel, left].append(stamp)
     last_slot = max(previous.keys() | ambiguous, default=None)

@@ -28,15 +28,27 @@ def test_paired_comparison_uses_shared_denominator_and_leaves_gaps(tmp_path):
     html, alerts = render(days, next_departure=report)
     assert "Which ferry leaves next?" in html
     assert "40 of 80 decisions" in html
+    assert "2 of 28 service days scored" in html
     assert "20.0% of 40 shared decisions" in html
     assert "5.0% of 40 shared decisions" in html
     assert "M45.00,15.00 M430.00,15.00" in html
     assert "<td>8 / 2</td>" in html and "<td>4 / 0</td>" in html
+    assert html.count('<td colspan="5">No report</td>') == 26
     assert all("No shared next-departure outcomes" not in warning for warning in alerts)
     del report["daily"][end.isoformat()]
     html, alerts = render(days, next_departure=report)
     assert f"No shared next-departure outcomes for {end}." in alerts
     assert "Latest scored day 2026-11-26" in html
+    report["daily"][end.isoformat()] = dict(
+        day,
+        shared_scored=0,
+        shared_sailings=0,
+        shared_reference=dict(scored=0, wrong_next_sailing=0, late_over_10=0),
+        shared_candidate=dict(scored=0, wrong_next_sailing=0, late_over_10=0),
+    )
+    html, _ = render(days, next_departure=report)
+    assert html.count('<td colspan="5">No report</td>') == 26
+    assert "<td>No shared scores</td>" in html
 
 
 def test_paired_examples_preserve_fractional_clock_and_escape_vessel(tmp_path):
@@ -45,6 +57,7 @@ def test_paired_examples_preserve_fractional_clock_and_escape_vessel(tmp_path):
     sample = dict(scored=1, wrong_next_sailing=1, late_over_10=0)
     report = dict(
         truth="next_recorded_departure",
+        loading_order_shadow=True,
         daily={
             end.isoformat(): dict(
                 decisions=1,
@@ -73,6 +86,8 @@ def test_paired_examples_preserve_fractional_clock_and_escape_vessel(tmp_path):
     html, _ = render(days, next_departure=report)
     assert "<summary>Bainbridge to Seattle" in html
     assert ".5 AM PST" in html and "&lt;Vessel&gt;" in html
+    assert html.count('<text x="237.5" y="141" text-anchor="middle">Nov 28</text>') == 2
+    assert "Loading-order shadow" in html
     report["daily"][end.isoformat()]["shared_candidate"] = dict(sample, scored=0)
     import pytest
 

@@ -43,6 +43,6 @@ uv run python -m scripts.forecast_health data/backtests --through 2026-12-02 \
   --next-departure paired-departures.json --output /tmp/forecast-health.html
 ```
 
-The two charts compare wrong next sailings and estimates more than ten minutes late. Every plotted rate uses exactly the same resolved decisions for both models. The daily comparison table gives paired issues, recorded outcomes, and distinct sailings. Days without shared scores appear as gaps. An explicitly requested comparison with no shared outcome on the latest service day adds a warning and triggers `--check`.
+The two charts compare wrong next sailings and estimates more than ten minutes late. Every plotted rate uses exactly the same resolved decisions for both models. The report counts scored days within the 28-day window. The charts start at the first supplied daily report and leave gaps where shared scores are missing. The daily table includes all 28 days and distinguishes missing reports from reports with zero shared scores. An explicitly requested comparison with no shared outcome on the latest service day adds a warning and triggers `--check`.
 
 The scorer retains up to six examples per service day, with one example per recorded sailing. It prioritizes candidate-only misses, then cases with more error flags. The developer view shows examples from the latest scored day with the exact issue, query and departure clocks. Use those clocks with the saved outlook to investigate. These examples are selected for diagnosis.

@@ -69,7 +69,7 @@ def comparison_rows(days, report):
     return rows
 
 
-def plot(rows, key, title):
+def plot(rows, key, title, labels):
     values = {
         model: [
             row[f"shared_{model}"][key] / row["shared_scored"]
@@ -97,13 +97,13 @@ def plot(rows, key, title):
             if value is None:
                 command = "M"
                 continue
-            x = 45 + 385 * index / max(1, len(rows) - 1)
+            x = 237.5 if len(rows) == 1 else 45 + 385 * index / (len(rows) - 1)
             y = 117 - 102 * value / ceiling
             path.append(f"{command}{x:.2f},{y:.2f}")
             command = "L"
             n = rows[day]["shared_scored"]
             dots.append(
-                f'<circle cx="{x:.2f}" cy="{y:.2f}" r="2.6"><title>{day} · {model.title()} · {value:.1%} of {n:,} shared decisions</title></circle>'
+                f'<circle cx="{x:.2f}" cy="{y:.2f}" r="2.6"><title>{day} · {labels[model]} · {value:.1%} of {n:,} shared decisions</title></circle>'
             )
         dash = ' stroke-dasharray="5 4"' if model == "candidate" else ""
         series.append(
@@ -111,11 +111,16 @@ def plot(rows, key, title):
             f'<g fill="currentColor">{"".join(dots)}</g></g>'
         )
     first, last = (day.strftime("%b %-d") for day in (min(rows), max(rows)))
+    dates = (
+        f'<text x="237.5" y="141" text-anchor="middle">{first}</text>'
+        if len(rows) == 1
+        else f'<text x="45" y="141">{first}</text><text x="430" y="141" text-anchor="end">{last}</text>'
+    )
     return (
         f'<figure><figcaption>{title}</figcaption><svg viewBox="0 0 445 148" role="img" '
         f'aria-label="{title}, reference and candidate by Pacific service day. Exact counts in Daily comparison.">'
         f'<g fill="#435767" font-size="13">{"".join(guides)}'
-        f'<text x="45" y="141">{first}</text><text x="430" y="141" text-anchor="end">{last}</text></g>'
+        f"{dates}</g>"
         f"{''.join(series)}</svg></figure>"
     )
 
@@ -132,6 +137,9 @@ def daily_comparison(rows):
     body = []
     for day, row in reversed(rows.items()):
         if row is None:
+            body.append(
+                f'<tr><th scope="row">{day}</th><td colspan="5">No report</td></tr>'
+            )
             continue
         stats = [
             f"{row['paired_issues']:,} / {row['decisions']:,}",
@@ -141,7 +149,7 @@ def daily_comparison(rows):
         stats.extend(
             " / ".join(f"{row[f'shared_{model}'][key]:,}" for model in MODELS)
             if row["shared_scored"]
-            else "—"
+            else "No shared scores"
             for key, _ in PLOTS
         )
         body.append(
@@ -159,14 +167,14 @@ def daily_comparison(rows):
     )
 
 
-def example_details(examples):
+def example_details(examples, labels):
     result = []
     for item in examples:
         a, b = item["direction"]
         values = []
         for label, reading, flags in [
             ("Recorded next", item["recorded"], ()),
-            *((m.title(), item[m], item["flags"][m]) for m in MODELS),
+            *((labels[m], item[m], item["flags"][m]) for m in MODELS),
         ]:
             estimate, scheduled, vessel = reading
             reasons = " · " + ", ".join(FLAGS[key] for key in flags) if flags else ""
@@ -192,16 +200,12 @@ def departure_comparison(days, report):
     if not latest or not latest["shared_scored"]:
         warnings.append(f"No shared next-departure outcomes for {last}.")
     heading = '<div class="next-departure"><h2>Which ferry leaves next?</h2>'
+    coverage = f"{len(measured)} of {len(days)} service days scored."
     if not measured:
-        table = (
-            daily_comparison(rows)
-            if any(row is not None for row in rows.values())
-            else ""
-        )
         return (
             heading
-            + "<p>No shared recorded outcomes in this window.</p>"
-            + table
+            + f"<p>No shared recorded outcomes in this window. {coverage}</p>"
+            + daily_comparison(rows)
             + "</div>",
             warnings,
         )
@@ -210,20 +214,27 @@ def departure_comparison(days, report):
     first_day = next(day for day, value in rows.items() if value is not None)
     plot_rows = {day: value for day, value in rows.items() if day >= first_day}
     support = (
-        f"<p>Latest scored day {newest} · {row['shared_scored']:,} of {row['known_next']:,} decisions "
+        f"<p>{coverage} Latest scored day {newest} · {row['shared_scored']:,} of {row['known_next']:,} decisions "
         f"with a recorded next boat scored for both forecasts · {row['shared_sailings']:,} distinct sailings.</p>"
     )
+    labels = {
+        "reference": "Reference",
+        "candidate": "Loading-order shadow"
+        if report.get("loading_order_shadow")
+        else "Candidate",
+    }
+    legend = "".join(f'<span class="{m}">{labels[m]}</span>' for m in MODELS)
     examples = report.get("examples", {}).get(newest.isoformat(), ())
     return (
         heading
         + "<p>Every five minutes, compare the next vessel and its departure time using the same saved issue and recorded outcome. Gaps mark days without a shared score.</p>"
         + support
-        + '<div class="legend"><span class="reference">Reference</span><span class="candidate">Candidate</span></div>'
+        + f'<div class="legend">{legend}</div>'
         + '<section class="comparison-plots">'
-        + "".join(plot(plot_rows, key, title) for key, title in PLOTS)
+        + "".join(plot(plot_rows, key, title, labels) for key, title in PLOTS)
         + "</section>"
         + daily_comparison(rows)
-        + example_details(examples)
+        + example_details(examples, labels)
         + "</div>",
         warnings,
     )

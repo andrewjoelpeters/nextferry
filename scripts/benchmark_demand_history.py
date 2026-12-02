@@ -33,7 +33,15 @@ def previous_space(previous, cutoff):
     return "unknown"
 
 
-def examples(db, lead, test_start, *, include_issue=False, room_window_seconds=None):
+def examples(
+    db,
+    lead,
+    test_start,
+    *,
+    include_issue=False,
+    room_window_seconds=None,
+    include_context=False,
+):
     # Reconstruct training labels using only evidence received before testing.
     freeze = int(datetime.combine(test_start, datetime.min.time(), PT).timestamp())
     events = defaultdict(set)
@@ -117,10 +125,14 @@ def examples(db, lead, test_start, *, include_issue=False, room_window_seconds=N
         if include_issue:
             row = (*row, issue)
         if room_window_seconds is not None:
-            widened, _, _ = forecast_with_evidence(
+            widened, _, evidence = forecast_with_evidence(
                 points, stamp, scheduled, room_window_seconds=room_window_seconds
             )
             row = (*row, widened)
+        if include_context:
+            if room_window_seconds is None:
+                _, _, evidence = forecast_with_evidence(points, stamp, scheduled)
+            row = (*row, (b, scheduled, vessel, spaces / capacity, evidence))
         yield row
 
 

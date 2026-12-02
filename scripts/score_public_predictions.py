@@ -11,6 +11,8 @@ from backend.timetable_coverage import MAX_FORECAST_AGE
 from scripts.check_publication_timing import epoch
 from scripts.score_vessel_fill_shadow import exact_count
 
+MAX_POSITION_AGE = 180
+
 
 def slot_key(row):
     if not isinstance(row, dict):
@@ -57,6 +59,8 @@ def public_boards(polls):
 
 def departure_clocks(polls):
     events = defaultdict(set)
+    owners = defaultdict(set)
+    slots_by_departure = defaultdict(set)
     for poll in polls:
         fleet = poll["fleet"]
         for row in fleet.get("data") or ():
@@ -68,21 +72,31 @@ def departure_clocks(polls):
                 or direction not in TRACKED_DIRECTIONS
                 or row.get("InService") is not True
                 or row.get("AtDock") is not False
+                or type(row.get("VesselID")) is not int
                 or not isinstance(row.get("VesselName"), str)
                 or not row.get("VesselName")
             ):
                 continue
             scheduled = epoch(row.get("ScheduledDeparture"))
+            if scheduled is None:
+                continue
+            slot = *direction, int(scheduled)
+            owners[slot].add((row["VesselID"], row["VesselName"]))
             actual = epoch(row.get("LeftDock"))
             observed = epoch(row.get("TimeStamp"))
             if (
-                scheduled is not None
-                and actual is not None
+                actual is not None
                 and observed is not None
-                and actual <= observed <= fleet["received"]
+                and actual <= observed
+                and 0 <= fleet["received"] - observed <= MAX_POSITION_AGE
             ):
-                events[*direction, int(scheduled)].add((row["VesselName"], actual))
-    return events
+                events[slot].add((row["VesselName"], actual))
+                slots_by_departure[row["VesselID"], actual].add(slot)
+    conflicts = {slot for slot, identities in owners.items() if len(identities) > 1}
+    for slots in slots_by_departure.values():
+        if len(slots) > 1:
+            conflicts.update(slots)
+    return events, conflicts
 
 
 def reported_count(row):
@@ -100,7 +114,7 @@ def fill_observation(boards, times, slot, forecast, cutoff, actual):
     if forecast["remaining"] == 0:
         return "already_zero"
     zero = False
-    for received, _, issue, _, rows in boards[
+    for received, generated, issue, _, rows in boards[
         bisect_right(times, cutoff) : bisect_right(times, actual)
     ]:
         if received >= actual:
@@ -111,15 +125,20 @@ def fill_observation(boards, times, slot, forecast, cutoff, actual):
         if not matches:
             continue
         row = matches[0]
+        capacity = row.get("capacity")
         if (
             row.get("vessel") != forecast["vessel"]
             or row.get("state") == "cancelled"
             or row.get("availability") in ("ambiguous", "reassigned")
-            or (reported_count(row) and row["capacity"] != forecast["capacity"])
+            or (
+                type(capacity) is int
+                and capacity > 0
+                and capacity != forecast["capacity"]
+            )
         ):
             return "assignment_conflict"
         # A late public read of a pre-cutoff issue cannot prove a new zero.
-        if issue > cutoff and row.get("observed") == issue and reported_count(row):
+        if generated > cutoff and row.get("observed") == issue and reported_count(row):
             zero |= row["remaining"] == 0
     return "zero_seen_before_departure" if zero else "unknown"
 
@@ -127,7 +146,7 @@ def fill_observation(boards, times, slot, forecast, cutoff, actual):
 def score(polls, lead):
     boards = list(public_boards(polls))
     times = [board[0] for board in boards]
-    events = departure_clocks(polls)
+    events, conflicting_slots = departure_clocks(polls)
     results = []
     counts = Counter()
     start = min((poll["outlook"]["started"] for poll in polls), default=0)
@@ -164,12 +183,10 @@ def score(polls, lead):
             matching_events = events[slot]
             if not vessel or type(predicted) is not int or row["state"] == "cancelled":
                 status = "no_departure_estimate"
-            elif len(matching_events) != 1:
-                status = (
-                    "ambiguous_departure"
-                    if matching_events
-                    else "no_departure_evidence"
-                )
+            elif slot in conflicting_slots or len(matching_events) > 1:
+                status = "ambiguous_departure"
+            elif not matching_events:
+                status = "no_departure_evidence"
             else:
                 actual_vessel, actual = next(iter(matching_events))
                 if actual_vessel != vessel:
@@ -194,7 +211,7 @@ def score(polls, lead):
         "polls": len(polls),
         "usable_outlook_reads": len(boards),
         "departure_coverage": counts,
-        "late_over_10_minutes": {
+        "estimate_over_10_minutes_after_actual": {
             "outlook": sum(row["forecast_error_seconds"] > 600 for row in scored),
             "schedule": sum(row["schedule_error_seconds"] > 600 for row in scored),
         },

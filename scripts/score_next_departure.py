@@ -229,6 +229,39 @@ def service_start(day):
     return int(datetime.combine(day, time(3), PT).timestamp())
 
 
+def collect_example(examples, direction, truth, decision, issue, forecasts, results):
+    flags = {
+        name: [
+            key
+            for key in ("wrong_next_sailing", "late_over_10", "already_departed")
+            if counts[key]
+        ]
+        for name, counts in results.items()
+    }
+    if not any(flags.values()):
+        return
+    key = direction, truth[1], truth[2]
+    rank = (
+        bool(flags["candidate"]) and not flags["reference"],
+        len(flags["candidate"]),
+        len(flags["reference"]),
+        decision,
+    )
+    if key not in examples or rank > examples[key][0]:
+        examples[key] = (
+            rank,
+            dict(
+                direction=direction,
+                decision=decision,
+                issue=issue,
+                recorded=truth,
+                reference=forecasts["reference"],
+                candidate=forecasts["candidate"],
+                flags=flags,
+            ),
+        )
+
+
 def score(reference, candidate, first, last, *, loading_shadow=False):
     start = service_start(first)
     end = service_start(last + timedelta(days=1))
@@ -245,6 +278,7 @@ def score(reference, candidate, first, last, *, loading_shadow=False):
     }
     operations, departures = departure_history(reference, start, end)
     daily = {}
+    examples = {}
     for offset in range((last - first).days + 1):
         day = first + timedelta(days=offset)
         begin, finish = service_start(day), service_start(day + timedelta(days=1))
@@ -259,6 +293,7 @@ def score(reference, candidate, first, last, *, loading_shadow=False):
         }
         issues = {name: list(rows) for name, rows in archives.items()}
         daily[day.isoformat()] = group()
+        day_examples = {}
         for direction in sorted(TRACKED_DIRECTIONS):
             choices = departures.get(direction, [])
             actual_times = [item[0] for item in choices]
@@ -304,6 +339,7 @@ def score(reference, candidate, first, last, *, loading_shadow=False):
                 )
                 results = {}
                 if paired:
+                    forecasts = {}
                     for name, frames in archives.items():
                         forecast, counts = first_forecast(
                             frames,
@@ -323,10 +359,27 @@ def score(reference, candidate, first, last, *, loading_shadow=False):
                         results[name] = model_counts(
                             forecast, counts, truth, minute, operated
                         )
+                        forecasts[name] = forecast
+                    if all(model["scored"] for model in results.values()):
+                        collect_example(
+                            day_examples,
+                            direction,
+                            truth,
+                            minute,
+                            issue,
+                            forecasts,
+                            results,
+                        )
                     for label in ("loading_order_eligible", "loading_order_changed"):
                         if results["candidate"][label]:
                             buckets.append(groups[label])
                 tally(buckets, paired, status, results, (direction, truth))
+        examples[day.isoformat()] = [
+            example
+            for _, example in sorted(
+                day_examples.values(), key=lambda item: item[0], reverse=True
+            )[:6]
+        ]
     for counts in (*groups.values(), *daily.values()):
         counts["shared_sailings"] = len(counts["shared_sailings"])
     return {
@@ -336,6 +389,7 @@ def score(reference, candidate, first, last, *, loading_shadow=False):
         "loading_order_shadow": loading_shadow,
         "groups": groups,
         "daily": daily,
+        "examples": examples,
     }
 
 

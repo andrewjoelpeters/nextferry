@@ -33,3 +33,16 @@ uv run python -m scripts.score_next_departure data/ferry.db data/ferry.db \
 Read `loading_order_eligible` for opportunities and `loading_order_changed` for actual reorders. Compare the two models' `shared_*` counters and the distinct resolved sailings. Check sustained benefit across independent service days and review wrong-boat calls alongside stale-departure and early/late errors. Older outlooks lack the source timestamp so they contribute no prospective loading-order opportunities.
 
 The June 22 vessel and space polls establish the motivating case. Its historical dock snapshots did not retain vessel source clocks alongside exact outlooks, so it does not populate these prospective counters.
+
+## Review the paired results in Prediction health
+
+```sh
+uv run python -m scripts.score_next_departure reference.db candidate.db \
+  --start 2026-12-01 --through 2026-12-02 > paired-departures.json
+uv run python -m scripts.forecast_health data/backtests --through 2026-12-02 \
+  --next-departure paired-departures.json --output /tmp/forecast-health.html
+```
+
+The two charts compare wrong next sailings and estimates more than ten minutes late. Every plotted rate uses exactly the same resolved decisions for both models. The daily comparison table gives paired issues, recorded outcomes, and distinct sailings. Days without shared scores appear as gaps. An explicitly requested comparison with no shared outcome on the latest service day adds a warning and triggers `--check`.
+
+The scorer retains up to six examples per service day, with one example per recorded sailing. It prioritizes candidate-only misses, then cases with more error flags. The developer view shows examples from the latest scored day with the exact issue, query and departure clocks. Use those clocks with the saved outlook to investigate. These examples are selected for diagnosis.

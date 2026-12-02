@@ -19,6 +19,7 @@ from backend.timetable_coverage import (
     load_outlooks,
 )
 from scripts.score_fill_risk_shadow import observed_fill, recorded_departures
+from scripts.score_next_departure import load_movement, sailing_late_margin
 
 LEAD = 15
 MODELS = ("reference", "candidate")
@@ -142,7 +143,7 @@ def fill_evidence(reports, publications, issue, actual, vessel):
     return None
 
 
-def cases(reference, candidate, day):
+def cases(reference, candidate, day, movement=None):
     boundary = datetime.combine(day, time(3), PT)
     start, end = (
         int(boundary.timestamp()),
@@ -191,7 +192,7 @@ def cases(reference, candidate, day):
     slots = forecast_slots | dated_slots
     actuals = defaultdict(set)
     for (a, b, scheduled, vessel), stamps in recorded_departures(
-        reference, slots, start, end
+        reference, slots, start, end, fractional=True
     ).items():
         actuals[a, b, scheduled].update((vessel, stamp) for stamp in stamps)
     results = []
@@ -215,13 +216,23 @@ def cases(reference, candidate, day):
             "departed_by_cutoff": departed,
             "known_fill": filled is not None,
         }
-        for model, rows in (
-            ("reference", truth_rows),
-            ("candidate", alternate[slot].get(issue, [])),
-        ):
+        candidate_rows = alternate[slot].get(issue, [])
+        for model, rows in (("reference", truth_rows), ("candidate", candidate_rows)):
             counts = Counter()
             tally_model(counts, rows, vessel, actual, filled, departed=departed)
             comparison[model] = counts
+        if movement is not None and all(
+            comparison[model]["departure_resolved"] for model in MODELS
+        ):
+            status, clocks = movement.get(
+                (*slot[:2], actual, slot[2], vessel), (None, ())
+            )
+            if status == "supported_clock" and cutoff < clocks[0]:
+                comparison["late_clock_margin"] = sailing_late_margin(
+                    clocks[0],
+                    clocks[1],
+                    [(truth_rows[0]["departure"], candidate_rows[0]["departure"])],
+                )
         results.append((slot, slot in dated_slots, comparison))
     return snapshot_minutes, dated_minutes, (end - start) // 60, results
 
@@ -292,7 +303,7 @@ def summarize(summary):
     return metrics
 
 
-def score(reference, candidate, first, last):
+def score(reference, candidate, first, last, *, movement=None):
     groups = {
         key: dict(
             slots=0,
@@ -313,10 +324,11 @@ def score(reference, candidate, first, last):
         )
         for key in ("all", *(f"{a}-{b}" for a, b in sorted(TRACKED_DIRECTIONS)))
     }
+    clock_counts = {key: Counter() for key in groups}
     daily = {}
     for offset in range((last - first).days + 1):
         day = first + timedelta(days=offset)
-        snapshots, minutes, possible, rows = cases(reference, candidate, day)
+        snapshots, minutes, possible, rows = cases(reference, candidate, day, movement)
         daily_minutes = {
             f"{a}-{b}": minutes[a, b] for a, b in sorted(TRACKED_DIRECTIONS)
         }
@@ -339,7 +351,8 @@ def score(reference, candidate, first, last):
             day_counts["slots"] += 1
             day_counts["pairs"] += pair is not None
             day_counts["dated_slots"] += dated
-            for group in (groups["all"], groups[f"{a}-{b}"]):
+            for key in ("all", f"{a}-{b}"):
+                group = groups[key]
                 group["slots"] += 1
                 group["dated_slots"] += dated
                 if pair is None:
@@ -354,14 +367,37 @@ def score(reference, candidate, first, last):
                         group[f"shared_{model}_late_over_10"] += pair[model][
                             "late_over_10"
                         ]
+                    if "late_clock_margin" in pair:
+                        low, high = pair["late_clock_margin"]
+                        clock_counts[key]["supported"] += 1
+                        clock_counts[key]["low"] += low
+                        clock_counts[key]["high"] += high
+                        for model in MODELS:
+                            clock_counts[key][model] += pair[model]["late_over_10"]
                 group["shared_room_outcomes"] += all(
                     pair[model]["room_resolved"] for model in MODELS
                 )
                 for model in MODELS:
                     group[model].update(pair[model])
         daily[day.isoformat()] = day_counts
-    for group in groups.values():
+    for key, group in groups.items():
         group["targets"] = summarize(group)
+        if movement is not None:
+            counts = clock_counts[key]
+            supported = counts["supported"]
+            group["late_clock_sensitivity"] = dict(
+                target_rate_ratio=0.1,
+                shared_resolved=group["shared_departure_outcomes"],
+                supported_before_bracket=supported,
+                recorded_reference_late=counts["reference"],
+                recorded_candidate_late=counts["candidate"],
+                conditional_target_margin_bounds=[
+                    counts["low"] / (10 * supported),
+                    counts["high"] / (10 * supported),
+                ]
+                if supported
+                else None,
+            )
     return {"lead_minutes": LEAD, "daily_pairing": daily, "groups": groups}
 
 
@@ -371,6 +407,9 @@ def main():
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--start", type=date.fromisoformat, required=True)
     parser.add_argument("--through", type=date.fromisoformat, required=True)
+    parser.add_argument(
+        "--departure-movement", type=Path, help="Per-departure position evidence JSONL"
+    )
     args = parser.parse_args()
     if args.through < args.start:
         parser.error("--through must be on or after --start")
@@ -384,7 +423,15 @@ def main():
     ):
         reference.execute("BEGIN")
         candidate.execute("BEGIN")
-        result = score(reference, candidate, args.start, args.through)
+        result = score(
+            reference,
+            candidate,
+            args.start,
+            args.through,
+            movement=load_movement(args.departure_movement)
+            if args.departure_movement
+            else None,
+        )
     print(json.dumps(result, indent=2))
 
 

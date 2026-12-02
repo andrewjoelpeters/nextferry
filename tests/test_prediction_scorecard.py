@@ -124,6 +124,54 @@ def test_zero_observed_errors_still_has_uncertainty():
     assert rate(0, 5)["wilson_95"][1] > 0.4
 
 
+def test_clock_sensitivity_at_release_cutoff_preserves_fractional_departures():
+    day = date(2026, 12, 1)
+    reference_row = row(3, 7, "Tacoma")
+    other_row = row(7, 3, "Wenatchee")
+    schedule = epoch("10:00:00")
+    movement = {
+        (3, 7, epoch("10:12:00") + 0.5, schedule, "Tacoma"): (
+            "supported_clock",
+            (epoch("10:11:50"), epoch("10:12:20"), epoch("10:14:00")),
+        ),
+        (7, 3, epoch("09:45:00") + 0.25, schedule, "Wenatchee"): (
+            "supported_clock",
+            (epoch("09:45:00"), epoch("09:46:00"), epoch("09:48:00")),
+        ),
+    }
+    with closing(open_db()) as ref, closing(open_db()) as alt:
+        save(ref, "09:44:00", reference_row, other_row)
+        save(
+            alt, "09:44:00", dict(reference_row, departure=epoch("10:22:10")), other_row
+        )
+        ref.executemany(
+            "INSERT INTO sailing_events VALUES (?,?, '2026-12-01T10:00:00-08:00', ?, ?)",
+            [
+                (3, 7, "Tacoma", "2026-12-01T10:12:00.5-08:00"),
+                (7, 3, "Wenatchee", "2026-12-01T09:45:00.25-08:00"),
+            ],
+        )
+        ordinary = score(ref, alt, day, day)["groups"]
+        groups = score(ref, alt, day, day, movement=movement)["groups"]
+
+    overall = groups["all"]["late_clock_sensitivity"]
+    assert overall == dict(
+        target_rate_ratio=0.1,
+        shared_resolved=2,
+        supported_before_bracket=1,
+        recorded_reference_late=0,
+        recorded_candidate_late=1,
+        conditional_target_margin_bounds=[0, 1],
+    )
+    assert groups["3-7"]["late_clock_sensitivity"]["supported_before_bracket"] == 1
+    assert (
+        groups["7-3"]["late_clock_sensitivity"]["conditional_target_margin_bounds"]
+        is None
+    )
+    assert "late_clock_sensitivity" not in ordinary["all"]
+    assert ordinary["all"]["targets"] == groups["all"]["targets"]
+
+
 def test_withdrawn_overnight_slot_and_missing_day_still_count():
     day = date(2026, 12, 1)
     after = date(2026, 12, 2)

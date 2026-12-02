@@ -17,6 +17,12 @@ The command pairs the latest complete outlooks at or before cutoff, at most six 
 
 The Wilson intervals describe each rate's sample size. Sailings on the same day and within a disruption can be correlated. These intervals do not establish a confidence interval for the gain. A point-target result is an estimate to verify with independent service days and incident slices before promoting a release.
 
+## Sensitivity to the recorded departure clock
+
+Pass `--departure-movement /path/to/movement.jsonl` using the [audit of the reference archive](departure-movement.md). Each group reports how many shared resolved departure estimates have a supported movement interval wholly after the 15-minute cutoff. The join uses the full recorded timestamp, including fractional seconds. On this subset the diagnostic varies the departure time across its window, sharing the same time between policies. It reports the range of the candidate late rate minus one tenth of the reference late rate. These bounds address clock uncertainty on supported sailings, with the ordinary counts and point target alongside them. Zero misses in both policies do not establish a reduction.
+
+The August 21 schedule reconstruction compared with itself yielded 82 shared resolved sailings, including 45 with a supported interval wholly after cutoff. Neither copy crossed the ten-minute late threshold on those 45 sailings, even when the clock was varied. The replay verifies the join and the denominator. The release comparison still needs a matched prospective archive with observed baseline errors.
+
 ## Replay check
 
 On June 20, a reconstruction used the same public WSF space receipts for an unguarded wider room rule and a guarded version. It substituted schedule for live ETA. The scorecard found 83 matched issues across 90 observed slots and scored 75 shared departure outcomes.

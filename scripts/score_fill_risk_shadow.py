@@ -24,7 +24,7 @@ from backend.replay import PT
 MAX_ISSUE_AGE = 360
 
 
-def recorded_departures(db, slots, start, end):
+def recorded_departures(db, slots, start, end, *, fractional=False):
     outcomes = defaultdict(set)
     local_slots = defaultdict(list)
     for origin, destination, scheduled in slots:
@@ -45,8 +45,9 @@ def recorded_departures(db, slots, start, end):
         key = origin, destination, int(scheduled.timestamp())
         if key in slots:
             actual = datetime.fromisoformat(actual)
+            stamp = actual.timestamp() if actual.utcoffset() is not None else None
             outcomes[*key, vessel].add(
-                int(actual.timestamp()) if actual.utcoffset() is not None else None
+                stamp if fractional or stamp is None else int(stamp)
             )
     return outcomes
 

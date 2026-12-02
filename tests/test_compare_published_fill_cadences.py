@@ -131,7 +131,7 @@ def test_zero_requires_the_exact_vessel_and_a_publication_before_the_entire_wind
 def test_conflicting_copies_of_a_receipt_cannot_certify_fill():
     initial = observed(100, 20)
     frames = [(130, observed(125, 0)), (170, observed(125, 4))]
-    conflicts = conflicting_receipts([(100, initial), *frames], VESSEL)
+    conflicts = conflicting_receipts([(100, initial), *frames])
     assert conflicts == {125}
     assert (
         outcome_window((155, 190), 100, initial, frames, conflicts)
@@ -152,3 +152,46 @@ def test_missing_receipt_does_not_create_truth_from_a_published_call(archive):
     assert report["predictions"][15]["issued"] == 1
     assert report["predictions"][15]["no_verifiable_issue_count"] == 1
     assert not report["outcomes"][15]["minute"]
+
+
+@pytest.mark.parametrize(
+    "earlier", [observed(4298, 0), observed(4298, 20, vessel="Relief")]
+)
+def test_earlier_copy_can_disprove_the_same_starting_receipt(archive, earlier):
+    publication(archive, 4300, earlier)
+    publication(archive, 4320, observed(4298, 20))
+    publication(archive, 4515, observed(4512, 0))
+
+    report = score(archive, [(SLOT, VESSEL, (4520, 4550), (4520, 4550))])
+    assert report["predictions"][15]["issued"] == 1
+    assert report["predictions"][15]["unverifiable_issue_receipt_conflict"] == 1
+    assert not report["outcomes"][15]["minute"]
+
+
+def test_conflicting_copy_after_shorter_window_still_invalidates_both(archive):
+    publication(archive, 4320, observed(4317, 20))
+    publication(archive, 4515, observed(4512, 0))
+    publication(archive, 4550, observed(4512, 2))
+
+    report = score(archive, [(SLOT, VESSEL, (4520, 4525), (4520, 4600))])
+    assert report["outcomes"][15]["minute"] == {"interrupted_history": 1}
+    assert report["outcomes"][15]["five_minute"] == {"interrupted_history": 1}
+
+
+def test_nonpositive_deck_breaks_positive_coverage_but_not_later_known_zero():
+    initial = observed(100, 20)
+    withheld = Space(VESSEL, "unknown", "withheld", None, -1, None)
+    frames = [(135, observed(134, 10)), (140, withheld), (160, observed(159, 0))]
+    assert outcome_window((161, 180), 100, initial, frames, set()) == "reported_zero"
+    assert (
+        outcome_window((150, 155), 100, initial, frames, set()) == "interrupted_history"
+    )
+
+
+def test_starting_receipt_conflict_can_predate_the_forecast_search_horizon(archive):
+    publication(archive, 2925, observed(2920, 0))
+    publication(archive, 3070, observed(2920, 20))
+    publication(archive, 4515, observed(4512, 0))
+
+    report = score(archive, [(SLOT, VESSEL, (4520, 4550), (4520, 4550))])
+    assert report["predictions"][30]["unverifiable_issue_receipt_conflict"] == 1

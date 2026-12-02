@@ -1,9 +1,9 @@
-"""Compare how often vessel archives can resolve the same published fill forecasts."""
+"""Compare how often vessel archives can resolve the same saved fill forecasts."""
 
 import argparse
 import json
 import sqlite3
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from contextlib import closing
 from datetime import date, datetime, time, timedelta
@@ -32,7 +32,7 @@ AMBIGUOUS = Space("", "unknown", "ambiguous", None, None, None)
 
 
 def read_outlooks(db, slots, start, end):
-    published = {}
+    outlooks = {}
     for issue, rows in iter_outlooks(db, start, end, verify_issue_clock=True):
         frames = {}
         for row in rows:
@@ -50,8 +50,8 @@ def read_outlooks(db, slots, start, end):
                 row.get("capacity"),
                 row.get("space_received_at"),
             )
-        published[issue] = frames
-    return published
+        outlooks[issue] = frames
+    return outlooks
 
 
 def valid_count(issue, row):
@@ -65,18 +65,20 @@ def valid_count(issue, row):
     )
 
 
-def conflicting_receipts(frames, vessel):
+def conflicting_receipts(frames):
     counts = {}
     conflicts = set()
     for issue, frame in frames:
         if (
             frame is None
-            or frame.vessel != vessel
             or frame.receipt is None
             or not 0 <= issue - frame.receipt < 180
         ):
             continue
-        value = (frame.remaining, frame.capacity) if valid_count(issue, frame) else None
+        value = (
+            frame.vessel,
+            (frame.remaining, frame.capacity) if valid_count(issue, frame) else None,
+        )
         if counts.setdefault(frame.receipt, value) != value:
             conflicts.add(frame.receipt)
     return conflicts
@@ -102,7 +104,11 @@ def outcome_window(window, cutoff, initial, frames, conflicts):
             frame.vessel != initial.vessel
             or frame.state == "cancelled"
             or frame.availability in ("ambiguous", "reassigned")
-            or (frame.capacity and frame.capacity != initial.capacity)
+            or (
+                frame.capacity is not None
+                and frame.capacity > 0
+                and frame.capacity != initial.capacity
+            )
             or frame.receipt in conflicts
         )
         if changed_assignment:
@@ -120,7 +126,7 @@ def outcome_window(window, cutoff, initial, frames, conflicts):
         if frame.remaining == 0:
             return "reported_zero" if issue + 1 <= lower else "departure_sensitive"
         if prefix_end == inf and issue + 1 <= frame.receipt + 90:
-            # Evidence becomes available at publication and ages from receipt.
+            # Use the saved generation clock as a proxy and age from receipt.
             segments.append((issue + 1, frame.receipt + 90))
 
     partial = False
@@ -156,13 +162,13 @@ def score(db, departures):
             ),
             default=last_issue,
         )
-        published = read_outlooks(
+        outlooks = read_outlooks(
             db,
             slots,
-            min(slot[2] for slot in slots) - 60 * max(LEADS),
+            min(slot[2] for slot in slots) - 60 * max(LEADS) - 180,
             max(last_issue, last_outcome),
         )
-        issues = list(published)
+        issues = list(outlooks)
     else:
         return {"predictions": leads, "outcomes": archive_counts}
     for slot, vessel, fast, slow in departures:
@@ -171,9 +177,9 @@ def score(db, departures):
             cutoff = slot[2] - lead * 60
             issue = latest_outlook(issues, cutoff)
             if issue is None:
-                counts["no_recent_publication"] += 1
+                counts["no_recent_saved_outlook"] += 1
                 continue
-            frame = published[issue].get(slot)
+            frame = outlooks[issue].get(slot)
             if not frame or frame.vessel != vessel:
                 counts["no_exact_forecast_assignment"] += 1
                 continue
@@ -184,14 +190,22 @@ def score(db, departures):
             if not valid_count(issue, frame) or frame.remaining <= 0:
                 counts["no_verifiable_issue_count"] += 1
                 continue
-            counts["eligible"] += 1
             after = bisect_right(issues, issue)
+            previous = [
+                (t, outlooks[t].get(slot))
+                for t in issues[bisect_left(issues, frame.receipt) : after]
+            ]
+            if frame.receipt in conflicting_receipts(previous):
+                counts["unverifiable_issue_receipt_conflict"] += 1
+                continue
+            counts["eligible"] += 1
             until = max((w[1] for w in (fast, slow) if w is not None), default=issue)
             frames = [
-                (t, published[t].get(slot))
+                (t, outlooks[t].get(slot))
                 for t in issues[after : bisect_right(issues, until)]
             ]
-            conflicts = conflicting_receipts([(issue, frame), *frames], vessel)
+            # Use one retrospective evidence stream for both departure windows.
+            conflicts = conflicting_receipts([*previous, *frames])
             first = outcome_window(fast, cutoff, frame, frames, conflicts)
             second = outcome_window(slow, cutoff, frame, frames, conflicts)
             for archive, status in zip(

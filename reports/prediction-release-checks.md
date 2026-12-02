@@ -2,6 +2,20 @@
 
 The production workflow activates the collector, checks fresh publication to R2 and verifies the Worker against the release SHA. Use [the workflow](../.github/workflows/test.yml) for deployment status. This release recovers from extreme inbound ETAs and puts the accepted departure estimate next to projected fill. The two prediction challengers collect comparison data in shadow.
 
+## Measure when a forecast appears on the public endpoint
+
+```sh
+uv run python -m scripts.check_publication_timing \
+  --url https://nextferry.nextferry-worker-deploy.workers.dev --polls 26 --every 5 \
+  > /tmp/nextferry-public-publication-timing.ndjson
+```
+
+On a transition to a new issue, the probe uses the start of the last older outlook request and the receipt of the first new one to bracket visibility at this public client. It accounts for the outlook's whole-second generation clock. With synchronized clocks and a non-regressing endpoint, the interval gives a lower and upper delay from generation to visibility. It includes sampling and request uncertainty. The probe tracks a changed ETag within one generation second separately. Compatible metadata supplies an approximate fractional age, since the two objects are served separately and their same-second match does not prove identical lineage. This measures public availability from one location. An individual rider may see a later refresh.
+
+The exit status covers running the probe. Inspect the sample statuses for failed reads and require a nonempty `publication_delay_seconds_bounds` field to count a measured transition. A successful poll alone cannot measure publication delay.
+
+The December 2 baseline spot check contained 26 successful paired reads across about two minutes. Two new generations were received by 5.58 and 3.59 seconds after their respective whole-second generation keys. Both lower bounds were zero. This verifies the probe on the pre-release collector from one client and supplies no delivery guarantee.
+
 ## Check the first completed Pacific service day
 
 On a read-only export, check that [minute-level vessel evidence](minute-departure-positions.md), [exact outlook clocks and fill scores](vessel-aware-fill-shadow.md), and official WSF service-post polling are advancing. The service-post command shows attempted and successful receipts separately. Repeated posts add no new revision.

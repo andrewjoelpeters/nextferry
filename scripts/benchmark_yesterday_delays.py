@@ -89,7 +89,7 @@ def compare(training, testing, test_start, train_end):
         candidate = (
             (bucket[True] + 20 * base) / (bucket.total() + 20) if bucket else base
         )
-        availability = (
+        pooled = (
             (matched[True] + 20 * base) / (matched.total() + 20) if matched else base
         )
         week = day - timedelta(days=day.weekday())
@@ -101,7 +101,7 @@ def compare(training, testing, test_start, train_end):
                 stats["reported_zero"] += label
                 stats["previous_sailing_loss"] += (base - label) ** 2
                 stats["yesterday_delay_loss"] += (candidate - label) ** 2
-                stats["availability_only_loss"] += (availability - label) ** 2
+                stats["pooled_loss"] += (pooled - label) ** 2
 
     def summary(stats):
         resolved = stats["resolved"]
@@ -114,7 +114,7 @@ def compare(training, testing, test_start, train_end):
                 model: round(stats[f"{model}_loss"] / resolved, 5) if resolved else None
                 for model in (
                     "previous_sailing",
-                    "availability_only",
+                    "pooled",
                     "yesterday_delay",
                 )
             },
@@ -136,6 +136,8 @@ def main():
     args = parser.parse_args()
     if bool(args.holdout_archive) != bool(args.holdout_start):
         parser.error("--holdout-archive and --holdout-start must be used together")
+    if args.holdout_start and args.holdout_start < args.test_start:
+        parser.error("--holdout-start must be on or after --test-start")
     train_end = args.test_start - timedelta(days=7)
     with closing(
         sqlite3.connect(args.archive.resolve().as_uri() + "?mode=ro", uri=True)

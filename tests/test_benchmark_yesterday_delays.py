@@ -1,6 +1,9 @@
 import sqlite3
+import sys
 from contextlib import closing
 from datetime import date
+
+import pytest
 
 from scripts import benchmark_yesterday_delays as benchmark
 
@@ -60,3 +63,25 @@ def test_observations_do_not_use_context_before_the_service_day(monkeypatch):
         (row, "unknown"),
         (row, "disrupted"),
     ]
+
+
+def test_holdout_cannot_overlap_the_training_period(monkeypatch, capsys):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "benchmark_yesterday_delays",
+            "primary.db",
+            "--test-start",
+            "2026-01-05",
+            "--holdout-archive",
+            "earlier.db",
+            "--holdout-start",
+            "2025-12-25",
+        ],
+    )
+
+    with pytest.raises(SystemExit, match="2"):
+        benchmark.main()
+
+    assert "--holdout-start must be on or after --test-start" in capsys.readouterr().err

@@ -12,12 +12,15 @@ MIN_OVERDUE_SECONDS = 300
 
 
 def assignment_shadow(sailings, positions, received, generated):
+    if not 0 < received <= generated:
+        return None
     identities = Counter(vessel.vessel_id for vessel in positions)
     docked = []
     for vessel in positions:
         source = _epoch(vessel.timestamp)
         if (
             identities[vessel.vessel_id] == 1
+            and not vessel._source_identity_ambiguous
             and vessel.vessel_name
             and vessel.in_service
             and vessel.at_dock
@@ -88,4 +91,5 @@ def assignment_shadow(sailings, positions, received, generated):
 
 def record_docked_assignment(conn, outlook, positions, received, generated):
     payload = assignment_shadow(outlook["sailings"], positions, received, generated)
-    save_replay(conn, ARTIFACT, outlook["now"], payload)
+    if payload is not None:
+        save_replay(conn, ARTIFACT, outlook["now"], payload)

@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, computed_field, field_validator
+from pydantic import BaseModel, Field, PrivateAttr, computed_field, field_validator
 
 from .replay import PT
 from .sailing_id import make_sailing_id
@@ -10,6 +10,8 @@ from .utils import parse_ms_date
 
 # --- Vessels Endpoint ----
 class Vessel(BaseModel):
+    _source_identity_ambiguous: bool = PrivateAttr(default=False)
+
     vessel_id: int = Field(alias="VesselID")
     vessel_name: str = Field(alias="VesselName")
     # Mmsi: Optional[int]

@@ -45,6 +45,7 @@ def inspect(db, start, end):
             continue
         archived = json.loads(zlib.decompress(evidence))
         outlook = json.loads(zlib.decompress(saved))
+        received = archived.get("fleet_received")
         rows = Counter(
             (row["scheduled"], row["vessel"], row["departure"])
             for row in outlook["sailings"]
@@ -56,6 +57,14 @@ def inspect(db, start, end):
             or generated != archived["generated"]
             or outlook["now"] != issue
             or epoch(outlook.get("generated_at")) != generated
+            or type(received) not in (int, float)
+            or not 0 < received <= generated
+            or any(
+                type(source) not in (int, float)
+                or not 0 < source <= received <= generated <= source + 180
+                for flag in archived["flags"]
+                for source in (flag.get("listed_source"), flag.get("unassigned_source"))
+            )
             or any(
                 rows[
                     flag["scheduled"],

@@ -57,3 +57,17 @@ Across the two weeks, 22 Kingston notices reported a driver wait. One already sh
 The bounds assign all unknowns to either outcome and are rounded to whole percentages. They describe reported-zero labels under the sampling rule and overlap. Physical fill time is unobserved. Repeated notices can describe the same sailing. The three-hour notice paired with 67 spaces on August 10 remains one of the unresolved cases. These results support showing the agency’s queue warning alongside the space forecast. They do not establish the incremental accuracy of changing the fill probability, or whether an individual driver boarded.
 
 Reproduce either week with `uv run python -m scripts.audit_wait_notice_outcomes /path/to/seasonal-index.db tests/fixtures/wsf-wait-notices-2025-08-15-week.csv`, substituting the August 8 fixture for the earlier week. The audit uses the paired sailing and vessel, requires one observed departure for the assignment, checks deck continuity, and reuses the drive-on evaluator’s post-issue outcome rule. A zero is direct evidence. A positive outcome requires a subsequent positive reading, a reading within 90 seconds of departure, and gaps no longer than seven minutes. [August 15–21 paired public records](../tests/fixtures/wsf-wait-notices-2025-08-15-week.csv)
+
+## Test a suspension before it controls the board
+
+Run the decision replay with the manually reviewed interruption windows:
+
+```sh
+uv run python -m scripts.replay_service_suspension tests/fixtures/wsf-kingston-suspension-decision.json --at 2026-10-05T06:53:00-07:00
+```
+
+At the 06:51 cutoff, the wait estimate was public and the final-sailing announcement was still in the future. The candidate suppresses neither of the October 5 test slots. At 06:53 it allows the scheduled 07:10 Edmonds sailing and suppresses the later 07:55 test slot. The decision binds to the scheduled assignment. A late actual departure does not shift which later slots are in scope. The case only asserts the direction with the explicit final sailing. The October 5 service-day boundary used in the fixture limits this replay assumption. The boundary carries no assertion that the route restarted at 03:00. [WSF final-sailing announcement](https://bsky.app/profile/ferries.wsdot.wa.gov/post/3mx52timyg324)
+
+The September 29 advisory tests the planned October 6–7 closure in both directions. In the fixture the candidate keeps Kingston's scheduled 18:10 finale and Edmonds' scheduled 19:00 finale, suppresses intervening example slots, and allows the planned 09:35 Kingston and 10:20 Edmonds restarts. Allowing a scheduled restart through this filter provides no confirmation that the vessel is underway. [WSDOT closure advisory](https://content.govdelivery.com/accounts/WADOT/bulletins/42d0d60)
+
+The tool applies reviewed time windows to sample schedule rows offline. The case uses publisher timestamps as the earliest possible awareness, and the live Schedule Alerts feed would have its own receipt times. Automated ingestion, scope extraction, and reconciliation with vessel observations still need validation before using the result on the rider board.

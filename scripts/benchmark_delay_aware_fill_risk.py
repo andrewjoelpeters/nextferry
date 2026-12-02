@@ -6,18 +6,18 @@ import sqlite3
 from bisect import bisect_left
 from collections import Counter, defaultdict
 from contextlib import closing
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from itertools import groupby
 from pathlib import Path
-from statistics import mean
+from statistics import mean, median, quantiles
 from typing import NamedTuple
 
 import numpy as np
 from sklearn.ensemble import HistGradientBoostingClassifier
 
-from backend.config import CROSSING_TIME_MINUTES
+from backend.config import TRACKED_DIRECTIONS
 from backend.fill_risk_shadow import probabilities
-from backend.next_sailings import _TURNAROUND_FLOOR
+from backend.replay import PT
 from scripts.benchmark_demand_history import examples, fit_counts
 from scripts.benchmark_room_horizon import FORECAST_WINDOW
 
@@ -41,34 +41,104 @@ class Example(NamedTuple):
     vessel_context: tuple
 
 
+def epoch(value):
+    if value:
+        clock = datetime.fromisoformat(value)
+        if clock.utcoffset() is not None:
+            return clock.timestamp()
+    return None
+
+
+def route_for(a, b):
+    return "sea-bi" if {a, b} == {3, 7} else "ed-king"
+
+
 def vessels_by_receipt(db):
-    polls = {}
-    rows = db.execute("""
-        SELECT unixepoch(collected_at), vessel_name, departing_terminal_id,
-               arriving_terminal_id, unixepoch(scheduled_departure),
-               in_service, at_dock, unixepoch(eta), unixepoch(left_dock)
-        FROM vessel_snapshots WHERE unixepoch(collected_at) IS NOT NULL
-        ORDER BY 1
-    """)
-    for stamp, group in groupby(rows, key=lambda row: row[0]):
-        reports = defaultdict(set)
-        for _, name, *reading in group:
-            reports[name].add(tuple(reading))
-        polls[stamp] = {
-            name: next(iter(readings))
-            for name, readings in reports.items()
-            if len(readings) == 1
+    reports = defaultdict(lambda: defaultdict(set))
+    for receipt, vessel, a, b, schedule, active, dock, eta, left in db.execute("""
+        SELECT collected_at, vessel_name, departing_terminal_id, arriving_terminal_id,
+               scheduled_departure, in_service, at_dock, eta, left_dock
+        FROM vessel_snapshots
+    """):
+        if (stamp := epoch(receipt)) is not None:
+            reports[stamp][vessel].add(
+                (a, b, epoch(schedule), active, dock, epoch(eta), epoch(left))
+            )
+    return {
+        stamp: {
+            name: next(iter(rows)) for name, rows in ships.items() if len(rows) == 1
         }
-    return polls
+        for stamp, ships in reports.items()
+    }
 
 
-def vessel_context(polls, receipts, slot, vessel, issue):
+def fit_timing(polls, before):
+    """Estimate route duration and turnaround without later position receipts."""
+    crossings = defaultdict(list)
+    departures = defaultdict(set)
+    arrivals = {}
+    last_receipt, last_poll = None, {}
+    for stamp in sorted(polls):
+        if stamp >= before:
+            break
+        poll = polls[stamp]
+        for vessel, (a, b, slot, active, dock, _, left) in poll.items():
+            if not active or (a, b) not in TRACKED_DIRECTIONS or slot is None:
+                continue
+            key = vessel, a, b, slot
+            if not dock:
+                if left is not None and slot - 300 <= left <= stamp:
+                    departures[key].add(left)
+                continue
+            if vessel not in last_poll or stamp - last_receipt > 420:
+                continue
+            pa, pb, previous, was_active, was_docked, _, started = last_poll[vessel]
+            if (
+                (pa, pb) != (b, a)
+                or not was_active
+                or was_docked
+                or previous is None
+                or not 0 < slot - previous <= 5400
+                or started is None
+                or not previous - 300 <= started <= last_receipt
+            ):
+                continue
+            # Bound the first observed arrival by the adjacent fleet receipts.
+            arrive = (last_receipt + stamp) / 2
+            crossing = arrive - started
+            if 5 * 60 <= crossing <= 90 * 60 and key not in arrivals:
+                arrivals[key] = (arrive, stamp)
+                crossings[route_for(a, b)].append(crossing)
+        last_receipt, last_poll = stamp, poll
+
+    dwell = defaultdict(list)
+    for (vessel, a, b, slot), (arrive, seen_docked) in arrivals.items():
+        clocks = departures[vessel, a, b, slot]
+        if len(clocks) == 1:
+            left = next(iter(clocks))
+            if seen_docked < left <= arrive + 120 * 60:
+                dwell[route_for(a, b)].append(left - arrive)
+    result = {}
+    for route in ("sea-bi", "ed-king"):
+        if len(crossings[route]) < 40 or len(dwell[route]) < 40:
+            raise ValueError(f"Insufficient pre-embargo route timing for {route}")
+        result[route] = dict(
+            crossing_seconds=median(crossings[route]),
+            crossing_samples=len(crossings[route]),
+            fast_turn_seconds=quantiles(dwell[route], n=10, method="inclusive")[0],
+            turn_samples=len(dwell[route]),
+        )
+    return result
+
+
+def vessel_context(polls, receipts, slot, vessel, issue, timing):
     """Use only the preceding fleet receipt and preserve unknown assignments."""
     index = bisect_left(receipts, issue) - 1
     unknown = (0, np.nan)
     if index < 0 or issue - receipts[index] > 360:
         return unknown
-    poll = polls[receipts[index]].get(vessel)
+    received = receipts[index]
+    poll = polls[received].get(vessel)
     if not poll:
         return unknown
     a, b, scheduled = slot
@@ -83,12 +153,12 @@ def vessel_context(polls, receipts, slot, vessel, issue):
         or not 0 < scheduled - previous <= 5400
     ):
         return unknown
-    route = "sea-bi" if {a, b} == {3, 7} else "ed-king"
-    crossing = CROSSING_TIME_MINUTES[route] * 60
-    turn = _TURNAROUND_FLOOR[route] * 60
+    route = timing[route_for(a, b)]
+    crossing = route["crossing_seconds"]
+    turn = route["fast_turn_seconds"]
     if docked:
         phase, ready = 2, max(issue, previous) + crossing + turn
-    elif left_dock and left_dock <= issue:
+    elif left_dock and previous - 300 <= left_dock <= received:
         if eta and eta > left_dock and issue <= eta <= issue + crossing + 900:
             phase, ready = 3, eta + turn
         else:
@@ -98,7 +168,7 @@ def vessel_context(polls, receipts, slot, vessel, issue):
     return phase, max(0.0, ready - scheduled) / 60
 
 
-def read(path, test_start):
+def read(path, test_start, timing):
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         polls = vessels_by_receipt(db)
         receipts = sorted(polls)
@@ -109,6 +179,7 @@ def read(path, test_start):
             include_issue=True,
             room_window_seconds=FORECAST_WINDOW,
             include_context=True,
+            strict_receipts=True,
         ):
             (
                 day,
@@ -141,7 +212,7 @@ def read(path, test_start):
                 vessel,
                 widened,
                 space,
-                vessel_context(polls, receipts, slot, vessel, issue),
+                vessel_context(polls, receipts, slot, vessel, issue, timing),
             )
 
 
@@ -283,18 +354,25 @@ def main():
     args = parser.parse_args()
     if args.holdout_start < args.test_start:
         parser.error("--holdout-start must not precede --test-start")
-    rows = list(read(args.seasonal, args.test_start))
-    calendar, models, training = fit(rows, args.test_start - timedelta(days=7))
+    train_end = args.test_start - timedelta(days=7)
+    before = datetime.combine(train_end, time(3), PT).timestamp()
+    with closing(
+        sqlite3.connect(args.seasonal.resolve().as_uri() + "?mode=ro", uri=True)
+    ) as db:
+        timing = fit_timing(vessels_by_receipt(db), before)
+    rows = list(read(args.seasonal, args.test_start, timing))
+    calendar, models, training = fit(rows, train_end)
     winter = [row for row in rows if row.demand[0] >= args.test_start]
     summer = [
         row
-        for row in read(args.holdout, args.holdout_start)
+        for row in read(args.holdout, args.holdout_start, timing)
         if row.demand[0] >= args.holdout_start
     ]
     print(
         json.dumps(
             dict(
                 training=training,
+                route_timing=timing,
                 winter=score(winter, calendar, models),
                 summer=score(summer, calendar, models),
             ),

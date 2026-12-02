@@ -61,3 +61,56 @@ def test_later_restoration_changes_only_its_direction_and_only_when_known():
     assert suspension_for([initial, amended], 8, 12, resume, later) is None
     with pytest.raises(ValueError, match="Conflicting suspension revisions"):
         suspension_for([revision, amended], 8, 12, resume, later)
+
+
+def test_archive_requires_receipt_exact_revision_and_explicit_route(
+    tmp_path, monkeypatch
+):
+    import sqlite3
+    from contextlib import closing
+    from datetime import timedelta
+
+    from backend import bulletin_history
+    from scripts.replay_service_suspension import archive_decisions, bulletin_digest
+
+    cutoff = instant("2026-10-05T06:53:00-07:00")
+    path = Path(__file__).parent / "fixtures/wsf-kingston-suspension-decision.json"
+    case = json.loads(path.read_text())
+    bulletin = dict(BulletinID=4, AffectedRouteIDs=[6], AlertFullTitle="Final sailing")
+    unrelated = dict(bulletin, AffectedRouteIDs=[5])
+    revised = dict(bulletin, AlertFullTitle="Service restored")
+    case["windows"][0].update(bulletin_id=4, bulletin_sha256=bulletin_digest(bulletin))
+    wrong_route = dict(
+        case,
+        windows=[
+            dict(case["windows"][0], bulletin_sha256=bulletin_digest(unrelated)),
+        ],
+    )
+    now_ms = int(cutoff.timestamp() * 1000)
+    clock = iter([(now_ms + i) * 1_000_000 for i in (0, 1000, 2000, 3000, 4000)])
+    monkeypatch.setattr(bulletin_history, "time_ns", lambda: next(clock))
+    payloads = iter([[unrelated], [bulletin], [revised], [bulletin], []])
+    monkeypatch.setattr(bulletin_history, "fetch_bulletins", lambda: next(payloads))
+    archive = tmp_path / "alerts.db"
+    for _ in range(5):
+        bulletin_history.archive_bulletins(archive)
+    with closing(sqlite3.connect(archive)) as db:
+        audits = [
+            archive_decisions(db, case, cutoff + timedelta(seconds=i))
+            for i in range(-1, 5)
+        ]
+        assert archive_decisions(db, wrong_route, cutoff)["matched_windows"] == 0
+        stale = archive_decisions(db, case, cutoff + timedelta(seconds=605))
+
+    assert [r["archive_status"] for r in audits] == ["no_poll"] + ["fresh"] * 5
+    assert [r["matched_windows"] for r in audits] == [0, 0, 1, 0, 1, 0]
+    assert [r["decisions"][1]["suppressed"] for r in audits] == [
+        False,
+        False,
+        True,
+        False,
+        True,
+        False,
+    ]
+    assert stale["archive_status"] == "stale"
+    assert not stale["decisions"][1]["suppressed"]

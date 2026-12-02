@@ -33,13 +33,19 @@ HAVING COUNT(DISTINCT unixepoch(u.left_dock))=1
 """
 
 
-def near_terminal(row, terminal):
-    lat, lon = TERMINALS[terminal]
+def separation_metres(lat, lon, reference_lat, reference_lon):
     return (
-        hypot(row["Latitude"] - lat, (row["Longitude"] - lon) * cos(radians(lat)))
+        hypot(lat - reference_lat, (lon - reference_lon) * cos(radians(reference_lat)))
         * 111_200
-        <= 500
     )
+
+
+def distance_metres(lat, lon, terminal):
+    return separation_metres(lat, lon, *TERMINALS[terminal])
+
+
+def near_terminal(row, terminal):
+    return distance_metres(row["Latitude"], row["Longitude"], terminal) <= 500
 
 
 def audit(index, directory):

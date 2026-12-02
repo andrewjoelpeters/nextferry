@@ -6,7 +6,7 @@ import pytest
 
 from backend.drive_on import save_replay
 from backend.replay import PT
-from scripts.score_next_departure import score, service_start
+from scripts.score_next_departure import POSITION_GROUPS, score, service_start
 
 DAY = date(2026, 11, 29)
 START = service_start(DAY)
@@ -100,6 +100,34 @@ def test_does_not_skip_ambiguous_earliest_event_or_score_through_a_cancellation(
     assert counts["reference"]["issued"] == 2
     assert counts["reference"]["scored"] == 1
     assert counts["reference"]["wrong_next_sailing"] == 0
+
+
+def test_position_slices_keep_the_same_recorded_order_and_shared_decisions():
+    with closing(archive()) as db:
+        event(db, 660, 750.5, "Spokane")
+        event(db, 1260, 1350, "Next")
+        outlook(db, 300, [row(660, 750, "Spokane")])
+        outlook(db, 600, [row(660, 750, "Spokane")])
+        audit = {
+            (3, 7, START + 750.5, START + 660, "Spokane"): (
+                "supported_clock",
+                (START + 550, START + 800, START + 975),
+            )
+        }
+        original = score(db, db, DAY, DAY)["groups"]
+        sliced = score(db, db, DAY, DAY, movement=audit)["groups"]
+
+    assert sliced["all"] == original["all"]
+    supported, inside, near, disagrees, missing = [
+        sliced[name] for name in POSITION_GROUPS
+    ]
+    assert supported["shared_scored"] == inside["shared_scored"] == 1
+    assert missing["shared_reference"]["wrong_next_vessel"] == 1
+    assert near["known_next"] == disagrees["known_next"] == 0
+    assert (
+        sum(sliced[key]["known_next"] for key in POSITION_GROUPS)
+        == sliced["all"]["known_next"]
+    )
 
 
 def test_rejects_an_outlook_with_a_future_payload_clock():

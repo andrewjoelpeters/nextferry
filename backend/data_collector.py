@@ -24,7 +24,8 @@ def flatten_sailing_space(terminals):
         if not report:
             continue
         sailing_space, space, arrival = report
-        if reported_count(space, arrival) is None:
+        count = reported_count(space, arrival)
+        if count is None:
             continue
         flattened.append(
             FlatSailingSpace(
@@ -36,7 +37,7 @@ def flatten_sailing_space(terminals):
                 arriving_terminal_id=arrival.terminal_id,
                 arriving_terminal_name=arrival.terminal_name,
                 max_space_count=arrival.max_space_count,
-                drive_up_space_count=arrival.drive_up_space_count,
+                drive_up_space_count=count,
                 reservable_space_count=arrival.reservable_space_count,
             )
         )

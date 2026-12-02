@@ -85,6 +85,22 @@ def init_db():
                 UNIQUE(collected_at, vessel_id)
             );
 
+            CREATE TABLE IF NOT EXISTS departure_positions (
+                poll_minute INTEGER NOT NULL,
+                vessel_id INTEGER NOT NULL,
+                received_at REAL NOT NULL,
+                ambiguous INTEGER NOT NULL,
+                reported_at REAL,
+                origin INTEGER,
+                destination INTEGER,
+                scheduled REAL,
+                left_dock REAL,
+                at_dock INTEGER,
+                latitude REAL,
+                longitude REAL,
+                PRIMARY KEY(poll_minute, vessel_id)
+            ) WITHOUT ROWID;
+
             CREATE TABLE IF NOT EXISTS sailing_events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 vessel_id INTEGER NOT NULL,

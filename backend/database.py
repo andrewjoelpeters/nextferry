@@ -69,6 +69,18 @@ def init_db():
                 PRIMARY KEY(observed,origin,destination,scheduled,vessel,version)
             ) WITHOUT ROWID;
 
+            CREATE TABLE IF NOT EXISTS stale_assignment_shadow (
+                observed INTEGER NOT NULL, origin INTEGER NOT NULL,
+                destination INTEGER NOT NULL, scheduled INTEGER NOT NULL,
+                vessel TEXT NOT NULL, version TEXT NOT NULL,
+                generated REAL NOT NULL, fleet_received REAL NOT NULL,
+                position_reported REAL NOT NULL, reverse_dock REAL NOT NULL,
+                reverse_underway REAL NOT NULL, reverse_dock_received REAL NOT NULL,
+                reverse_underway_received REAL NOT NULL, reverse_scheduled REAL NOT NULL,
+                reverse_left_dock REAL NOT NULL,
+                PRIMARY KEY(observed,origin,destination,scheduled,vessel,version)
+            ) WITHOUT ROWID;
+
             CREATE TABLE IF NOT EXISTS drive_on_history (
                 origin INTEGER, destination INTEGER, scheduled INTEGER, vessel TEXT,
                 observed INTEGER, departure INTEGER, remaining INTEGER, capacity INTEGER,

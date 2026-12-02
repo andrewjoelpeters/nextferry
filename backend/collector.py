@@ -47,6 +47,7 @@ from .queue_cameras import archive_cameras
 from .replay import PT, activate_replay, current_time, get_replay_time
 from .sailing_space import build_sailing_space_lookup
 from .service_post_history import archive_service_posts
+from .stale_assignment_shadow import AssignmentHistory, record_stale_assignment_flags
 from .timetable import build_week, timetable_rows
 from .wsdot_client import get_sailing_space, get_schedule_today, get_vessel_positions
 
@@ -429,6 +430,7 @@ def main(argv: list[str] | None = None) -> None:
     public_history_job = None
     next_public_history = 0.0
     next_history = 0.0
+    assignment_history = AssignmentHistory()
     while True:
         started = time.monotonic()
         interval = ACTIVE_SECONDS
@@ -495,13 +497,19 @@ def main(argv: list[str] | None = None) -> None:
                         "DELETE FROM delay_fill_shadow WHERE observed=?",
                         (outlook["now"],),
                     )
+                    conn.execute(
+                        "DELETE FROM stale_assignment_shadow WHERE observed=?",
+                        (outlook["now"],),
+                    )
                     if scenario_path:
                         conn.execute(
                             "DELETE FROM outlook_clocks WHERE observed=?",
                             (outlook["now"],),
                         )
                     else:
-                        _, _, space_received, generated = delay_inputs
+                        positions, fleet_received, space_received, generated = (
+                            delay_inputs
+                        )
                         conn.execute(
                             "INSERT OR REPLACE INTO outlook_clocks VALUES (?,?,?)",
                             (outlook["now"], generated, space_received),
@@ -519,6 +527,27 @@ def main(argv: list[str] | None = None) -> None:
                             logger.exception("Vessel-aware fill shadow log failed")
                         finally:
                             conn.execute("RELEASE delay_fill")
+                        conn.execute("SAVEPOINT stale_assignment")
+                        try:
+                            record_stale_assignment_flags(
+                                conn,
+                                assignment_history,
+                                outlook["sailings"],
+                                positions,
+                                fleet_received,
+                                generated,
+                            )
+                            conn.execute(
+                                """DELETE FROM stale_assignment_shadow WHERE observed < (
+                                    SELECT MIN(observed) FROM drive_on_replays WHERE artifact='outlook'
+                                )""",
+                            )
+                        except Exception:
+                            conn.execute("ROLLBACK TO stale_assignment")
+                            assignment_history = AssignmentHistory()
+                            logger.exception("Stale assignment shadow log failed")
+                        finally:
+                            conn.execute("RELEASE stale_assignment")
             if history_written:
                 try:
                     extract_sailing_events()
@@ -533,6 +562,7 @@ def main(argv: list[str] | None = None) -> None:
                 artifacts["meta.json"]["route_count"],
             )
         except Exception:
+            assignment_history = AssignmentHistory()
             logger.exception("Collection cycle failed; keeping previous artifacts")
 
         if args.once:

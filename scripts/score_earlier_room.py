@@ -10,6 +10,7 @@ from datetime import date, datetime, time, timedelta
 from itertools import pairwise
 from pathlib import Path
 
+from backend.config import TRACKED_DIRECTIONS
 from backend.drive_on import VERSION, forecast_with_evidence
 from backend.fill_risk_shadow import features, probabilities
 from backend.replay import PT
@@ -24,6 +25,24 @@ from scripts.score_fill_risk_shadow import (
 LEAD = 15 * 60
 RISK_LIMIT = 0.05
 MODEL_PATH = Path(__file__).with_name("earlier_room_model.json")
+POLICIES = ("published", "unguarded_additions", "guarded_additions", "guarded_policy")
+COUNTS = (
+    "observed_slots",
+    "no_recent_outlook",
+    "no_eligible_published_row",
+    "eligible",
+    "resolved",
+    "departed_by_cutoff",
+    "incomplete_trace",
+    "previous_slot_known",
+    "published_known_open_left_out",
+    "guarded_policy_known_open_left_out",
+    *(
+        f"{name}_{metric}"
+        for name in POLICIES
+        for metric in ("calls", "resolved", "later_zero")
+    ),
+)
 
 
 def read_model(day):
@@ -49,8 +68,11 @@ def positive_outlook(row):
 
 def earlier_room(row, issue):
     """Verify the retained points cover the exact loading segment used at issue."""
-    evidence = row.get("evidence", {})
-    if evidence.get("reason") != "outside_room_forecast_window":
+    evidence = row.get("evidence") or {}
+    reason = evidence.get("reason")
+    if row["state"] == "unknown" and not reason:
+        return "incomplete_trace"
+    if reason != "outside_room_forecast_window":
         return "no_extension"
     first = evidence.get("first_observed")
     if (
@@ -122,7 +144,16 @@ def score(db, day, counts):
         if start <= scheduled < end:
             slots.append((origin, destination, scheduled))
     actuals = recorded_departures(db, slots, start, end)
-    groups = defaultdict(Counter)
+    groups = {
+        name: Counter(dict.fromkeys(COUNTS, 0))
+        for name in (
+            "all",
+            *(
+                f"{origin}-{destination}"
+                for origin, destination in sorted(TRACKED_DIRECTIONS)
+            ),
+        )
+    }
 
     for slot in slots:
         origin, destination, scheduled = slot
@@ -184,7 +215,7 @@ def score(db, day, counts):
                 tally[f"{name}_later_zero"] += call and label is True
                 if name in ("published", "guarded_policy"):
                     tally[f"{name}_known_open_left_out"] += not call and label is False
-    return dict(groups)
+    return groups
 
 
 def main():

@@ -39,6 +39,11 @@ def test_extension_requires_the_complete_saved_trace_and_live_departure():
     issue = scheduled - 1000
     row = room_issue(scheduled, issue)
     assert earlier_room(row, issue) == "new_room"
+    assert earlier_room(dict(row, evidence=None), issue) == "incomplete_trace"
+    assert (
+        earlier_room(dict(row, evidence={"reason": "insufficient_history"}), issue)
+        == "no_extension"
+    )
     assert (
         earlier_room(dict(row, points=row["points"][1:]), issue) == "incomplete_trace"
     )
@@ -77,6 +82,12 @@ def test_saved_outlook_comparison_preserves_published_room_and_detects_zero(
     monkeypatch.setattr("backend.database.get_db_path", lambda: tmp_path / "ferry.db")
     init_db()
     with closing(get_connection()) as db:
+        empty = score(db, day, {})
+        assert set(empty) == {"all", "3-7", "7-3", "8-12", "12-8"}
+        assert all(
+            values["eligible"] == values["guarded_policy_calls"] == 0
+            for values in empty.values()
+        )
         save_replay(
             db, "outlook", issue, {"now": issue, "sailings": [early, published]}
         )

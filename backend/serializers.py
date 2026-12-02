@@ -127,7 +127,7 @@ class ArrivalTerminal(BaseModel):
     reservable_space_count: int | None = Field(alias="ReservableSpaceCount")
     # reservable_space_hex_color: Optional[str] = Field(alias="ReservableSpaceHexColor")
     display_drive_up_space: bool = Field(default=True, alias="DisplayDriveUpSpace")
-    drive_up_space_count: int = Field(alias="DriveUpSpaceCount")
+    drive_up_space_count: int | None = Field(default=None, alias="DriveUpSpaceCount")
     # drive_up_space_hex_color: str = Field(alias="DriveUpSpaceHexColor")
     max_space_count: int = Field(alias="MaxSpaceCount")
     # arrival_terminal_ids: List[int] = Field(alias="ArrivalTerminalIDs")

@@ -61,6 +61,75 @@ def test_collect_once_builds_live_artifacts(artifacts, replay_collector):
     )
 
 
+@pytest.mark.parametrize("missing_field", [False, True])
+def test_missing_drive_up_count_keeps_other_reports_available(
+    replay_collector, missing_field
+):
+    from contextlib import closing
+    from datetime import UTC, datetime
+
+    from backend.database import get_connection
+    from tests.scenarios import _ms_date
+
+    baseline = collect_once(persist_history=False)["outlook.json"]
+    first = baseline["sailings"][0]
+    second = next(
+        row for row in baseline["sailings"] if row["origin"] != first["origin"]
+    )
+
+    def terminal(row, count):
+        arrival = {
+            "TerminalID": row["destination"],
+            "TerminalName": "Destination",
+            "DriveUpSpaceCount": count,
+            "DisplayDriveUpSpace": True,
+            "ReservableSpaceCount": None,
+            "MaxSpaceCount": 100,
+        }
+        if count is None and missing_field:
+            arrival.pop("DriveUpSpaceCount")
+        return {
+            "TerminalID": row["origin"],
+            "TerminalName": "Origin",
+            "DepartingSpaces": [
+                {
+                    "Departure": _ms_date(
+                        datetime.fromtimestamp(row["scheduled"], UTC)
+                    ),
+                    "IsCancelled": False,
+                    "VesselID": 1,
+                    "VesselName": row["vessel"],
+                    "MaxSpaceCount": 100,
+                    "SpaceForArrivalTerminals": [arrival],
+                }
+            ],
+        }
+
+    replay._scenario_data["sailing_space"] = [
+        terminal(first, None),
+        terminal(second, 0),
+    ]
+    published = collect_once()["outlook.json"]["sailings"]
+    by_slot = {(row["origin"], row["scheduled"]): row for row in published}
+    unknown = by_slot[first["origin"], first["scheduled"]]
+    full = by_slot[second["origin"], second["scheduled"]]
+    assert (unknown["availability"], unknown["state"], unknown["remaining"]) == (
+        "withheld",
+        "unknown",
+        None,
+    )
+    assert (full["availability"], full["state"], full["remaining"]) == (
+        "reported",
+        "full",
+        0,
+    )
+    with closing(get_connection()) as db:
+        rows = db.execute(
+            "SELECT departing_terminal_id, drive_up_space_count FROM sailing_space_snapshots"
+        ).fetchall()
+    assert [tuple(row) for row in rows] == [(second["origin"], 0)]
+
+
 def test_write_local_writes_all_objects(artifacts, tmp_path):
     output_dir = tmp_path / "live"
 

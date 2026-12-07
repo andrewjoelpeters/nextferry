@@ -13,28 +13,43 @@ load_dotenv()
 APIAccessCode = os.getenv("WSDOT_API_KEY")
 
 
+WSDOT_TIMEOUT = (3, 8)
+WSDOT_ROOT = "https://www.wsdot.wa.gov/ferries/api"
+
+
+def _get_wsdot(path):
+    if not APIAccessCode:
+        raise RuntimeError("WSDOT_API_KEY environment variable is not set")
+
+    for attempt in range(2):
+        try:
+            response = requests.get(
+                f"{WSDOT_ROOT}/{path}",
+                params={"apiaccesscode": APIAccessCode},
+                timeout=WSDOT_TIMEOUT,
+            )
+        except (requests.Timeout, requests.ConnectionError) as exc:
+            if attempt == 0:
+                logger.warning("WSDOT %s: %s; retrying", path, type(exc).__name__)
+                continue
+            raise RuntimeError(f"WSDOT {path}: {type(exc).__name__}") from None
+        except requests.RequestException as exc:
+            raise RuntimeError(f"WSDOT {path}: {type(exc).__name__}") from None
+
+        if response.ok:
+            return response.json()
+        if attempt == 0 and response.status_code in (502, 503, 504):
+            logger.warning("WSDOT %s: HTTP %d; retrying", path, response.status_code)
+            continue
+        raise RuntimeError(f"WSDOT {path}: HTTP {response.status_code}")
+
+
 def get_vessel_positions() -> list[Vessel]:
     if get_replay_time():
         data = get_scenario_data()["vessels"]
     else:
-        if not APIAccessCode:
-            raise Exception("WSDOT_API_KEY environment variable is not set")
-
-        url = f"https://www.wsdot.wa.gov/ferries/api/vessels/rest/vessellocations?apiaccesscode={APIAccessCode}"
-
-        try:
-            response = requests.get(url)
-
-            if not response.ok:
-                raise Exception(
-                    f"HTTP error! status: {response.status_code}, response: {response.text}, url: {url}"
-                )
-
-            data = response.json()
-            logger.info(f"Successfully got {len(data)} vessels from WSDOT API")
-
-        except requests.exceptions.RequestException as e:
-            raise Exception(f"Request failed: {str(e)}") from e
+        data = _get_wsdot("vessels/rest/vessellocations")
+        logger.info("Successfully got %d vessels from WSDOT API", len(data))
 
     return [Vessel(**ferry) for ferry in data if ferry.get("InService")]
 
@@ -43,13 +58,7 @@ def get_schedule_today(route_id) -> list[RawDirectionalSchedule]:
     if get_replay_time():
         data = get_scenario_data()["schedules"].get(str(route_id))
     else:
-        url = f"https://www.wsdot.wa.gov/ferries/api/schedule/rest/scheduletoday/{route_id}/false?apiaccesscode={APIAccessCode}"
-        response = requests.get(url)
-
-        if not response.ok:
-            raise Exception(f"HTTP error! status: {response.status_code}")
-
-        data = response.json()
+        data = _get_wsdot(f"schedule/rest/scheduletoday/{route_id}/false")
         logger.debug(f"Got Schedule from WSDOT with length {len(data)}")
 
     if not data:
@@ -62,12 +71,6 @@ def get_sailing_space():
     if get_replay_time():
         data = get_scenario_data().get("sailing_space", [])
     else:
-        url = f"https://www.wsdot.wa.gov/ferries/api/terminals/rest/terminalsailingspace?apiaccesscode={APIAccessCode}"
-        response = requests.get(url)
-
-        if not response.ok:
-            raise Exception(f"HTTP error! status: {response.status_code}")
-
-        data = response.json()
+        data = _get_wsdot("terminals/rest/terminalsailingspace")
 
     return [TerminalSpace(**terminal) for terminal in data]

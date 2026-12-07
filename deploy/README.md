@@ -42,3 +42,34 @@ disabled and serve only the Worker’s public live routes. The collector lists t
 private prefix once per feed cycle, reads subscriptions for inbound trips, and
 replaces accepted or invalid subscriptions with empty markers until expiry.
 This uses the existing VM, Worker, and R2 quotas with no additional service.
+
+## Live data freshness
+
+The **Production data freshness** workflow probes the public board cache on Railway
+and the public R2 snapshot and outlook on Cloudflare every five minutes. An unhealthy
+probe runs again after one minute. Both failures are recorded in the corresponding
+workflow job. Enable failed GitHub Actions notifications for the account responsible
+for this workflow. GitHub can delay or drop scheduled runs during high load, and
+pauses scheduled workflows in inactive public repositories. Use a dedicated external
+monitor if a firm detection deadline is required.
+
+A refresh stuck for three minutes makes its process exit unsuccessfully. Railway
+uses its restart-on-failure setting. On the VM, confirm the collector unit has
+`Restart=on-failure` or `Restart=always`, a restart delay, and a start limit. If
+needed, use a systemd drop-in with these values and reload the daemon. The
+production workflow checks restart policy before activating the collector.
+
+```ini
+[Unit]
+StartLimitIntervalSec=15min
+StartLimitBurst=3
+
+[Service]
+Restart=on-failure
+RestartSec=15s
+```
+
+Capture the affected service logs before reactivating a deployment. After recovery,
+verify that two public timestamps advance. Repeated completed refresh failures
+point to the endpoint or publishing error in the logs. The watchdog only expires
+when a refresh stops making progress.

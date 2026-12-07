@@ -187,7 +187,9 @@ jobs:
           started=$(date +%s)
           gcloud compute ssh nextferry-collector --project=nextferry-516022 --zone=us-west1-b \
             --quiet --tunnel-through-iap --ssh-key-expire-after=15m \
-            --command="sudo -n -H -u andrewjoelpeters /usr/local/bin/nextferry-release $SHA"
+            --command="systemctl show nextferry-collector.service -p Restart -p RestartUSec -p StartLimitBurst -p StartLimitIntervalUSec &&
+              systemctl show nextferry-collector.service -p Restart --value | grep -Eq '^(on-failure|always)$' &&
+              sudo -n -H -u andrewjoelpeters /usr/local/bin/nextferry-release $SHA"
           for ((i=0; i<90; i++)); do
             if stamp=$(curl -fsS --max-time 6 "$APP_URL/live/meta.json?release=$SHA&t=$i" |
               jq -er --arg sha "$SHA" 'select(.release_sha==$sha) | .generated_at') &&

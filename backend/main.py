@@ -11,7 +11,7 @@ from typing import Any
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
-from fastapi import FastAPI, Form, Request
+from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -33,6 +33,7 @@ from .next_sailings import (
     get_next_sailings,
     get_vessels_with_delays,
 )
+from .refresh_watchdog import refresh_watchdog
 from .replay import activate_replay, current_time, get_replay_time
 from .sailing_space import get_sailing_space_lookup
 
@@ -56,7 +57,8 @@ async def update_sailings_cache():
                 space_lookup = get_sailing_space_lookup()
                 return process_routes_for_display(routes_data, space_lookup)
 
-            processed_routes = await asyncio.to_thread(_build_cache)
+            with refresh_watchdog("Railway board refresh"):
+                processed_routes = await asyncio.to_thread(_build_cache)
 
             _sailings_cache = {
                 "routes": processed_routes,
@@ -473,6 +475,15 @@ async def report_prediction_error(
 async def get_metrics_data_endpoint(days: int = 30):
     """Return user metrics as JSON."""
     return get_metrics_data(days=days)
+
+
+@app.get("/health/ready", status_code=204)
+async def ready():
+    if (
+        _sailings_cache is None
+        or (current_time() - _sailings_cache["cached_at"]).total_seconds() > 120
+    ):
+        raise HTTPException(status_code=503, detail="Sailings cache is not fresh")
 
 
 @app.get("/debug/cache-status")

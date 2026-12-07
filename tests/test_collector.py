@@ -95,6 +95,101 @@ def test_collect_once_persists_history(replay_collector):
     assert get_snapshot_count() == 2
 
 
+def test_vessel_history_keeps_feed_clock_and_receipt_before_schedule_fetch(
+    replay_collector, monkeypatch
+):
+    from contextlib import closing
+    from datetime import timedelta
+
+    from backend import collector
+    from backend.database import get_connection
+
+    received = replay.current_time()
+    reported = received - timedelta(seconds=47, milliseconds=500)
+    first, second = replay.get_scenario_data()["vessels"]
+    first["TimeStamp"] = f"/Date({int(reported.timestamp() * 1000)}{reported:%z})/"
+    second["TimeStamp"] = None
+    clock = received
+    fetch_schedule = collector.get_schedule_today
+    enrich_positions = collector.get_vessels_with_delays
+
+    def delayed_enrichment(positions):
+        nonlocal clock
+        clock += timedelta(seconds=100)
+        return enrich_positions(positions)
+
+    def delayed_schedule(route):
+        nonlocal clock
+        clock += timedelta(seconds=20)
+        return fetch_schedule(route)
+
+    monkeypatch.setattr(collector, "current_time", lambda: clock)
+    monkeypatch.setattr(collector, "get_vessels_with_delays", delayed_enrichment)
+    monkeypatch.setattr(collector, "get_schedule_today", delayed_schedule)
+    artifacts = collect_once()
+    assert artifacts["meta.json"]["generated_at"] == clock.isoformat()
+    assert clock > received
+    with closing(get_connection()) as db:
+        clocks = {
+            name: (source, receipt)
+            for name, source, receipt in db.execute(
+                """SELECT vessel_name,position_reported_at,position_received_at
+                   FROM vessel_snapshots"""
+            )
+        }
+    assert clocks[first["VesselName"]] == (reported.isoformat(), received.isoformat())
+    assert clocks[second["VesselName"]] == (None, received.isoformat())
+
+
+def test_position_clock_migration_preserves_existing_history(tmp_path, monkeypatch):
+    from contextlib import closing
+
+    from backend import database
+
+    monkeypatch.setattr(database, "get_db_path", lambda: tmp_path / "legacy.db")
+    database.init_db()
+    with closing(database.get_connection()) as db:
+        db.execute("ALTER TABLE vessel_snapshots DROP COLUMN position_received_at")
+        db.execute("ALTER TABLE vessel_snapshots DROP COLUMN position_reported_at")
+        db.execute("""INSERT INTO vessel_snapshots
+            (collected_at,vessel_id,vessel_name,in_service,at_dock,latitude)
+            VALUES ('2026-11-28T22:00:00-08:00',1,'Spokane',1,1,47.8)""")
+        db.commit()
+    database.init_db()
+    database.init_db()
+    database.insert_vessel_snapshots_batch(
+        [
+            (
+                "2026-11-28T22:01:00-08:00",
+                2,
+                "Tacoma",
+                None,
+                3,
+                "Bainbridge",
+                7,
+                "Seattle",
+                47.6,
+                -122.5,
+                0,
+                None,
+                1,
+                1,
+                None,
+                None,
+                None,
+                None,
+            )
+        ]
+    )
+    with closing(database.get_connection()) as db:
+        rows = db.execute("""SELECT vessel_name,latitude,position_reported_at,position_received_at
+                             FROM vessel_snapshots ORDER BY vessel_id""").fetchall()
+    assert list(map(tuple, rows)) == [
+        ("Spokane", 47.8, None, None),
+        ("Tacoma", 47.6, None, None),
+    ]
+
+
 def test_poll_interval_follows_service_across_midnight():
     from datetime import datetime, timedelta
     from types import SimpleNamespace

@@ -40,6 +40,8 @@ from .delay_fill_shadow import record_delay_fill
 from .departure_positions import record_departure_positions
 from .display_processing import process_routes_for_display
 from .dock_arrival_shadow import DockArrivalShadow
+from .docked_assignment import ARTIFACT as DOCKED_ASSIGNMENT_ARTIFACT
+from .docked_assignment import record_docked_assignment
 from .drive_on import build_outlook, record_outlook, save_replay
 from .drive_on_evaluation import daily_report
 from .live_data import build_ferry_data
@@ -304,13 +306,17 @@ def archive_prediction_issue(
         conn.execute(
             "DELETE FROM shadow_collection WHERE observed=?", (outlook["now"],)
         )
+        conn.execute(
+            "DELETE FROM drive_on_replays WHERE artifact=? AND observed=?",
+            (DOCKED_ASSIGNMENT_ARTIFACT, outlook["now"]),
+        )
         if simulated:
             conn.execute(
                 "DELETE FROM outlook_clocks WHERE observed=?",
                 (outlook["now"],),
             )
         else:
-            _, _, space_received, generated = delay_inputs
+            positions, received, space_received, generated = delay_inputs
             conn.execute(
                 "INSERT OR REPLACE INTO outlook_clocks VALUES (?,?,?)",
                 (outlook["now"], generated, space_received),
@@ -352,6 +358,17 @@ def archive_prediction_issue(
                     logger.exception("Dock arrival shadow log failed")
                 finally:
                     conn.execute("RELEASE dock_arrival")
+            if source == "collector":
+                conn.execute("SAVEPOINT docked_assignment")
+                try:
+                    record_docked_assignment(
+                        conn, outlook, positions, received, generated
+                    )
+                except Exception:
+                    conn.execute("ROLLBACK TO docked_assignment")
+                    logger.exception("Kingston assignment shadow log failed")
+                finally:
+                    conn.execute("RELEASE docked_assignment")
 
 
 def _artifact_body(content: Any) -> bytes:

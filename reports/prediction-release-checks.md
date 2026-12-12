@@ -83,6 +83,8 @@ These readiness checks require at least one resolved comparison on the final req
 
 Use the [gap-recovery scorer](space-poll-gap-benchmark.md#score-confirmed-failures-on-the-live-archive) to measure the candidate on issues after confirmed WSF poll failures. The result includes the number of recovered room calls and how many had resolved outcomes.
 
+Use the [Kingston assignment shadow report](kingston-assignment-shadow.md) to check whether valid live issues expose uncertainty about the listed vessel.
+
 The historical replay and deployment health checks cover different things. Judge live accuracy on matched future service days, with separate disruption slices, observed baseline misses, and at least baseline answer coverage. Keep experimental forecasts in shadow while the evidence is sparse.
 
 ## Verify that both timing shadows started recording

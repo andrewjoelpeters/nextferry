@@ -53,6 +53,7 @@ from .refresh_watchdog import refresh_watchdog
 from .replay import PT, activate_replay, current_time, get_replay_time
 from .sailing_space import build_sailing_space_lookup
 from .service_post_history import archive_service_posts
+from .stale_assignment_shadow import AssignmentHistory, record_stale_assignment_flags
 from .timetable import build_week, timetable_rows
 from .utils import as_utc
 from .wsdot_client import get_sailing_space, get_schedule_today, get_vessel_positions
@@ -322,7 +323,13 @@ def _collect_cycle(
 
 
 def archive_prediction_issue(
-    outlook, delay_inputs, *, dock_arrival=None, simulated=False, source="collector"
+    outlook,
+    delay_inputs,
+    *,
+    dock_arrival=None,
+    assignment_history=None,
+    simulated=False,
+    source="collector",
 ):
     """Commit one archived outlook and its private prediction comparisons."""
     with closing(get_connection()) as conn, conn:
@@ -346,6 +353,9 @@ def archive_prediction_issue(
         conn.execute(
             "DELETE FROM drive_on_replays WHERE artifact=? AND observed=?",
             (position_disagreement_shadow.ARTIFACT, outlook["now"]),
+        )
+        conn.execute(
+            "DELETE FROM stale_assignment_shadow WHERE observed=?", (outlook["now"],)
         )
         if simulated:
             conn.execute(
@@ -418,6 +428,28 @@ def archive_prediction_issue(
                     logger.exception("Position-disagreement archive failed")
                 finally:
                     conn.execute("RELEASE disagreement_shadow")
+            if source == "collector" and assignment_history is not None:
+                conn.execute("SAVEPOINT stale_assignment")
+                try:
+                    record_stale_assignment_flags(
+                        conn,
+                        assignment_history,
+                        outlook["sailings"],
+                        positions,
+                        received,
+                        generated,
+                    )
+                    conn.execute("""
+                        DELETE FROM stale_assignment_shadow WHERE observed < (
+                            SELECT MIN(observed) FROM drive_on_replays WHERE artifact='outlook'
+                        )
+                    """)
+                except Exception:
+                    conn.execute("ROLLBACK TO stale_assignment")
+                    assignment_history.frames.clear()
+                    logger.exception("Stale assignment shadow log failed")
+                finally:
+                    conn.execute("RELEASE stale_assignment")
             if source == "collector":
                 conn.execute("SAVEPOINT docked_assignment")
                 try:
@@ -630,6 +662,7 @@ def main(argv: list[str] | None = None) -> None:
     positions_for_shadow: deque[tuple[float, dict] | None] | None = (
         deque(maxlen=4) if not args.no_history and not scenario_path else None
     )
+    assignment_history = AssignmentHistory()
     while True:
         started = time.monotonic()
         interval = ACTIVE_SECONDS
@@ -703,6 +736,7 @@ def main(argv: list[str] | None = None) -> None:
                         artifacts["outlook.json"],
                         delay_inputs,
                         dock_arrival=dock_arrival,
+                        assignment_history=assignment_history,
                         simulated=bool(scenario_path),
                     )
                 if history_written:
@@ -719,6 +753,7 @@ def main(argv: list[str] | None = None) -> None:
                     artifacts["meta.json"]["route_count"],
                 )
         except Exception:
+            assignment_history = AssignmentHistory()
             logger.exception("Collection cycle failed; keeping previous artifacts")
 
         if args.once:

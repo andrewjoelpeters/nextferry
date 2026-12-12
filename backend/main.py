@@ -35,6 +35,7 @@ from .next_sailings import (
     get_next_sailings,
     get_vessels_with_delays,
 )
+from .refresh_watchdog import refresh_watchdog
 from .replay import activate_replay, current_time, get_replay_time
 from .sailing_space import build_sailing_space_lookup
 from .wsdot_client import get_sailing_space
@@ -76,7 +77,8 @@ async def update_sailings_cache():
         try:
             logger.info("Updating shared sailings cache")
 
-            _sailings_cache = await asyncio.to_thread(_build_sailings_cache)
+            with refresh_watchdog("Railway board refresh"):
+                _sailings_cache = await asyncio.to_thread(_build_sailings_cache)
             logger.info("Cache updated with %d routes", len(_sailings_cache["routes"]))
 
         except Exception as e:
@@ -522,6 +524,15 @@ async def report_prediction_error(
 async def get_metrics_data_endpoint(days: int = 30):
     """Return user metrics as JSON."""
     return get_metrics_data(days=days)
+
+
+@app.get("/health/ready", status_code=204)
+async def ready():
+    if (
+        _sailings_cache is None
+        or (current_time() - _sailings_cache["cached_at"]).total_seconds() > 120
+    ):
+        raise HTTPException(status_code=503, detail="Sailings cache is not fresh")
 
 
 @app.get("/debug/cache-status")

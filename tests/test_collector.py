@@ -118,6 +118,7 @@ def test_missing_drive_up_count_keeps_other_reports_available(
         response = Mock()
         response.json.return_value = terminal_data
         fetch = Mock(side_effect=[wsdot_client.requests.Timeout(), response])
+        monkeypatch.setattr(wsdot_client, "APIAccessCode", "test-key")
         monkeypatch.setattr(wsdot_client.requests, "get", fetch)
 
         def request_space():

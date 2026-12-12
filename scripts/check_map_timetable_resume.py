@@ -35,6 +35,7 @@ def check_map(context, base):
     retry.click()
     marker = page.locator(".ferry-marker").first
     expect(marker).to_be_visible()
+    expect(status).not_to_be_visible()
     page.evaluate(
         "window.stallMap = true; window.dispatchEvent(new Event('nextferry-resume'))"
     )
@@ -47,6 +48,10 @@ def check_map(context, base):
 
 def check_stale_positions(context, base):
     page = context.new_page()
+    # Keep simulated ferry data while exercising the live clock path.
+    page.add_init_script(
+        "Object.defineProperty(window,'NEXTFERRY_REPLAY_NOW',{get:()=>undefined,set:()=>{}})"
+    )
     page.route("https://tile.openstreetmap.org/**", lambda route: route.abort())
     now = datetime(2026, 12, 12, 17, 36, tzinfo=UTC)
     page.clock.install(time=now)

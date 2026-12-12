@@ -54,6 +54,7 @@ from .replay import PT, activate_replay, current_time, get_replay_time
 from .sailing_space import build_sailing_space_lookup
 from .service_post_history import archive_service_posts
 from .stale_assignment_shadow import AssignmentHistory, record_stale_assignment_flags
+from .terminal_waits import load_waits
 from .timetable import build_week, timetable_rows
 from .utils import as_utc
 from .wsdot_client import get_sailing_space, get_schedule_today, get_vessel_positions
@@ -280,6 +281,9 @@ def _collect_cycle(
             "terminal_space_received_at": space_received_at,
             "day": service_day.isoformat(),
             "sailings": outlook,
+            "terminal_waits": load_waits(
+                get_db_path().parent / "wsf-bulletins.db", generated_at
+            ),
             "today": today,
         },
         "ferry-data.json": ferry_data,

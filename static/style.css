@@ -942,6 +942,13 @@ header h1 { font-size: var(--text-base); color: var(--ocean-deep); letter-spacin
 .space-legend::before { content: ""; display: inline-block; width: 12px; margin-right: 4px; vertical-align: middle; border-top: 2px solid #256493; }
 .space-legend.projection::before { border-top: 2px dashed #a6470a; }
 .space-figure small { display: block; color: #526577; font-size: .76rem; line-height: 1.4; }
+.space-times { display:flex; flex-wrap:wrap; gap:.35rem .75rem; margin:.25rem 0 .5rem; padding-top:.35rem; border-top:1px solid #cfdae4; }
+.space-times > div { flex:1 1 6.75rem; }
+.space-times dt { font-size:.76rem; color:#435266; }
+.space-times dt::before { content:""; display:inline-block; width:.44rem; height:.44rem; margin-right:.35rem; vertical-align:.04rem; background:#35516b; }
+.space-time-full dt::before { background:#a6470a; border-radius:50%; }
+.space-times dd { margin:0; font-size:.875rem; font-weight:650; font-variant-numeric:tabular-nums; }
+.space-times dd small { font-weight:400; }
 .sailing-summary .alert-btn[hidden], .reminder-inline [hidden] { display:none; }
 .sailing-row-main:has(.alert-btn) { display:grid; grid-template-columns:minmax(max-content,1fr) 44px auto; gap:.35rem; }
 .sailing-summary .alert-btn { width:44px; height:44px; align-self:center; justify-content:center; flex-direction:column; gap:1px; padding:0; margin:0; border:0; background:transparent; color:var(--ocean-deep); }

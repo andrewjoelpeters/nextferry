@@ -1,5 +1,5 @@
 {% if snapshot_time is defined %}
-<p id="space-freshness" class="space-warning" role="status" hidden data-snapshot-time="{{ snapshot_time }}" data-poll-seconds="{{ poll_seconds }}"{% if replay_now %} data-replay-now="{{ replay_now }}"{% endif %}>Live updates delayed · last updated {{ last_updated }}</p>
+<p id="space-freshness" class="space-warning" role="status" hidden data-snapshot-time="{{ snapshot_time }}" data-poll-seconds="{{ poll_seconds }}"{% if release_sha %} data-release-sha="{{ release_sha }}"{% endif %}{% if generated_at %} data-generated-at="{{ generated_at }}"{% endif %}{% if replay_now %} data-replay-now="{{ replay_now }}"{% endif %}>Live updates delayed · last updated {{ last_updated }}</p>
 {% endif %}
 {% for route in routes %}
 <div class="route-section" data-route="{{ route.route_name }}">

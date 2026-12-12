@@ -19,6 +19,7 @@ function makeEnv({ objects = {}, assets } = {}) {
         return {
           body: object.body,
           httpEtag: object.etag,
+          uploaded: object.uploaded,
           httpMetadata: { contentType: object.contentType },
           writeHttpMetadata(headers) {
             if (object.contentType) {
@@ -125,6 +126,27 @@ test("returns 304 when the R2 etag matches", async () => {
 
   assert.equal(response.status, 304);
   assert.equal(await response.text(), "");
+});
+
+test("exposes the returned outlook's R2 upload clock on GET, HEAD and 304", async () => {
+  const uploaded = new Date("2026-12-02T12:00:03.125Z");
+  const body = '{"now":1796212800,"sailings":[]}';
+  const env = makeEnv({ objects: {
+    "live/outlook.json": { body, etag: '"outlook"', uploaded },
+    "live/meta.json": { body: '{}', uploaded },
+  } });
+  for (const [method, conditional, status] of [["GET", false, 200], ["HEAD", false, 200], ["GET", true, 304]]) {
+    const response = await worker.fetch(new Request("https://example.com/live/outlook.json", {
+      method, headers: conditional ? { "if-none-match": '"outlook"' } : {},
+    }), env);
+    assert.equal(response.status, status);
+    assert.equal(response.headers.get("x-nextferry-uploaded-at"), uploaded.toISOString());
+    assert.equal(response.headers.get("cache-control"), CACHE_CONTROL);
+    assert.equal(response.headers.get("etag"), '"outlook"');
+    assert.equal(await response.text(), method === "GET" && !conditional ? body : "");
+  }
+  const meta = await worker.fetch(new Request("https://example.com/live/meta.json"), env);
+  assert.equal(meta.headers.get("x-nextferry-uploaded-at"), null);
 });
 
 test("returns 503 when live data has not been published yet", async () => {

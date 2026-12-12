@@ -1,9 +1,21 @@
 import sqlite3
+from types import SimpleNamespace
+
+import pytest
 
 from backend import queue_cameras as cams
 
 
-def test_poll_history_keeps_missing_and_repeated_images(tmp_path, monkeypatch):
+@pytest.fixture
+def available_camera_disk(monkeypatch):
+    monkeypatch.setattr(
+        cams.shutil, "disk_usage", lambda _: SimpleNamespace(free=cams.MIN_FREE_BYTES)
+    )
+
+
+def test_poll_history_keeps_missing_and_repeated_images(
+    tmp_path, monkeypatch, available_camera_disk
+):
     path = tmp_path / "camera.db"
     now = 10000
     monkeypatch.setattr(cams.time, "time", lambda: now)
@@ -31,8 +43,6 @@ def test_poll_history_keeps_missing_and_repeated_images(tmp_path, monkeypatch):
 
 
 def test_disk_reserve_suspends_collection_and_recovers(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-
     free = 1
     monkeypatch.setattr(cams.shutil, "disk_usage", lambda _: SimpleNamespace(free=free))
     monkeypatch.setattr(cams, "fetch_frame", lambda _: b"frame")
@@ -42,11 +52,11 @@ def test_disk_reserve_suspends_collection_and_recovers(tmp_path, monkeypatch):
     free = cams.MIN_FREE_BYTES * 2
     cams.archive_cameras(path)
     with sqlite3.connect(path) as db:
-        assert db.execute("SELECT count(*) FROM camera_polls").fetchone() == (4,)
+        assert db.execute("SELECT count(*) FROM camera_polls").fetchone() == (6,)
 
 
 def test_official_outage_image_does_not_count_as_a_road_observation(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, available_camera_disk
 ):
     import hashlib
 
@@ -59,7 +69,7 @@ def test_official_outage_image_does_not_count_as_a_road_observation(
     with sqlite3.connect(path) as db:
         assert db.execute(
             "SELECT count(*),count(digest) FROM camera_polls"
-        ).fetchone() == (4, 0)
+        ).fetchone() == (6, 0)
         assert db.execute("SELECT count(*) FROM frames").fetchone() == (0,)
 
 
@@ -85,7 +95,32 @@ def test_contact_sheet_distinguishes_receipt_from_departure_minute():
     assert sheet.count("during departure minute") == 2
     assert sheet.count("after departure minute") == 1
     assert sheet.count("Camera unavailable") == 1
-    assert sheet.count("No polls within this window") == 3
+    assert sheet.count("No polls within this window") == 5
+
+
+def test_sign_camera_endpoints_use_their_published_paths(
+    tmp_path, monkeypatch, available_camera_disk
+):
+    from io import BytesIO
+
+    seen = []
+
+    def fetch(url, *, timeout):
+        seen.append(url)
+        return BytesIO(b"\xff\xd8" + url.encode() + b"\xff\xd9")
+
+    monkeypatch.setattr(cams, "urlopen", fetch)
+    path = tmp_path / "archive.db"
+    cams.archive_cameras(path)
+    assert "https://images.wsdot.wa.gov/wsf/kingston/fse/fse.jpg" in seen
+    assert "https://images.wsdot.wa.gov/wsf/kingston/fsw/fsw.jpg" in seen
+    with sqlite3.connect(path) as db:
+        assert db.execute(
+            "SELECT camera,count(digest) FROM camera_polls WHERE camera LIKE 'ferry_sign_%' GROUP BY camera ORDER BY camera"
+        ).fetchall() == [
+            ("ferry_sign_east", 1),
+            ("ferry_sign_west", 1),
+        ]
 
 
 def test_receipts_show_both_sides_of_pacific_fall_back():

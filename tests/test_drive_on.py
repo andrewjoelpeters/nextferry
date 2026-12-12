@@ -134,6 +134,39 @@ def test_replay_uses_only_published_revisions_available_at_the_time(
     conn.close()
 
 
+def test_replay_retains_exact_outlooks_and_timetables_for_ninety_days(
+    tmp_path, monkeypatch
+):
+    from backend.drive_on import load_replay, save_replay
+
+    monkeypatch.setattr(
+        "backend.database.get_db_path", lambda: tmp_path / "recorded.db"
+    )
+    init_db()
+    conn = get_connection()
+    latest = 1_800_000_000
+    boundary = latest - 90 * 86400
+    for artifact in ("outlook", "timetable"):
+        for issue in (boundary - 1, boundary, latest - 28 * 86400, latest):
+            payload = (
+                {"now": issue} if artifact == "outlook" else {"days": {str(issue): []}}
+            )
+            save_replay(conn, artifact, issue, payload)
+    rows = conn.execute(
+        "SELECT artifact, observed FROM drive_on_replays ORDER BY artifact, observed"
+    ).fetchall()
+    assert [tuple(row) for row in rows] == [
+        (artifact, issue)
+        for artifact in ("outlook", "timetable")
+        for issue in (boundary, latest - 28 * 86400, latest)
+    ]
+    assert load_replay(conn, boundary) == {
+        "live": {"now": boundary},
+        "week": {str(boundary): []},
+    }
+    conn.close()
+
+
 def test_week_uses_pacific_service_date_before_3am(monkeypatch):
     from backend import timetable
     from backend.replay import PT

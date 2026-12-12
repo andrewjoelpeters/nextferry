@@ -17,6 +17,8 @@ handlers:
     class: logging.StreamHandler
     stream: ext://sys.stdout
 loggers:
+  urllib3.connectionpool:
+    level: INFO
   uvicorn.error:
     level: INFO
     handlers:

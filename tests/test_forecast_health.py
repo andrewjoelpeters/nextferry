@@ -141,3 +141,89 @@ def test_shadow_view_uses_matching_service_dates_and_resolved_polls(
     assert "Seattle → Bainbridge" in html and "Inbound dwell" in html
     assert "Already departed at issue" in html
     assert "No saved shadow forecasts" in shadow_section([])
+
+
+def test_vessel_fill_health_renders_real_paired_counts_and_direction_details(
+    tmp_path, monkeypatch
+):
+    from contextlib import closing
+    from datetime import datetime
+
+    from backend.database import get_connection, init_db
+    from backend.replay import PT
+    from scripts.vessel_fill_health import load_vessel_fill
+    from tests.test_score_vessel_fill_shadow import (
+        BASE,
+        archive,
+        departure,
+        row,
+        shadow,
+    )
+
+    path = tmp_path / "ferry.db"
+    monkeypatch.setattr("backend.database.get_db_path", lambda: path)
+    init_db()
+    scheduled = BASE + 1800
+    issue = scheduled - 960
+    initial = row(issue, scheduled, 20)
+    later = scheduled - 10
+    unpaired = scheduled + 1800
+    unpaired_issue = unpaired - 1259
+    with closing(get_connection()) as db, db:
+        archive(db, issue + 0.2, [initial], received=issue - 1)
+        shadow(db, issue + 0.2, issue - 1, initial, 0.2)
+        archive(db, later + 0.2, [row(later, scheduled, 0)], received=later - 1)
+        departure(db, scheduled, scheduled + 60)
+        # The issue is in the decision window, but its receipt is too old for shadow.
+        archive(
+            db,
+            unpaired_issue + 0.2,
+            [row(unpaired_issue, unpaired, 20)],
+            received=unpaired_issue - 2,
+        )
+    day = datetime.fromtimestamp(scheduled, PT).date()
+    days = load_days(tmp_path, day)
+
+    report = load_vessel_fill(path, days)
+    html, warnings = render(days, vessel_fill=report)
+
+    assert "1 paired forecast" in html and "1/28 days paired" in html
+    assert "1 / 1" in html and "100.0%" in html
+    assert "No resolved room calls" in html and "0 / 1" in html
+    assert "Kingston → Edmonds" in html and "Daily pairing and outcomes" in html
+    assert 'scope="row">Vessel-aware' in html
+    assert "1 / 1 · 1 issued" in html and "No resolved calls · 0 issued" in html
+    assert "Saved room calls without a matching shadow score · 1" in html
+    assert not any("vessel-aware" in warning for warning in warnings)
+
+
+def test_vessel_fill_latest_pair_gap_warns_and_no_data_stays_missing(
+    tmp_path, monkeypatch
+):
+    from contextlib import closing
+
+    from backend.database import get_connection, init_db
+    from scripts.vessel_fill_health import load_vessel_fill
+    from tests.test_score_vessel_fill_shadow import BASE, archive, row
+
+    path = tmp_path / "ferry.db"
+    path.touch()
+    days = load_days(tmp_path, date(2026, 12, 1))
+    missing_html, warnings = render(days, vessel_fill=load_vessel_fill(path, days))
+    assert "lacks the tables needed" in missing_html
+    assert any("pair saved outlooks" in warning for warning in warnings)
+
+    monkeypatch.setattr("backend.database.get_db_path", lambda: path)
+    init_db()
+    scheduled = BASE + 1800
+    issue = scheduled - 960
+    with closing(get_connection()) as db, db:
+        archive(db, issue + 0.2, [row(issue, scheduled, 20)], received=issue - 1)
+    html, warnings = render(days, vessel_fill=load_vessel_fill(path, days))
+    assert "No paired forecasts in this date range" in html
+    assert "Saved room calls without a matching shadow score · 1" in html
+    assert any(
+        "No paired vessel-aware fill forecasts on 2026-12-01" in warning
+        for warning in warnings
+    )
+    assert 'class="fill-comparison"' not in html

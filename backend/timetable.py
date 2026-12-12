@@ -6,6 +6,7 @@ from datetime import datetime, time, timedelta
 from .config import ROUTES
 from .drive_on import read_replay_artifact
 from .replay import PT, current_time
+from .utils import as_utc
 from .wsdot_client import get_schedule_for_date
 
 
@@ -14,11 +15,16 @@ def timetable_rows(schedules):
         {
             "origin": direction.departing_terminal_id,
             "destination": direction.arriving_terminal_id,
-            "scheduled": int(sailing.scheduled_departure.timestamp()),
+            "scheduled": int(as_utc(sailing.scheduled_departure).timestamp()),
             **(
-                {"scheduled_arrival": int(sailing.scheduled_arrival.timestamp())}
+                {
+                    "scheduled_arrival": int(
+                        as_utc(sailing.scheduled_arrival).timestamp()
+                    )
+                }
                 if sailing.scheduled_arrival
-                and sailing.scheduled_arrival > sailing.scheduled_departure
+                and as_utc(sailing.scheduled_arrival)
+                > as_utc(sailing.scheduled_departure)
                 else {}
             ),
             "vessel": sailing.vessel_name,

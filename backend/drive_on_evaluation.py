@@ -1,6 +1,8 @@
 """Evaluate forecasts against subsequent WSDOT observations."""
 
 import json
+import zlib
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from itertools import groupby
@@ -40,6 +42,70 @@ def fill_bracket(rows, issue, first_zero, capacity):
     return None
 
 
+def usable_reading(remaining, capacity):
+    deck = capacity if capacity is not None and capacity > 0 else None
+    count = (
+        remaining if deck and remaining is not None and 0 <= remaining <= deck else None
+    )
+    return count, deck
+
+
+def fill_outcome_window(rows, publications, issue, actual, capacity):
+    future = {row[0]: row[:3] for row in rows if issue < row[0] < actual}
+    clocks = set(
+        publications[
+            bisect_right(publications, issue) : bisect_left(publications, actual)
+        ]
+    )
+    window = []
+    for stamp in sorted(clocks | future.keys()):
+        _, remaining, deck = future.get(stamp, (stamp, None, None))
+        if deck is not None and deck != capacity:
+            return None
+        window.append((stamp, remaining, deck))
+    return window
+
+
+def published_readings(db, publications, since, until, first_issue, last_issue):
+    for stamp, payload in db.execute(
+        """SELECT observed,payload FROM drive_on_replays
+           WHERE artifact='outlook' AND observed BETWEEN ? AND ?
+           ORDER BY observed""",
+        (first_issue, last_issue),
+    ):
+        publications.append(stamp)
+        try:
+            outlook = json.loads(zlib.decompress(payload))
+        except (ValueError, zlib.error):
+            continue
+        if not isinstance(outlook, dict) or outlook.get("now") != stamp:
+            continue
+        for row in outlook.get("sailings", ()):
+            if row.get("observed") == stamp and since <= row["scheduled"] < until:
+                yield (
+                    row["origin"],
+                    row["destination"],
+                    row["scheduled"],
+                    row["vessel"],
+                    stamp,
+                    row.get("remaining"),
+                    row.get("capacity"),
+                    row.get("departure"),
+                    row.get("state"),
+                    row.get("fill"),
+                    row.get("availability"),
+                )
+    exact = set(publications)
+    for row in db.execute(
+        """SELECT origin,destination,scheduled,vessel,observed,remaining,capacity,
+                  departure,state,fill,availability FROM drive_on_history
+           WHERE scheduled>=? AND scheduled<?""",
+        (since, until),
+    ):
+        if row[4] not in exact:
+            yield row
+
+
 def score(db, lead=15, since=None, source="published", until=None):
     events = {}
     conflicting_events = set()
@@ -57,7 +123,7 @@ def score(db, lead=15, since=None, source="published", until=None):
                 conflicting_events.add(key)
             events[key] = actual
 
-    invalid_archive = defaultdict(set)
+    publications = []
     groups = defaultdict(list)
     assignments = defaultdict(lambda: defaultdict(list))
     if source == "archive":
@@ -78,18 +144,21 @@ def score(db, lead=15, since=None, source="published", until=None):
                 and (until is None or epoch(d) < until)
             ):
                 key, stamp = (a, b, epoch(d)), epoch(t)
-                if n is None or not c or not 0 <= n <= c:
-                    invalid_archive[key].add(stamp)
-                    continue
-                groups[*key, v].append((stamp, n, c, None, None, None))
+                count, deck = usable_reading(n, c)
+                groups[*key, v].append((stamp, count, deck, None, None, None))
                 assignments[key][v].append(stamp)
     else:
-        for a, b, d, v, t, n, c, p, state, fill, availability in db.execute(
-            """SELECT origin,destination,scheduled,vessel,
-                observed,remaining,capacity,departure,state,fill,availability FROM drive_on_history WHERE scheduled>=? AND scheduled<?""",
-            (since or 0, until or 2**62),
-        ):
-            groups[a, b, d, v].append((t, n, c, p, state, fill))
+        readings = published_readings(
+            db,
+            publications,
+            since or 0,
+            until or 2**62,
+            (since or 0) - lead * 60 - 360,
+            max(until, max(events.values(), default=0)) if until else 2**62,
+        )
+        for a, b, d, v, t, n, c, p, state, fill, availability in readings:
+            count, deck = usable_reading(n if availability == "reported" else None, c)
+            groups[a, b, d, v].append((t, count, deck, p, state, fill))
             assignments[a, b, d][v].append(t)
             if availability in ("ambiguous", "reassigned") or state == "cancelled":
                 assignments[a, b, d][None].append(t)
@@ -177,11 +246,19 @@ def score(db, lead=15, since=None, source="published", until=None):
             counts["conditional_issued"] += 1
         if state == "filling" and fill is not None:
             counts["fill_time_issued"] += 1
-        if not resolved_departure:
+        if not resolved_departure or n is None or c is None or n <= 0:
             counts["unresolved"] += 1
             continue
-        filled, when = outcome([(row[0], row[1]) for row in rows], t, actual)
-        if filled is None:
+        window = fill_outcome_window(rows, publications, t, actual, c)
+        if window is None:
+            counts["unresolved"] += 1
+            continue
+        filled, when = outcome(
+            [(stamp, count) for stamp, count, _ in window], t, actual
+        )
+        if filled is None or (
+            filled is False and any(count is None for _, count, _ in window)
+        ):
             counts["unresolved"] += 1
             continue
         counts["scored"] += 1
@@ -206,14 +283,7 @@ def score(db, lead=15, since=None, source="published", until=None):
             counts["false_full"] += 1
         if state == "filling" and when and fill:
             fill_errors.append(abs(fill - when) / 60)
-            if (
-                not c
-                or n is None
-                or not 0 < n <= c
-                or any(t <= stamp <= when for stamp in invalid_archive.get(key[:3], ()))
-            ):
-                continue
-            bracket = fill_bracket(rows, t, when, c)
+            bracket = fill_bracket(window, t, when, c)
             if bracket:
                 positive, zero = bracket
                 counts["fill_time_bracketed"] += 1
@@ -223,6 +293,7 @@ def score(db, lead=15, since=None, source="published", until=None):
                 bracket_widths.append((zero - positive) / 60)
     return dict(
         source=source,
+        fill_outcome_policy="continuous-deck-v1",
         lead_minutes=lead,
         **counts,
         scored_fraction=rate(counts["scored"], counts["eligible"]),

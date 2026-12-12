@@ -1027,3 +1027,23 @@ def test_schedule_reset_keeps_the_next_operating_ferry_on_the_board(
             for row in artifacts["outlook.json"]["sailings"]
         }
         assert statuses[int(departures[-1].timestamp())] == "cancelled"
+
+
+def test_collector_publishes_wsf_wait_in_the_outlook(replay_collector, monkeypatch):
+    from datetime import timedelta
+
+    from backend import collector
+    from backend.database import get_db_path
+    from tests.test_terminal_waits import notice, save
+
+    monkeypatch.setattr(collector, "get_db_path", get_db_path)
+    issue = replay.get_replay_time()
+    save(
+        get_db_path().parent / "wsf-bulletins.db",
+        monkeypatch,
+        issue,
+        [notice(issue - timedelta(minutes=1))],
+    )
+    outlook = collect_once(persist_history=False)["outlook.json"]
+    assert list(outlook["terminal_waits"]) == ["12"]
+    assert outlook["terminal_waits"]["12"]["estimated_hours"] == 3

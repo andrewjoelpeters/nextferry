@@ -10,12 +10,12 @@ from pathlib import Path
 
 from backend.replay import PT
 from scripts.backtest_overdue_dock import prospective
-from scripts.score_dock_arrival_shadow import load_report as load_dock_arrival
 from scripts.position_disagreement_health import CSS as DISAGREEMENT_CSS
 from scripts.position_disagreement_health import (
     load_position_disagreement,
     position_disagreement_section,
 )
+from scripts.score_dock_arrival_shadow import load_report as load_dock_arrival
 from scripts.vessel_fill_health import CSS as VESSEL_FILL_CSS
 from scripts.vessel_fill_health import load_vessel_fill, vessel_fill_section
 

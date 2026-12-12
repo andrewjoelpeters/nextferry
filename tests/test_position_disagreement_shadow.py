@@ -43,7 +43,9 @@ def test_collector_builds_shadow_from_same_position_receipts_and_keeps_rider_out
     monkeypatch.setattr(collector, "get_vessel_positions", lambda: [vessel])
     monkeypatch.setattr(collector, "get_sailing_space", list)
     monkeypatch.setattr(
-        collector, "get_schedule_today", lambda route: schedules if route == 6 else []
+        collector,
+        "get_schedule_today",
+        lambda route, *, now: schedules if route == 6 else [],
     )
     for module in (collector, next_sailings, display_processing, utils):
         monkeypatch.setattr(module, "current_time", lambda: current)
@@ -149,7 +151,7 @@ def test_bad_receipt_does_not_count_as_a_completed_shadow(
     monkeypatch.setattr(collector, "current_time", lambda: next(times))
     monkeypatch.setattr(collector, "get_vessel_positions", list)
     monkeypatch.setattr(collector, "get_sailing_space", list)
-    monkeypatch.setattr(collector, "get_schedule_today", lambda _: [])
+    monkeypatch.setattr(collector, "get_schedule_today", lambda _, *, now: [])
     if failure == "observe":
 
         def fail(*args):

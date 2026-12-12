@@ -71,9 +71,15 @@ container.addEventListener('keydown', event => {
 function updateFerryMarkers(ferries) {
     const visible = new Set();
     const phases = new Set();
+    const now = Date.now();
+    let latestReport = null;
     for (const ferry of ferries) {
         if (!Number.isFinite(ferry.Latitude) || !Number.isFinite(ferry.Longitude) ||
             (!ferry.Latitude && !ferry.Longitude)) continue;
+        const reportedAt = Date.parse(ferry.TimeStamp);
+        if (Number.isFinite(reportedAt) && reportedAt <= now + 30000) {
+            latestReport = Math.max(latestReport ?? reportedAt, reportedAt);
+        }
         const id = ferry.VesselID;
         const phase = !ferry.InService ? 'off-service' : ferry.AtDock ? 'at-dock' : 'underway';
         visible.add(id);
@@ -126,7 +132,11 @@ function updateFerryMarkers(ferries) {
     }
     for (const item of key.children) item.hidden = !phases.has(item.dataset.phase);
     key.hidden = !visible.size;
-    setStatus(visible.size ? notice : 'No vessels reporting positions.');
+    if (latestReport !== null && now - latestReport >= 3 * 60 * 1000) {
+        setStatus('Vessel positions may be out of date · newest report ' + timeFormat.format(latestReport), true);
+    } else {
+        setStatus(visible.size ? notice : 'No vessels reporting positions.');
+    }
 }
 
 async function loadFerryPositions() {

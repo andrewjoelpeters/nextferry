@@ -738,3 +738,62 @@ def test_inbound_dwell_records_only_an_asof_return_and_scores_the_saved_pair(
     conn.execute("DROP TABLE inbound_dwell_shadow")
     assert len(prospective(conn)) == 1
     conn.close()
+
+
+def test_daily_scores_require_continuous_same_deck_evidence(tmp_path, monkeypatch):
+    from datetime import timedelta
+
+    from backend.drive_on import save_replay
+    from backend.drive_on_evaluation import score
+    from backend.replay import PT
+
+    monkeypatch.setattr("backend.database.get_db_path", lambda: tmp_path / "scores.db")
+    init_db()
+    conn = get_connection()
+    scheduled = datetime(2026, 6, 21, 15, tzinfo=PT)
+    ts = int(scheduled.timestamp())
+    origin = dict(
+        origin=3,
+        destination=7,
+        vessel="Wenatchee",
+        scheduled=ts,
+        capacity=197,
+        departure=ts,
+        version="test",
+        state="space",
+        remaining=10,
+        fill=None,
+        availability="reported",
+    )
+    rows = [dict(origin, observed=ts + offset) for offset in (-900, -600, -300, -10)]
+    record_outlook(conn, rows)
+    conn.execute(
+        """INSERT INTO sailing_events(vessel_id,vessel_name,departing_terminal_id,
+           arriving_terminal_id,scheduled_departure,actual_departure,delay_minutes,
+           day_of_week,hour_of_day) VALUES(37,'Wenatchee',3,7,?,?,0,0,15)""",
+        (scheduled.isoformat(), (scheduled + timedelta(seconds=10)).isoformat()),
+    )
+    assert score(conn)["observed_space"] == 1
+
+    # The complete issue omitted this sailing, despite positives on either side.
+    gap = ts - 450
+    save_replay(conn, "outlook", gap, {"now": gap, "sailings": []})
+    assert score(conn)["unresolved"] == 1
+
+    # A reported zero on the same deck is direct evidence, even after the gap.
+    # The exact replacement takes priority over the first history row.
+    last = ts - 10
+    zero = dict(origin, observed=last, remaining=0, state="full")
+    save_replay(conn, "outlook", last, {"now": last, "sailings": [zero]})
+    assert score(conn)["false_reassurance"] == 1
+
+    # Neither a different deck nor a zero first saved in the departure second
+    # can resolve the earlier room forecast.
+    save_replay(
+        conn, "outlook", last, {"now": last, "sailings": [dict(zero, capacity=200)]}
+    )
+    assert score(conn)["unresolved"] == 1
+    save_replay(conn, "outlook", last, {"now": last, "sailings": []})
+    record_outlook(conn, [dict(zero, observed=ts + 10)])
+    assert score(conn)["unresolved"] == 1
+    conn.close()

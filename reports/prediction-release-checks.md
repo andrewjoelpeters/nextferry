@@ -93,3 +93,7 @@ uv run python -m scripts.check_shadow_collection /path/to/ferry.db \
 The check requires a verified dock watcher and at least one fill-writer completion with a fresh terminal-space receipt. Unverified issue clocks, missing dock records failed fill writes, and malformed comparison payloads fail the check. Missing or stale space receipts are counted separately. Each comparison is matched to the saved issue generation, sailing, vessel and baseline estimate.
 
 A replay export is tagged separately. Pass `--source replay` to rehearse the check. The 42-poll December 2 rehearsal passed with zero timing comparisons. The controlled rehearsal passed with one comparison for each shadow. Use the scorecards for forecast accuracy once real outcomes are available.
+
+## Compare rider decisions after collecting outcomes
+
+Use one original WSF capture for both release replays. The next-ferry and drive-on scorecards share its timetable and vessel receipts. Inspect unresolved departures and unverified or missing calls alongside the paired error metrics. The Kingston camera manifest measures visible queues separately from the terminal's reported drive-up count. See [next-ferry comparison](public-vessel-history.md#compare-two-replayed-forecasts-for-the-next-boat), [drive-on comparison](public-terminal-space-evidence.md#compare-two-releases-on-the-same-space-reports), and [camera evidence](kingston-camera-review.md).

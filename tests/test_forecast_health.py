@@ -227,3 +227,135 @@ def test_vessel_fill_latest_pair_gap_warns_and_no_data_stays_missing(
         for warning in warnings
     )
     assert 'class="fill-comparison"' not in html
+
+
+def test_position_disagreement_health_counts_only_changed_resolved_forecasts(
+    tmp_path, monkeypatch
+):
+    from contextlib import closing
+    from datetime import datetime
+
+    from backend.database import get_connection, init_db
+    from backend.drive_on import save_replay
+    from backend.position_disagreement_shadow import ARTIFACT, VERSION
+    from backend.replay import PT
+    from scripts.position_disagreement_health import load_position_disagreement
+    from tests.test_score_vessel_fill_shadow import archive, departure, row
+
+    last = date(2026, 11, 29)
+    starts = datetime(2026, 11, 29, 10, tzinfo=PT).timestamp()
+    path = tmp_path / "collector.db"
+    monkeypatch.setattr("backend.database.get_db_path", lambda: path)
+    init_db()
+
+    with closing(get_connection()) as db, db:
+        for idx, change in enumerate(("changed", "unresolved", "missing", "empty")):
+            scheduled = int(starts + idx * 3600)
+            issue = scheduled - 975
+            saved = dict(row(issue, scheduled, 30), departure=scheduled + 960)
+            archive(db, issue + 0.25, [saved])
+            if change != "unresolved":
+                departure(db, scheduled, scheduled + 120)
+            if change == "missing":
+                continue
+            proposed = (
+                [
+                    {
+                        **{
+                            key: saved[key]
+                            for key in ("origin", "destination", "scheduled", "vessel")
+                        },
+                        "baseline": saved["departure"],
+                        "departure": scheduled,
+                        "reported_at": issue - 3,
+                    }
+                ]
+                if change != "empty"
+                else []
+            )
+            save_replay(
+                db,
+                ARTIFACT,
+                issue,
+                dict(
+                    generated=issue + 0.25,
+                    receipt=issue - 1,
+                    version=VERSION,
+                    candidates=proposed,
+                ),
+            )
+
+    days = load_days(tmp_path, last)
+    report = load_position_disagreement(path, days)
+    counts = report["total"]
+    assert counts["issued"] == 4
+    assert counts["shadow_issues"] == 3
+    assert counts["changed"] == 2
+    assert counts["scored_changed"] == 1
+    assert counts["saved_over_10m_late"] == 2
+    assert counts["saved_changed_over_10m_late"] == 1
+    assert counts["candidate_changed_over_10m_late"] == 0
+
+    html, warnings = render(days, position_disagreement=report)
+    assert "1 of 2 changed forecasts have a recorded departure" in html
+    assert "2026-11-29 · 3 / 4" in html
+    assert any(
+        "shadow issues missing on 2026-11-29 · 1" in warning for warning in warnings
+    )
+    assert "Kingston → Edmonds" in html
+    assert "100.0%" in html and "0.0%" in html
+
+
+def test_position_disagreement_distinguishes_zero_changes_and_missing_history(tmp_path):
+    from scripts.position_disagreement_health import position_disagreement_section
+
+    last = date(2026, 11, 29)
+    days = load_days(tmp_path, last)
+    latest = dict(issued=2, shadow_issues=2, scored=2)
+    report = dict(
+        by_day={str(last): latest}, by_direction={}, total=latest, lead_minutes=15
+    )
+    html, warnings = position_disagreement_section(report, days)
+    assert warnings == []
+    assert "The shadow offered no earlier estimates during this period" in html
+    assert "Errors on resolved changed forecasts" not in html
+    assert "2026-11-29 · 2 / 2" in html
+    assert "2026-11-28 · No eligible saved departures" in html
+
+    latest = dict(issued=2, no_shadow_issue=2)
+    report.update(by_day={str(last): latest}, total=latest)
+    html, warnings = position_disagreement_section(report, days)
+    assert warnings == [
+        "No matching position-disagreement shadow issues on 2026-11-29."
+    ]
+    assert 'title="2026-11-29 · 0 / 2" style="height:0.0000%"' in html
+
+
+def test_position_disagreement_does_not_describe_invalid_or_partial_period_as_healthy_zero(
+    tmp_path,
+):
+    from scripts.position_disagreement_health import position_disagreement_section
+
+    last = date(2026, 11, 29)
+    days = load_days(tmp_path, last)
+    invalid = dict(issued=1, shadow_issues=1, invalid_shadow=1)
+    report = dict(
+        by_day={str(last): invalid}, by_direction={}, total=invalid, lead_minutes=15
+    )
+    html, warnings = position_disagreement_section(report, days)
+    assert "No usable shadow pairs during this period." in html
+    assert "offered no earlier estimates during this period" not in html
+    assert any("Invalid position-disagreement pairs" in warning for warning in warnings)
+
+    good = dict(issued=1, shadow_issues=1, scored=1)
+    report.update(
+        by_day={str(last): good, str(last - timedelta(days=1)): invalid},
+        total=dict(
+            issued=3, shadow_issues=2, invalid_shadow=1, no_shadow_issue=1, scored=1
+        ),
+    )
+    html, warnings = position_disagreement_section(report, days)
+    assert warnings == []
+    assert "No earlier estimates in the usable pairs." in html
+    assert "Eligible departures without a usable pair · 2." in html
+    assert "offered no earlier estimates during this period" not in html

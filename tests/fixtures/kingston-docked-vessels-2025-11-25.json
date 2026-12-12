@@ -1,0 +1,112 @@
+[
+  {
+    "received": "2025-11-25T22:13:51-08:00",
+    "vessels": [
+      {
+        "VesselID": 25,
+        "VesselName": "Puyallup",
+        "DepartingTerminalID": 12,
+        "DepartingTerminalName": "Kingston",
+        "DepartingTerminalAbbrev": "KIN",
+        "ArrivingTerminalID": 8,
+        "ArrivingTerminalName": "Edmonds",
+        "ArrivingTerminalAbbrev": "EDM",
+        "Latitude": 47.794375,
+        "Longitude": -122.49501,
+        "Speed": 0.0,
+        "Heading": 331,
+        "InService": true,
+        "AtDock": true,
+        "LeftDock": null,
+        "Eta": null,
+        "ScheduledDeparture": "2025-11-25T21:40:00-08:00",
+        "TimeStamp": "2025-11-25T22:13:32-08:00",
+        "delay": null,
+        "OpRouteAbbrev": [
+          "ed-king"
+        ],
+        "VesselPositionNum": 1
+      },
+      {
+        "VesselID": 30,
+        "VesselName": "Spokane",
+        "DepartingTerminalID": 12,
+        "DepartingTerminalName": "Kingston",
+        "DepartingTerminalAbbrev": "KIN",
+        "ArrivingTerminalID": null,
+        "ArrivingTerminalName": null,
+        "ArrivingTerminalAbbrev": null,
+        "Latitude": 47.794558,
+        "Longitude": -122.494522,
+        "Speed": 0.0,
+        "Heading": 299,
+        "InService": true,
+        "AtDock": true,
+        "LeftDock": null,
+        "Eta": null,
+        "ScheduledDeparture": null,
+        "TimeStamp": "2025-11-25T22:13:31-08:00",
+        "delay": null,
+        "OpRouteAbbrev": [
+          "ed-king"
+        ],
+        "VesselPositionNum": 2
+      }
+    ]
+  },
+  {
+    "received": "2025-11-25T23:19:01-08:00",
+    "vessels": [
+      {
+        "VesselID": 25,
+        "VesselName": "Puyallup",
+        "DepartingTerminalID": 12,
+        "DepartingTerminalName": "Kingston",
+        "DepartingTerminalAbbrev": "KIN",
+        "ArrivingTerminalID": 8,
+        "ArrivingTerminalName": "Edmonds",
+        "ArrivingTerminalAbbrev": "EDM",
+        "Latitude": 47.794353,
+        "Longitude": -122.494988,
+        "Speed": 0.0,
+        "Heading": 332,
+        "InService": true,
+        "AtDock": true,
+        "LeftDock": null,
+        "Eta": null,
+        "ScheduledDeparture": "2025-11-25T23:10:00-08:00",
+        "TimeStamp": "2025-11-25T23:18:42-08:00",
+        "delay": null,
+        "OpRouteAbbrev": [
+          "ed-king"
+        ],
+        "VesselPositionNum": 1
+      },
+      {
+        "VesselID": 30,
+        "VesselName": "Spokane",
+        "DepartingTerminalID": 12,
+        "DepartingTerminalName": "Kingston",
+        "DepartingTerminalAbbrev": "KIN",
+        "ArrivingTerminalID": null,
+        "ArrivingTerminalName": null,
+        "ArrivingTerminalAbbrev": null,
+        "Latitude": 47.794563,
+        "Longitude": -122.494525,
+        "Speed": 0.0,
+        "Heading": 299,
+        "InService": true,
+        "AtDock": true,
+        "LeftDock": null,
+        "Eta": null,
+        "ScheduledDeparture": null,
+        "TimeStamp": "2025-11-25T23:18:30-08:00",
+        "delay": null,
+        "OpRouteAbbrev": [
+          "ed-king"
+        ],
+        "VesselPositionNum": 2
+      }
+    ]
+  }
+]

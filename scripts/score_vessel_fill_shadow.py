@@ -47,13 +47,21 @@ def exact_count(row):
 
 
 def saved_issues(
-    db, start, end, last_outcome, *, lead=LEAD_SECONDS, exact_generations=None
+    db,
+    start,
+    end,
+    last_outcome,
+    *,
+    lead=LEAD_SECONDS,
+    exact_generations=None,
+    earliest_issue=None,
 ):
     timeline = []
     outlooks = {}
     clocks = {}
     slots = set()
-    earliest_issue = start - lead - MAX_FORECAST_AGE
+    if earliest_issue is None:
+        earliest_issue = start - lead - MAX_FORECAST_AGE
     for stamp, payload, generated, received in db.execute(
         """
         SELECT replay.observed, replay.payload, clocks.generated, clocks.space_received

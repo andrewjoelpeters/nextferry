@@ -242,6 +242,7 @@ def _collect_cycle(
             "now": int(generated_at.timestamp()),
             "generated_at": generated_at.isoformat(),
             "interval": interval,
+            "terminal_space_received_at": space_received_at,
             "day": service_day.isoformat(),
             "sailings": outlook,
             "today": today,

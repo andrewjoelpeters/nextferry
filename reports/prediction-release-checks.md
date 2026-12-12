@@ -22,6 +22,8 @@ On a transition to a new issue, the probe uses the start of the last older outlo
 
 The `X-NextFerry-Uploaded-At` header reports R2's upload time for the returned outlook object. When its clock falls between outlook generation and the observer's receipt, the probe reports `generation_to_r2_seconds` and `r2_to_response_seconds` separately. The second number includes the sampling wait and HTTP request. It can be larger on later reads of the same issue. Compatible standalone metadata remains an approximate age check for older collectors. These are measurements from one observer. An individual rider may see a later refresh. [R2 object metadata](https://developers.cloudflare.com/r2/api/workers/workers-api-reference/#r2object-definition)
 
+Use `terminal_space_status` to tell a failed terminal-space poll from a decoded response that omitted or withheld a particular count. On a decoded response, `terminal_space_to_generation_seconds` measures elapsed time from receipt to generation for the same issue. It does not measure how long ago WSF took the count. Older outlooks omit these fields. Count each distinct outlook issue once across repeated observations. A valid individual count can still lag the actual vessel departure.
+
 The exit status covers running the probe. Inspect the sample statuses for failed reads and require a nonempty `publication_delay_seconds_bounds` field to count a measured transition. A successful poll alone cannot measure publication delay.
 
 The December 2 baseline spot check contained 26 successful paired reads across about two minutes. Two new generations were received by 5.58 and 3.59 seconds after their respective whole-second generation keys. Both lower bounds were zero. This verifies the probe on the pre-release collector from one client and supplies no delivery guarantee.
@@ -78,6 +80,8 @@ uv run python -m scripts.forecast_health /path/to/backtests \
 ```
 
 These readiness checks require at least one resolved comparison on the final requested day. For the departure candidate, inspect `scored_changed` separately. A healthy day can have no changes. For drive-on, read the issued room-call counts, supported outcomes and saved room calls missing a shadow pair alongside the rate. Follow the [departure replay](inbound-position-eta.md) and [fill scorecard](vessel-aware-fill-scorecard.md) for scoring definitions and failure examples.
+
+Use the [gap-recovery scorer](space-poll-gap-benchmark.md#score-confirmed-failures-on-the-live-archive) to measure the candidate on issues after confirmed WSF poll failures. The result includes the number of recovered room calls and how many had resolved outcomes.
 
 The historical replay and deployment health checks cover different things. Judge live accuracy on matched future service days, with separate disruption slices, observed baseline misses, and at least baseline answer coverage. Keep experimental forecasts in shadow while the evidence is sparse.
 

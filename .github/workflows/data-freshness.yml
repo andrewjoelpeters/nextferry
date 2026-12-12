@@ -1,0 +1,22 @@
+name: Production data freshness
+
+on:
+  schedule:
+    - cron: '2-59/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    strategy:
+      fail-fast: false
+      matrix:
+        site: [railway, cloudflare]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check public data freshness
+        run: python3 scripts/check_data_freshness.py "${{ matrix.site }}"

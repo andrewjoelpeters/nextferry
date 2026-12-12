@@ -17,7 +17,7 @@ import os
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -45,6 +45,7 @@ from .drive_on_evaluation import daily_report
 from .live_data import build_ferry_data
 from .next_sailings import get_next_sailings, get_vessels_with_delays
 from .queue_cameras import archive_cameras
+from .refresh_watchdog import refresh_watchdog
 from .replay import PT, activate_replay, current_time, get_replay_time
 from .sailing_space import build_sailing_space_lookup
 from .service_post_history import archive_service_posts
@@ -524,8 +525,13 @@ def main(argv: list[str] | None = None) -> None:
             cwd=_TEMPLATE_DIR.parent,
             text=True,
             stderr=subprocess.DEVNULL,
+            timeout=10,
         ).strip()
-    except (FileNotFoundError, subprocess.CalledProcessError):
+    except (
+        FileNotFoundError,
+        subprocess.CalledProcessError,
+        subprocess.TimeoutExpired,
+    ):
         release_sha = None
 
     history_executor = ThreadPoolExecutor(max_workers=1)
@@ -561,54 +567,64 @@ def main(argv: list[str] | None = None) -> None:
         if timetable_job is None and started >= next_timetable and not args.once:
             timetable_job = timetable_executor.submit(publish_week)
         try:
-            artifacts, suggested_interval, history_written, delay_inputs = (
-                _collect_cycle(
-                    not args.no_history and started >= next_history,
-                    args.interval,
-                    persist_departure_positions=not args.no_history
-                    and not scenario_path,
-                    release_sha=release_sha,
-                    dock_arrival=dock_arrival,
-                )
+            watchdog = (
+                refresh_watchdog("Cloudflare collector publication")
+                if publisher and not args.once and not scenario_path
+                else nullcontext()
             )
-            if history_written:
-                next_history = started + HISTORY_SECONDS
-            if push_key:
-                artifacts["meta.json"]["push_key"] = public_key(push_key)
-            write_local(artifacts, args.output_dir)
-            if publisher:
-                publisher.publish(artifacts)
-                if alert_job is None or alert_job.done():
-                    if alert_job:
-                        try:
-                            alert_job.result()
-                        except Exception as exc:
-                            logger.warning(
-                                "Alert dispatch incomplete (%s)", type(exc).__name__
-                            )
-                    alert_job = alert_executor.submit(
-                        dispatch, publisher, push_key, artifacts["meta.json"], time.time
+            with watchdog:
+                artifacts, suggested_interval, history_written, delay_inputs = (
+                    _collect_cycle(
+                        not args.no_history and started >= next_history,
+                        args.interval,
+                        persist_departure_positions=not args.no_history
+                        and not scenario_path,
+                        release_sha=release_sha,
+                        dock_arrival=dock_arrival,
                     )
-            if not args.no_history:
-                archive_prediction_issue(
-                    artifacts["outlook.json"],
-                    delay_inputs,
-                    dock_arrival=dock_arrival,
-                    simulated=bool(scenario_path),
                 )
-            if history_written:
-                try:
-                    extract_sailing_events()
-                except Exception:
-                    logger.exception(
-                        "Sailing event extraction failed; will retry next history cycle"
+                if history_written:
+                    next_history = started + HISTORY_SECONDS
+                if push_key:
+                    artifacts["meta.json"]["push_key"] = public_key(push_key)
+                write_local(artifacts, args.output_dir)
+                if publisher:
+                    publisher.publish(artifacts)
+                    if alert_job is None or alert_job.done():
+                        if alert_job:
+                            try:
+                                alert_job.result()
+                            except Exception as exc:
+                                logger.warning(
+                                    "Alert dispatch incomplete (%s)", type(exc).__name__
+                                )
+                        alert_job = alert_executor.submit(
+                            dispatch,
+                            publisher,
+                            push_key,
+                            artifacts["meta.json"],
+                            time.time,
+                        )
+                if not args.no_history:
+                    archive_prediction_issue(
+                        artifacts["outlook.json"],
+                        delay_inputs,
+                        dock_arrival=dock_arrival,
+                        simulated=bool(scenario_path),
                     )
-            interval = suggested_interval
-            logger.info(
-                "Published %s vessels across %s routes",
-                artifacts["meta.json"]["vessel_count"],
-                artifacts["meta.json"]["route_count"],
-            )
+                if history_written:
+                    try:
+                        extract_sailing_events()
+                    except Exception:
+                        logger.exception(
+                            "Sailing event extraction failed; will retry next history cycle"
+                        )
+                interval = suggested_interval
+                logger.info(
+                    "Published %s vessels across %s routes",
+                    artifacts["meta.json"]["vessel_count"],
+                    artifacts["meta.json"]["route_count"],
+                )
         except Exception:
             logger.exception("Collection cycle failed; keeping previous artifacts")
 

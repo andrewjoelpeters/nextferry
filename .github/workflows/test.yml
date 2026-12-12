@@ -191,7 +191,9 @@ jobs:
           fi
           gcloud compute ssh nextferry-collector --project=nextferry-516022 --zone=us-west1-b \
             --quiet --tunnel-through-iap --ssh-key-expire-after=15m \
-            --command="sudo -n -H -u andrewjoelpeters /usr/local/bin/nextferry-release $SHA"
+            --command="systemctl show nextferry-collector.service -p Restart -p RestartUSec -p StartLimitBurst -p StartLimitIntervalUSec &&
+              systemctl show nextferry-collector.service -p Restart --value | grep -Eq '^(on-failure|always)$' &&
+              sudo -n -H -u andrewjoelpeters /usr/local/bin/nextferry-release $SHA"
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
             stamp=$(uv run --script release/scripts/check_production.py --collector-only \
               --url "$APP_URL" --sha "$SHA" --after "$after")

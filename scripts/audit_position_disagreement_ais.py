@@ -11,8 +11,8 @@ from itertools import pairwise
 from pathlib import Path
 
 from backend.inbound_position import TERMINALS, distance
+from backend.position_disagreement import TERMINAL_RADIUS
 from backend.replay import PT
-from scripts.replay_position_disagreement import TERMINAL_RADIUS
 
 # Public NOAA vessel identities for the ferries in the case audit.
 FERRIES = {

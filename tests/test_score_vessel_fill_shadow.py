@@ -6,7 +6,7 @@ from itertools import product
 import pytest
 
 from backend.database import get_connection, init_db
-from backend.delay_fill_shadow import VERSION
+from backend.delay_fill_shadow import VERSION, record_delay_fill
 from backend.drive_on import save_replay
 from scripts.score_vessel_fill_shadow import (
     fill_evidence,
@@ -39,9 +39,21 @@ def row(stamp, scheduled, remaining, state="space", vessel=VESSEL, capacity=100)
     )
 
 
-def archive(db, generated, rows=(), *, received=None, record_clock=True, today=()):
+def archive(
+    db,
+    generated,
+    rows=(),
+    *,
+    received=None,
+    record_clock=True,
+    today=(),
+    payload_clock=None,
+):
     stamp = int(generated)
-    save_replay(db, "outlook", stamp, {"now": stamp, "sailings": rows, "today": today})
+    payload = {"now": stamp, "sailings": rows, "today": today}
+    if payload_clock is not None:
+        payload["generated_at"] = iso(payload_clock)
+    save_replay(db, "outlook", stamp, payload)
     if record_clock:
         db.execute(
             "INSERT INTO outlook_clocks VALUES (?,?,?)", (stamp, generated, received)
@@ -354,3 +366,142 @@ def test_a_lower_paired_rate_does_not_imply_retained_room_coverage():
         result["paired_rate_only_result"] == "within_target_under_all_label_assignments"
     )
     assert result["candidate_has_at_least_baseline_paired_room_calls"] is False
+
+
+@pytest.mark.parametrize(
+    "defect",
+    (
+        None,
+        "missing_slot",
+        "payload_clock",
+        "cutoff_zero",
+        "alias",
+        "alias_naive",
+        "raw_conflict",
+        "receipt_repriced",
+        "no_cutoff_clock",
+    ),
+)
+def test_fill_timing_pairs_the_real_shadow_and_exact_bracket(db, defect):
+    from scripts.vessel_fill_health import fill_timing_section
+
+    issued = BASE + 840
+    scheduled = issued + 930
+    initial = dict(
+        row(issued, scheduled, 31, "filling"),
+        departure=issued + 1100,
+        fill=issued + 1000,
+        points=[
+            (issued - 900, 70),
+            (issued - 600, 60),
+            (issued - 300, 50),
+            (issued, 31),
+        ],
+        breaks=[],
+    )
+    if defect == "receipt_repriced":
+        initial["points"].insert(-1, (issued - 60, 37))
+    for t, count in initial["points"][:-1]:
+        archive(
+            db,
+            t + 0.1,
+            [row(t, scheduled, count)],
+            received=t - 1,
+            payload_clock=t + 0.1,
+        )
+    archive(
+        db,
+        issued + 0.2,
+        [initial],
+        received=issued - 3,
+        payload_clock=issued + (0.4 if defect == "payload_clock" else 0.2),
+    )
+    record_delay_fill(db, [initial], [], issued - 5, issued - 3, issued + 0.2)
+    payload = json.loads(
+        db.execute("SELECT inputs FROM delay_fill_shadow").fetchone()[0]
+    )
+    timing = payload["fill_timing"]
+    assert timing["baseline"] == initial["fill"]
+    assert timing["candidate"] < timing["baseline"]
+    assert "fill_timing" not in initial
+    if defect == "no_cutoff_clock":
+        cutoff = scheduled - 900
+        archive(db, cutoff, [dict(initial, observed=cutoff)], record_clock=False)
+    zero = issued + 916
+    followups = [(issued + 300, 21), (issued + 650, 8), (zero, 0)]
+    if defect == "cutoff_zero":
+        followups.insert(0, (issued + 31, 0))
+    if defect == "missing_slot":
+        followups.insert(1, (issued + 500, None))
+    if defect == "receipt_repriced":
+        followups.insert(0, (issued + 65, 36))
+    for stamp, count in followups:
+        rows = [] if count is None else [row(stamp, scheduled, count)]
+        receipt = (
+            scheduled - 900
+            if defect == "cutoff_zero" and stamp == issued + 31
+            else stamp - 1
+        )
+        if defect == "receipt_repriced" and stamp == issued + 65:
+            receipt = issued - 61
+        archive(db, stamp + 0.2, rows, received=receipt, payload_clock=stamp + 0.2)
+    actual = scheduled + 120
+    departure(db, scheduled, actual)
+    if defect in ("alias", "alias_naive"):
+        db.execute(
+            """INSERT INTO sailing_events (vessel_id,vessel_name,departing_terminal_id,
+                arriving_terminal_id,scheduled_departure,actual_departure,delay_minutes,day_of_week,hour_of_day)
+               VALUES(1,?,1,10,?,?,0,0,0)""",
+            (
+                VESSEL,
+                iso(scheduled + 20 * 3600)
+                if defect == "alias"
+                else iso(scheduled + 20 * 3600)[:-6],
+                iso(actual),
+            ),
+        )
+    if defect == "raw_conflict":
+        db.execute(
+            """INSERT INTO vessel_snapshots (vessel_id,vessel_name,departing_terminal_id,
+               arriving_terminal_id,in_service,at_dock,scheduled_departure,left_dock,
+               collected_at,position_reported_at,position_received_at)
+               VALUES(1,?,12,8,1,0,?,?,?,?,?)""",
+            (
+                VESSEL,
+                iso(scheduled),
+                iso(actual + 15),
+                iso(actual + 31),
+                iso(actual + 30),
+                iso(actual + 31),
+            ),
+        )
+    stats = score(db, BASE, BASE + 7200)["total"]["fill_timing"]
+    if defect == "no_cutoff_clock":
+        assert stats == {}
+        return
+    assert stats["issued"] == 1
+    if defect == "payload_clock":
+        assert stats.get("paired", 0) == 0
+        return
+    assert stats["paired"] == 1
+    if defect:
+        assert stats.get("bracketed", 0) == 0
+        assert (
+            stats[
+                {
+                    "missing_slot": "zero_without_bracket",
+                    "cutoff_zero": "zero_received_by_cutoff",
+                    "alias": "no_unique_departure",
+                    "alias_naive": "no_unique_departure",
+                    "raw_conflict": "conflicting_raw_departure",
+                    "receipt_repriced": "receipt_conflict",
+                }[defect]
+            ]
+            == 1
+        )
+        return
+    assert stats["bracketed"] == stats["avoided_late"] == 1
+    assert stats["baseline_error_seconds"] == 85
+    assert stats["candidate_error_seconds"] == 0
+    assert "1 / 1 timed forecasts paired" in fill_timing_section(stats)
+    assert "1 late estimates avoided" in fill_timing_section(stats)

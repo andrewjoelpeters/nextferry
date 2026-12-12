@@ -15,20 +15,35 @@ VERSION = "recent-slope-v3"
 REPLAY_RETENTION_SECONDS = 90 * 86400
 
 
+def depletion_window(points, now, max_age=1800):
+    window = []
+    for t, remaining in reversed(points):
+        if now - t > max_age or (window and window[-1][0] - t > 420):
+            break
+        if window and remaining < window[-1][1]:  # upward count revision
+            break
+        window.append((t, remaining))
+    window.reverse()
+    return window
+
+
+def depletion_rate(window):
+    slopes = [
+        (a - b) / (u - t)
+        for i, (t, a) in enumerate(window)
+        for u, b in window[i + 1 :]
+        if u > t
+    ]
+    return median(slopes)
+
+
 def forecast_with_evidence(points, now, departure, *, room_window_seconds=15 * 60):
     """Extrapolate recent depletion only across a contiguous loading window."""
     if not points or now - points[-1][0] > 180:
         return "unknown", None, {"reason": "no_fresh_reading"}
     if points[-1][1] == 0:
         return "full", None, {"reason": "reported_zero"}
-    window = []
-    for t, remaining in reversed(points):
-        if now - t > 1800 or (window and window[-1][0] - t > 420):
-            break
-        if window and remaining < window[-1][1]:  # upward count revision
-            break
-        window.append((t, remaining))
-    window.reverse()
+    window = depletion_window(points, now)
     evidence = {
         "first_observed": window[0][0],
         "last_observed": window[-1][0],
@@ -39,13 +54,7 @@ def forecast_with_evidence(points, now, departure, *, room_window_seconds=15 * 6
         return "unknown", None, dict(evidence, reason="departure_estimate_elapsed")
     if len(window) < 3 or window[-1][0] - window[0][0] < 300:
         return "unknown", None, dict(evidence, reason="insufficient_history")
-    slopes = [
-        (a - b) / (u - t)
-        for i, (t, a) in enumerate(window)
-        for u, b in window[i + 1 :]
-        if u > t
-    ]
-    rate = median(slopes)
+    rate = depletion_rate(window)
     evidence["spaces_per_minute"] = round(rate * 60, 3)
     if rate > 0:
         fill = round(window[-1][0] + window[-1][1] / rate)

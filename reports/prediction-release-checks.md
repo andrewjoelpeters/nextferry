@@ -26,6 +26,36 @@ The exit status covers running the probe. Inspect the sample statuses for failed
 
 The December 2 baseline spot check contained 26 successful paired reads across about two minutes. Two new generations were received by 5.58 and 3.59 seconds after their respective whole-second generation keys. Both lower bounds were zero. This verifies the probe on the pre-release collector from one client and supplies no delivery guarantee.
 
+## Save what an outside client received
+
+```sh
+uv run python -m scripts.capture_public_predictions \
+  --url https://nextferry.nextferry-worker-deploy.workers.dev --polls 60 \
+  > /tmp/nextferry-public-observer.ndjson
+```
+
+This public client saves one JSON line per poll with the outlook and vessel responses. Each response keeps its own request and receipt time, body, ETag when present, and HTTP status or error. It needs no WSDOT key or collector access. Failed requests and repeated responses stay in the archive to show coverage gaps and the information an outside client could see. The default cadence is one minute. Use bounded runs and keep the outcome period after the forecast cutoff.
+
+Use the public receipt time to decide whether a forecast was available by a cutoff. Pair a later underway departure by direction, scheduled time, and vessel. Check disagreements and stale or conflicting telemetry before treating a fleet departure clock as a label. The two files are fetched separately and can come from different generations. A reported zero visible before a verified departure is available as a fill observation. A missing reading or positive count without verified continuity through departure leaves the outcome unknown. The private scorecards include raw receipt and assignment evidence when available.
+
+```sh
+uv run python -m scripts.score_public_predictions /tmp/nextferry-public-observer.ndjson \
+  --lead 15 > /tmp/nextferry-public-observer-score.json
+```
+
+The scorecard counts slots in the captured timetables whose decision cutoff falls inside the attempted observation window. It selects the latest board received by cutoff and requires its forecast to be fresh and the slot to appear in that board's timetable. The WSF position timestamp must be within three minutes of its public receipt. Multiple vessel assignments or conflicting WSF departure clocks remain unresolved. The app forecast and schedule baseline use the same resolved departures, and the primary count measures estimates more than ten minutes after the recorded departure. Later boards can supply a new zero only when observed before the recorded departure on the same assignment. The fill totals show observations and remaining unknowns among resolved departures. They cannot estimate the false-room rate without stronger positive labels. This is a scheduled-sailing scorecard. It does not check which sailing actually left next or establish that the public capture spans an entire service day.
+
+## Score which ferry leaves next
+
+```sh
+uv run python -m scripts.score_public_next_departure /tmp/nextferry-public-observer.ndjson \
+  > /tmp/nextferry-public-next-score.json
+```
+
+This scorecard uses wall-clock decisions every five minutes for all four directions during the captured window. It ranks the same active outlook rows by predicted departure and by schedule time. Schedule ordering uses the app's active roster and therefore isolates the effect of ETA ordering. The app can still show a previously scheduled sailing when it has yet to depart.
+
+The label is the first eligible WSF-recorded departure after the decision, within four hours. A plausible earlier competitor with unresolved evidence, a tie or clock conflict, or a gap over three minutes between fresh route fleet receipts keeps the order unresolved. The competitor check includes the cutoff timetable and fresh underway reports even when the forecast omits the sailing. For a rival with no departure clock, an underway report can come after the rival left. Use its last fresh docked position to bound how early it might have left. Successful responses for the other route cannot fill a gap. The output counts wrong boats and sailing slots, sums absolute timing errors, and counts the distinct departures underlying the paired decisions. Repeated decisions about one departure are correlated. The public feed can omit departures even when refreshing, so this measures observed order on decisions with usable evidence.
+
 ## Check the first completed Pacific service day
 
 On a read-only export, check that [minute-level vessel evidence](minute-departure-positions.md), [exact outlook clocks and fill scores](vessel-aware-fill-shadow.md), and official WSF service-post polling are advancing. The service-post command shows attempted and successful receipts separately. Repeated posts add no new revision.
@@ -50,3 +80,20 @@ uv run python -m scripts.forecast_health /path/to/backtests \
 These readiness checks require at least one resolved comparison on the final requested day. For the departure candidate, inspect `scored_changed` separately. A healthy day can have no changes. For drive-on, read the issued room-call counts, supported outcomes and saved room calls missing a shadow pair alongside the rate. Follow the [departure replay](inbound-position-eta.md) and [fill scorecard](vessel-aware-fill-scorecard.md) for scoring definitions and failure examples.
 
 The historical replay and deployment health checks cover different things. Judge live accuracy on matched future service days, with separate disruption slices, observed baseline misses, and at least baseline answer coverage. Keep experimental forecasts in shadow while the evidence is sparse.
+
+## Verify that both timing shadows started recording
+
+On a read-only collector export, use the exact activation time from the deployment. A healthy collection window can contain zero changed forecasts. This command checks archived issues and the two writers' evidence, then reports the number of comparisons separately.
+
+```sh
+uv run python -m scripts.check_shadow_collection /path/to/ferry.db \
+  --since 2026-12-02T10:00:00-08:00 --check
+```
+
+The check requires a verified dock watcher and at least one fill-writer completion with a fresh terminal-space receipt. Unverified issue clocks, missing dock records failed fill writes, and malformed comparison payloads fail the check. Missing or stale space receipts are counted separately. Each comparison is matched to the saved issue generation, sailing, vessel and baseline estimate.
+
+A replay export is tagged separately. Pass `--source replay` to rehearse the check. The 42-poll December 2 rehearsal passed with zero timing comparisons. The controlled rehearsal passed with one comparison for each shadow. Use the scorecards for forecast accuracy once real outcomes are available.
+
+## Compare rider decisions after collecting outcomes
+
+Use one original WSF capture for both release replays. The next-ferry and drive-on scorecards share its timetable and vessel receipts. Inspect unresolved departures and unverified or missing calls alongside the paired error metrics. The Kingston camera manifest measures visible queues separately from the terminal's reported drive-up count. See [next-ferry comparison](public-vessel-history.md#compare-two-replayed-forecasts-for-the-next-boat), [drive-on comparison](public-terminal-space-evidence.md#compare-two-releases-on-the-same-space-reports), and [camera evidence](kingston-camera-review.md).

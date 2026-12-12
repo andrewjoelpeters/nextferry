@@ -8,26 +8,32 @@ from datetime import datetime
 import requests
 
 
-def fetch(base, name):
+def fetch(base, name, *, expected=dict):
+    return fetch_json(f"{base}/live/{name}.json", expected=expected)
+
+
+def fetch_json(url, *, expected, params=None):
     started = time.time()
     result = {"started": started, "data": None}
     try:
-        with requests.get(
-            f"{base}/live/{name}.json", timeout=(3, 8), stream=True
-        ) as response:
-            result["http_status"] = response.status_code
+        with requests.get(url, params=params, timeout=(3, 8), stream=True) as response:
+            result.update(
+                http_status=response.status_code,
+                etag=response.headers.get("ETag"),
+                uploaded_at=response.headers.get("X-NextFerry-Uploaded-At"),
+                http_date=response.headers.get("Date"),
+                cache_age=response.headers.get("Age"),
+            )
             response.raise_for_status()
             body = bytearray()
             for chunk in response.iter_content(chunk_size=16 * 1024):
                 body.extend(chunk)
                 if len(body) > 512 * 1024:
                     raise ValueError("Response exceeds 512 KiB")
-            etag = response.headers.get("ETag")
-            uploaded_at = response.headers.get("X-NextFerry-Uploaded-At")
         data = json.loads(body)
-        if not isinstance(data, dict):
-            raise ValueError("Expected a JSON object")
-        result.update(etag=etag, uploaded_at=uploaded_at, data=data)
+        if not isinstance(data, expected):
+            raise ValueError("Unexpected JSON shape")
+        result["data"] = data
     except (requests.RequestException, OSError, ValueError) as exc:
         result["error"] = type(exc).__name__
     return dict(result, received=time.time())

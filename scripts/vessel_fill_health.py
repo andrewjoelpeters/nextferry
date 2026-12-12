@@ -115,6 +115,43 @@ def details(summary, heading, groups):
     )
 
 
+def fill_timing_section(counts):
+    if counts is None:
+        return ""
+    heading = "<h3>Drive-on fill timing at 15 minutes</h3>"
+    issued = counts.get("issued", 0)
+    if not issued:
+        return heading + "<p>No saved fill times at this cutoff.</p>"
+    paired = counts.get("paired", 0)
+    bracketed = counts.get("bracketed", 0)
+    coverage = (
+        f"<p>{paired:,} / {issued:,} timed forecasts paired · "
+        f"{bracketed:,} with an observed fill interval</p>"
+    )
+    if not bracketed:
+        return heading + coverage + "<p>No paired fill intervals yet.</p>"
+
+    rows = []
+    for label, value in (
+        ("Saved forecast", "baseline"),
+        ("Shorter-trend blend", "candidate"),
+    ):
+        error = counts[f"{value}_error_seconds"] / 60 / bracketed
+        rows.append(
+            f'<tr><th scope="row">{label}</th><td>{error:.2f}</td>'
+            f"<td>{counts[f'{value}_late']:,}</td>"
+            f"<td>{counts[f'{value}_over_five_late']:,}</td></tr>"
+        )
+    return (
+        heading + coverage + f"<p>{counts['avoided_late']:,} late estimates avoided · "
+        f"{counts['introduced_late']:,} introduced</p>"
+        + '<div class="fill-detail-table"><table><thead><tr>'
+        '<th scope="col">Estimate</th><th scope="col">Mean error outside interval (min)</th>'
+        '<th scope="col">After first zero</th><th scope="col">Over five minutes late</th>'
+        f"</tr></thead><tbody>{''.join(rows)}</tbody></table></div>"
+    )
+
+
 def vessel_fill_section(report, days):
     if report is None:
         return "", []
@@ -135,6 +172,7 @@ def vessel_fill_section(report, days):
         warnings.append(f"No resolved vessel-aware fill outcomes on {last}.")
 
     total = report["total"]
+    timing = fill_timing_section(total.get("fill_timing"))
     pairs = total["coverage"].get("paired", 0)
     paired_days = sum(
         bool(group["coverage"].get("paired")) for group in report["by_day"].values()
@@ -186,6 +224,6 @@ def vessel_fill_section(report, days):
         "The export’s exact outlook retention limits the days available for pairing.</p>"
     )
     return (
-        f'{heading}<p class="fill-note">{subtitle}</p>{comparison}{sample_note}{pairing_note}{daily}{directions}</div>',
+        f'{heading}<p class="fill-note">{subtitle}</p>{comparison}{sample_note}{pairing_note}{daily}{directions}{timing}</div>',
         warnings,
     )

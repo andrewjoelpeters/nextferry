@@ -1,5 +1,6 @@
 import logging
 import os
+from collections import Counter
 
 import requests
 from dotenv import load_dotenv
@@ -51,7 +52,14 @@ def get_vessel_positions() -> list[Vessel]:
         data = _get_wsdot("vessels/rest/vessellocations")
         logger.info("Successfully got %d vessels from WSDOT API", len(data))
 
-    return [Vessel(**ferry) for ferry in data if ferry.get("InService")]
+    ids = Counter(str(row.get("VesselID")) for row in data)
+    names = Counter(str(row.get("VesselName")) for row in data)
+    vessels = [Vessel(**ferry) for ferry in data if ferry.get("InService")]
+    for vessel in vessels:
+        vessel._unique_fleet_identity = (
+            ids[str(vessel.vessel_id)] == names[vessel.vessel_name] == 1
+        )
+    return vessels
 
 
 def get_schedule_today(route_id) -> list[RawDirectionalSchedule]:

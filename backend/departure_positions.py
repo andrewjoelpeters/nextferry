@@ -21,9 +21,12 @@ def record_departure_positions(conn, vessels, received_at):
     minute = int(received // 60)
     reports = defaultdict(set)
     tracked = set()
+    ambiguous_ids = set()
     for vessel in vessels:
         if not vessel.in_service:
             continue
+        if vessel._unique_fleet_identity is False:
+            ambiguous_ids.add(vessel.vessel_id)
         direction = vessel.departing_terminal_id, vessel.arriving_terminal_id
         if direction in TRACKED_DIRECTIONS or TRACKED_ROUTES.intersection(
             vessel.route_name
@@ -44,7 +47,7 @@ def record_departure_positions(conn, vessels, received_at):
     rows = []
     for vessel_id in tracked:
         samples = reports[vessel_id]
-        ambiguous = len(samples) != 1
+        ambiguous = vessel_id in ambiguous_ids or len(samples) != 1
         report = (None,) * 8 if ambiguous else next(iter(samples))
         rows.append((minute, vessel_id, received, ambiguous, *report))
     conn.executemany(

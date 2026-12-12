@@ -71,7 +71,7 @@ container.addEventListener('keydown', event => {
 function updateFerryMarkers(ferries) {
     const visible = new Set();
     const phases = new Set();
-    const now = Date.now();
+    const now = window.NEXTFERRY_REPLAY_NOW == null ? Date.now() : window.NEXTFERRY_REPLAY_NOW * 1000;
     let latestReport = null;
     for (const ferry of ferries) {
         if (!Number.isFinite(ferry.Latitude) || !Number.isFinite(ferry.Longitude) ||

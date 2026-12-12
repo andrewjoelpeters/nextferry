@@ -9,7 +9,7 @@ from datetime import datetime
 from html.parser import HTMLParser
 from pathlib import Path
 
-from backend.bulletin_history import bulletins_at
+from backend.bulletin_history import bulletins_at, unique_bulletins
 from backend.replay import PT
 
 
@@ -81,7 +81,7 @@ def route_messages(payload, route):
             all_routes=bool(row.get("AllRoutesFlag")),
             route_ids=sorted(set(row.get("AffectedRouteIDs") or [])),
         )
-        for row in json.loads(payload)
+        for row in unique_bulletins(json.loads(payload))
         if row.get("AllRoutesFlag") or route in (row.get("AffectedRouteIDs") or [])
     }
 

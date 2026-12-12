@@ -33,7 +33,15 @@ def usable_clock(wall):
     )
 
 
-def read_exports(paths, vessel, start, end):
+def read_exports(
+    paths,
+    vessel,
+    start,
+    end,
+    *,
+    include_ambiguous_schedules=False,
+    include_incomplete_actuals=False,
+):
     labels = defaultdict(set)
     excluded = Counter()
     for path in paths:
@@ -50,8 +58,11 @@ def read_exports(paths, vessel, start, end):
             }
             if not required.issubset(reader.fieldnames):
                 raise ValueError(f"Unrecognized WSDOT export header in {path}")
+            identity_fields = (
+                required - {"Actual Depart"} if include_incomplete_actuals else required
+            )
             for row in reader:
-                if any(row[k] is None for k in required):
+                if any(row[k] is None for k in identity_fields):
                     excluded["truncated_row"] += 1
                     continue
                 if vessel_key(row["Vessel"]) != vessel_key(vessel):
@@ -69,16 +80,25 @@ def read_exports(paths, vessel, start, end):
                         row["Date"].strip() + " " + row["Scheduled Depart"].strip(),
                         "%m/%d/%Y %H:%M",
                     )
-                    actual = time.fromisoformat(row["Actual Depart"].strip())
                 except ValueError:
                     excluded["invalid_or_missing_time"] += 1
                     continue
+                try:
+                    actual = time.fromisoformat((row["Actual Depart"] or "").strip())
+                except ValueError:
+                    excluded["invalid_or_missing_time"] += 1
+                    if not include_incomplete_actuals:
+                        continue
+                    actual = None
                 if not start <= scheduled.date() <= end:
                     continue
                 if not usable_clock(scheduled):
                     excluded["ambiguous_scheduled_clock"] += 1
-                    continue
-                labels[pair, scheduled].add(actual.strftime("%H:%M"))
+                    if not include_ambiguous_schedules:
+                        continue
+                labels[pair, scheduled].add(
+                    actual.strftime("%H:%M") if actual is not None else None
+                )
     return labels, excluded
 
 

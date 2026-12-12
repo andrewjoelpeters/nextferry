@@ -16,6 +16,7 @@ import logging
 import os
 import subprocess
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, nullcontext
 from datetime import datetime, timedelta
@@ -26,6 +27,7 @@ import boto3
 from botocore.config import Config
 from fastapi.templating import Jinja2Templates
 
+from . import position_disagreement_shadow
 from .arrival_alerts import dispatch, public_key, signing_key
 from .bulletin_history import archive_bulletins
 from .config import CROSSING_TIME_MINUTES, ROUTES
@@ -51,6 +53,7 @@ from .refresh_watchdog import refresh_watchdog
 from .replay import PT, activate_replay, current_time, get_replay_time
 from .sailing_space import build_sailing_space_lookup
 from .service_post_history import archive_service_posts
+from .stale_assignment_shadow import AssignmentHistory, record_stale_assignment_flags
 from .terminal_waits import load_waits
 from .timetable import build_week, timetable_rows
 from .utils import as_utc
@@ -137,12 +140,15 @@ def _collect_cycle(
     persist_departure_positions=False,
     release_sha=None,
     dock_arrival=None,
+    position_history=None,
 ):
     """Fetch WSDOT data and build the live artifacts.
 
     Raises if vessel or sailing data cannot be fetched so the caller can keep
     serving the previous R2 objects instead of publishing a broken snapshot.
     """
+    if position_history is not None:
+        position_history.append(None)
     try:
         positions = get_vessel_positions()
     except Exception:
@@ -156,6 +162,17 @@ def _collect_cycle(
         except Exception:
             dock_arrival.reset()
             logger.exception("Dock arrival shadow could not read fleet")
+    if position_history is not None:
+        receipt = vessel_received_at.timestamp()
+        previous = position_history[-2] if len(position_history) >= 2 else None
+        if previous is None or previous[0] < receipt:
+            try:
+                position_history[-1] = (
+                    receipt,
+                    position_disagreement_shadow.observe(positions, receipt),
+                )
+            except Exception:
+                logger.exception("Position-disagreement observation failed")
     if persist_departure_positions:
         try:
             with closing(get_connection()) as conn, conn:
@@ -202,6 +219,22 @@ def _collect_cycle(
             conn, routes_data, terminals, int(generated_at.timestamp())
         )
 
+    disagreement = None
+    if position_history is not None and position_history[-1] is not None:
+        age = generated_at.timestamp() - vessel_received_at.timestamp()
+        if 0 <= age <= 180:
+            try:
+                disagreement = position_disagreement_shadow.candidates(
+                    routes_data,
+                    outlook,
+                    positions,
+                    [poll[1] if poll is not None else {} for poll in position_history],
+                    generated_at.timestamp(),
+                )
+            except Exception:
+                logger.exception("Position-disagreement shadow failed")
+        else:
+            position_history[-1] = None
     interval = (
         max(1, interval_override)
         if interval_override is not None
@@ -288,12 +321,19 @@ def _collect_cycle(
             vessel_received_at.timestamp(),
             space_received_at,
             generated_at.timestamp(),
+            disagreement,
         ),
     )
 
 
 def archive_prediction_issue(
-    outlook, delay_inputs, *, dock_arrival=None, simulated=False, source="collector"
+    outlook,
+    delay_inputs,
+    *,
+    dock_arrival=None,
+    assignment_history=None,
+    simulated=False,
+    source="collector",
 ):
     """Commit one archived outlook and its private prediction comparisons."""
     with closing(get_connection()) as conn, conn:
@@ -314,13 +354,20 @@ def archive_prediction_issue(
             "DELETE FROM drive_on_replays WHERE artifact=? AND observed=?",
             (DOCKED_ASSIGNMENT_ARTIFACT, outlook["now"]),
         )
+        conn.execute(
+            "DELETE FROM drive_on_replays WHERE artifact=? AND observed=?",
+            (position_disagreement_shadow.ARTIFACT, outlook["now"]),
+        )
+        conn.execute(
+            "DELETE FROM stale_assignment_shadow WHERE observed=?", (outlook["now"],)
+        )
         if simulated:
             conn.execute(
                 "DELETE FROM outlook_clocks WHERE observed=?",
                 (outlook["now"],),
             )
         else:
-            positions, received, space_received, generated = delay_inputs
+            positions, received, space_received, generated = delay_inputs[:4]
             conn.execute(
                 "INSERT OR REPLACE INTO outlook_clocks VALUES (?,?,?)",
                 (outlook["now"], generated, space_received),
@@ -362,6 +409,51 @@ def archive_prediction_issue(
                     logger.exception("Dock arrival shadow log failed")
                 finally:
                     conn.execute("RELEASE dock_arrival")
+            if (
+                source == "collector"
+                and len(delay_inputs) > 4
+                and delay_inputs[4] is not None
+            ):
+                conn.execute("SAVEPOINT disagreement_shadow")
+                try:
+                    save_replay(
+                        conn,
+                        position_disagreement_shadow.ARTIFACT,
+                        outlook["now"],
+                        dict(
+                            generated=generated,
+                            receipt=received,
+                            version=position_disagreement_shadow.VERSION,
+                            candidates=delay_inputs[4],
+                        ),
+                    )
+                except Exception:
+                    conn.execute("ROLLBACK TO disagreement_shadow")
+                    logger.exception("Position-disagreement archive failed")
+                finally:
+                    conn.execute("RELEASE disagreement_shadow")
+            if source == "collector" and assignment_history is not None:
+                conn.execute("SAVEPOINT stale_assignment")
+                try:
+                    record_stale_assignment_flags(
+                        conn,
+                        assignment_history,
+                        outlook["sailings"],
+                        positions,
+                        received,
+                        generated,
+                    )
+                    conn.execute("""
+                        DELETE FROM stale_assignment_shadow WHERE observed < (
+                            SELECT MIN(observed) FROM drive_on_replays WHERE artifact='outlook'
+                        )
+                    """)
+                except Exception:
+                    conn.execute("ROLLBACK TO stale_assignment")
+                    assignment_history.frames.clear()
+                    logger.exception("Stale assignment shadow log failed")
+                finally:
+                    conn.execute("RELEASE stale_assignment")
             if source == "collector":
                 conn.execute("SAVEPOINT docked_assignment")
                 try:
@@ -571,6 +663,10 @@ def main(argv: list[str] | None = None) -> None:
     public_history_job = None
     next_public_history = 0.0
     next_history = 0.0
+    positions_for_shadow: deque[tuple[float, dict] | None] | None = (
+        deque(maxlen=4) if not args.no_history and not scenario_path else None
+    )
+    assignment_history = AssignmentHistory()
     while True:
         started = time.monotonic()
         interval = ACTIVE_SECONDS
@@ -614,6 +710,7 @@ def main(argv: list[str] | None = None) -> None:
                         and not scenario_path,
                         release_sha=release_sha,
                         dock_arrival=dock_arrival,
+                        position_history=positions_for_shadow,
                     )
                 )
                 if history_written:
@@ -643,6 +740,7 @@ def main(argv: list[str] | None = None) -> None:
                         artifacts["outlook.json"],
                         delay_inputs,
                         dock_arrival=dock_arrival,
+                        assignment_history=assignment_history,
                         simulated=bool(scenario_path),
                     )
                 if history_written:
@@ -659,6 +757,7 @@ def main(argv: list[str] | None = None) -> None:
                     artifacts["meta.json"]["route_count"],
                 )
         except Exception:
+            assignment_history = AssignmentHistory()
             logger.exception("Collection cycle failed; keeping previous artifacts")
 
         if args.once:

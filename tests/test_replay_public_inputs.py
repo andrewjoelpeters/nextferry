@@ -141,7 +141,7 @@ def test_collectors_use_saved_fleet_receipt_and_later_generation(tmp_path, monke
     )
     assert forecast.call_args.kwargs["vessel_received_at"].timestamp() == now - 15
     assert replayed["outlook.json"]["now"] == int(now)
-    assert cycles[0][1:] == (now - 15, now - 5, now)
+    assert cycles[0][1:4] == (now - 15, now - 5, now)
 
 
 def combined_capture(start):

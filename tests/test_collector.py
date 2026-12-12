@@ -362,6 +362,7 @@ def test_history_uses_elapsed_time_through_idle_and_active_polls(monkeypatch, tm
         persist_departure_positions,
         release_sha,
         dock_arrival,
+        position_history,
     ):
         attempts.append((elapsed, due, persist_departure_positions))
         return (
@@ -371,7 +372,7 @@ def test_history_uses_elapsed_time_through_idle_and_active_polls(monkeypatch, tm
             },
             next(intervals),
             due,
-            ([], 0, None, 0),
+            ([], 0, None, 0, None),
         )
 
     def sleep(seconds):
@@ -818,7 +819,7 @@ def test_vessel_aware_fill_scores_follow_saved_outlook_and_are_private(
         "outlook.json": saved,
         "meta.json": {"route_count": 1, "vessel_count": 1},
     }
-    clocks = ([inbound(when)], when - 8, when - 5, when + 0.2)
+    clocks = ([inbound(when)], when - 8, when - 5, when + 0.2, None)
     monkeypatch.setattr(
         collector, "_collect_cycle", lambda *_, **__: (artifacts, 60, False, clocks)
     )
@@ -872,7 +873,7 @@ def test_shadow_uses_existing_api_calls_and_keeps_receipt_order(
     monkeypatch.setattr(collector, "get_vessel_positions", positions)
     monkeypatch.setattr(collector, "get_sailing_space", space)
 
-    artifacts, _, _, (fleet, fleet_receipt, space_receipt, generation) = (
+    artifacts, _, _, (fleet, fleet_receipt, space_receipt, generation, disagreement) = (
         collector._collect_cycle(False)
     )
 
@@ -918,7 +919,7 @@ def test_same_second_replacement_never_inherits_old_vessel_score(
             {"outlook.json": saved, "meta.json": {"route_count": 1, "vessel_count": 1}},
             60,
             False,
-            ([inbound(when)], when - 8, when - 5, generated),
+            ([inbound(when)], when - 8, when - 5, generated, None),
         )
 
     monkeypatch.setattr(collector, "_collect_cycle", cycle)

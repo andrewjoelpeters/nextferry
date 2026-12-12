@@ -8,12 +8,11 @@ from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import datetime
 from functools import lru_cache
-from math import cos, hypot, isfinite, radians
+from math import isfinite
 from pathlib import Path
-from typing import NamedTuple
 
-from backend.inbound_position import distance
 from backend.next_sailings import predict_eta_bounded_delay
+from backend.position_disagreement import Frame, disagreement_arrival
 from backend.replay import PT
 from scripts.replay_inbound_eta_guard import (
     add_archive_reader,
@@ -23,19 +22,6 @@ from scripts.replay_inbound_eta_guard import (
     seasonal_block,
 )
 from scripts.replay_inbound_position import count_window, movement_windows
-
-# Match the speed allowance in the existing position-ETA shadow.
-SPEED_LIMIT = 18
-TERMINAL_RADIUS = 500
-
-
-class Frame(NamedTuple):
-    source: float
-    lat: float
-    lon: float
-    speed: float
-    assignment: tuple
-    docked: bool
 
 
 @lru_cache(maxsize=512)
@@ -78,73 +64,16 @@ def captured_frames(captures, receipt):
     return frames
 
 
-def plausible_hop(older, newer):
-    metres = 111_200 * hypot(
-        newer.lat - older.lat,
-        (newer.lon - older.lon) * cos(radians(older.lat)),
-    )
-    return metres <= TERMINAL_RADIUS + SPEED_LIMIT * (newer.source - older.source)
-
-
-def comparable(older, newer):
-    return (
-        older is not None
-        and older.assignment == newer.assignment
-        and 0 < newer.source - older.source <= 420
-    )
-
-
 def candidate_departure(case, prior_frames, latest):
-    """Estimate from two compatible past positions when the latest one jumps."""
     _, _, origin, destination, assigned, left, _ = case.poll
-    if (
-        (origin, destination) != case.direction[::-1]
-        or latest is None
-        or len(prior_frames) < 2
-    ):
+    if (origin, destination) != case.direction[::-1]:
+        return None
+    arrival = disagreement_arrival(
+        (origin, destination, assigned), prior_frames, latest
+    )
+    if arrival is None:
         return None
     evidence = prior_frames[-1]
-    if evidence is None:
-        return None
-    gap = latest.source - evidence.source
-    if (
-        latest.assignment != (origin, destination, assigned)
-        or evidence.assignment != latest.assignment
-        or not 0 < gap <= 420
-        or plausible_hop(evidence, latest)
-    ):
-        return None
-    remaining = distance(evidence.lat, evidence.lon, destination)
-    if remaining > 3000:
-        return None
-    older = prior_frames[-2]
-    if not comparable(older, evidence):
-        return None
-    if not plausible_hop(older, evidence):
-        # Discard one isolated impossible spike only when both neighbouring
-        # hops fail and the observations on either side agree.
-        earlier = prior_frames[-3] if len(prior_frames) >= 3 else None
-        if (
-            not comparable(earlier, older)
-            or plausible_hop(earlier, older)
-            or not plausible_hop(earlier, evidence)
-        ):
-            return None
-        older = earlier
-    previous_distance = distance(older.lat, older.lon, destination)
-    if not (
-        previous_distance > remaining + 500
-        or max(previous_distance, remaining) <= TERMINAL_RADIUS
-    ):
-        return None
-
-    # A docked observation can bound arrival directly. Otherwise allow five
-    # minutes for the approach plus remaining distance at six metres per second.
-    arrival = evidence.source
-    if not (
-        evidence.docked and 0 <= evidence.speed <= 3 and remaining <= TERMINAL_RADIUS
-    ):
-        arrival += 300 + remaining / 6
     departure_delay = (
         max(0, (left - assigned) // 60)
         if left is not None and left <= evidence.source

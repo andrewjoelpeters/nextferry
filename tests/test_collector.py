@@ -208,10 +208,10 @@ def test_vessel_history_keeps_feed_clock_and_receipt_before_schedule_fetch(
         clock += timedelta(seconds=100)
         return enrich_positions(positions)
 
-    def delayed_schedule(route):
+    def delayed_schedule(route, *, now):
         nonlocal clock
         clock += timedelta(seconds=20)
-        return fetch_schedule(route)
+        return fetch_schedule(route, now=now)
 
     monkeypatch.setattr(collector, "current_time", lambda: clock)
     monkeypatch.setattr(collector, "get_vessels_with_delays", delayed_enrichment)
@@ -625,7 +625,7 @@ def test_departure_positions_capture_successful_poll_even_if_schedule_fails(
     fixture = replay.get_scenario_data()["vessels"][0]
     fixture["TimeStamp"] = (received - timedelta(milliseconds=250)).isoformat()
 
-    def fail(_):
+    def fail(_, *, now):
         raise RuntimeError("schedule unavailable")
 
     monkeypatch.setattr(collector, "get_schedule_today", fail)

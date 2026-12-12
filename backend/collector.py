@@ -18,7 +18,7 @@ import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, nullcontext
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -77,8 +77,8 @@ def poll_interval(now, vessels, schedules_by_route, schedule_requested_at):
     if any(not vessel.at_dock for vessel in vessels):
         return ACTIVE_SECONDS
 
-    # ScheduleToday rolls over at 3 AM Pacific. Its next service day may
-    # contain a departure right at the boundary.
+    # The app service day rolls over at 3 AM Pacific. Refresh at the boundary
+    # even when the available schedule has no imminent departure.
     local_now = schedule_requested_at.astimezone(PT)
     rollover = local_now.replace(hour=3, minute=0, second=0, microsecond=0)
     if rollover <= local_now:
@@ -172,7 +172,12 @@ def _collect_cycle(
 
     space_lookup = build_sailing_space_lookup(terminals)
     schedule_requested_at = current_time()
-    schedules = {r["route_id"]: get_schedule_today(r["route_id"]) for r in ROUTES}
+    schedules = {
+        route["route_id"]: get_schedule_today(
+            route["route_id"], now=schedule_requested_at
+        )
+        for route in ROUTES
+    }
     routes_data = get_next_sailings(
         vessel_positions=vessels,
         schedules_by_route=schedules,
@@ -225,15 +230,21 @@ def _collect_cycle(
                 "Failed to persist history; live artifacts are still valid"
             )
 
-    service_day = (generated_at.astimezone(PT) - timedelta(hours=3)).date().isoformat()
+    service_day = (generated_at.astimezone(PT) - timedelta(hours=3)).date()
+    today = [
+        row
+        for row in timetable_rows(schedules.values())
+        if (datetime.fromtimestamp(row["scheduled"], PT) - timedelta(hours=3)).date()
+        == service_day
+    ]
     artifacts = {
         "outlook.json": {
             "now": int(generated_at.timestamp()),
             "generated_at": generated_at.isoformat(),
             "interval": interval,
-            "day": service_day,
+            "day": service_day.isoformat(),
             "sailings": outlook,
-            "today": timetable_rows(schedules.values()),
+            "today": today,
         },
         "ferry-data.json": ferry_data,
         "next-sailings.html": html,

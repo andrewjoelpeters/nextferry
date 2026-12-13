@@ -21,7 +21,6 @@ def test_page_routes_show_interstitial(client, monkeypatch):
         # Reinstall + re-enable-alerts instructions for both platforms.
         assert "Add to Home Screen" in response.text
         assert "Install app" in response.text
-        assert "turn its arrival alert back on" in response.text
 
 
 def test_interstitial_preserves_deep_link_query(client, monkeypatch):

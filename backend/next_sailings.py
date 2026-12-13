@@ -334,7 +334,7 @@ def _apply_chain_dwell_floor(sailings, vessel, route_abbrev, docked_since, now=N
     if sailings[0].scheduled_departure != vessel.scheduled_departure:
         return sailings
     if docked_since.tzinfo is None:
-        docked_since = docked_since.replace(tzinfo=ZoneInfo("America/Los_Angeles"))
+        docked_since = docked_since.replace(tzinfo=PT)
     now = now or current_time()
     pred_dep = max(
         vessel.scheduled_departure, docked_since + timedelta(minutes=dwell), now
@@ -397,6 +397,10 @@ def _predict_return(
             )
             following.inbound_vessel_scheduled_departure = previous.scheduled_departure
             following.inbound_vessel_delay_minutes = previous.delay_in_minutes
+            if route in DWELL_MEDIAN_MINUTES:
+                following.inbound_vessel_expected_dwell_minutes = round(
+                    DWELL_MEDIAN_MINUTES[route]
+                )
         else:
             following.inbound_vessel_left_dock = previous.vessel_left_dock
             if (
@@ -524,6 +528,10 @@ def _predict_assigned_sailings(sailings, vessel, vessel_received_at=None):
             [current],
             reason="at_dock_delay" if vessel.at_dock else "en_route_delay",
         )
+    if vessel.at_dock and vessel.route_name:
+        expected = DWELL_MEDIAN_MINUTES.get(vessel.route_name[0])
+        if expected is not None:
+            current.vessel_expected_dwell_minutes = round(expected)
 
     route = _route_abbrev_for_terminal(current.departing_terminal_id)
     if route and route in CROSSING_TIME_MINUTES:

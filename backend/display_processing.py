@@ -28,6 +28,27 @@ def _event(action, terminal, time, kind="") -> SailingEvent:
     }
 
 
+def _fmt_duration(minutes: int) -> str:
+    if minutes < 60:
+        return f"{minutes}m"
+    return f"{minutes // 60}h {minutes % 60}m"
+
+
+def _docked_minutes(docked_since) -> int | None:
+    """Minutes between docked_since and now, or None if unknown/future."""
+    docked = _observed(docked_since) if not isinstance(docked_since, str) else None
+    if (
+        docked is None
+        and docked_since is not None
+        and not isinstance(docked_since, str)
+    ):
+        return None
+    if docked is None:
+        return None
+    mins = int((as_utc(current_time()) - as_utc(docked)).total_seconds() / 60)
+    return mins if mins >= 0 else None
+
+
 def _observed(stamp):
     if stamp and stamp.tzinfo is None:
         stamp = stamp.replace(tzinfo=PT)
@@ -48,6 +69,26 @@ def _sailing_events(sailing, schedule, info, departure) -> list[SailingEvent]:
         if inbound:
             docked = _observed(sailing.inbound_vessel_docked_at)
             dock_time = string_format_time(docked) if docked else ""
+            docked_mins = _docked_minutes(sailing.inbound_vessel_docked_at)
+            expected_dwell = getattr(
+                sailing, "inbound_vessel_expected_dwell_minutes", None
+            )
+            if docked_mins is not None:
+                dock_time = (
+                    f"{dock_time} ({_fmt_duration(docked_mins)} ago)"
+                    if dock_time
+                    else f"docked {_fmt_duration(docked_mins)}"
+                )
+            if (
+                docked_mins is not None
+                and expected_dwell
+                and docked_mins > expected_dwell + 10
+            ):
+                dock_time += (
+                    f" — longer than a typical turn (~{expected_dwell}m)"
+                    if dock_time
+                    else f"Docked {_fmt_duration(docked_mins)} — longer than a typical turn (~{expected_dwell}m)"
+                )
         else:
             dock_time = info.get("docked_at", "")
             if dock_time and (duration := info.get("docked_duration")):
@@ -127,22 +168,20 @@ def _format_vessel_status(sailing) -> dict:
     if sailing.vessel_at_dock:
         # Vessel is at dock — boarding/unloading
         result = {"vessel_status": "At dock", "vessel_status_key": "at_dock"}
+        expected_dwell = getattr(sailing, "vessel_expected_dwell_minutes", None)
+        if expected_dwell:
+            result["expected_dwell_minutes"] = expected_dwell
         # Use WSDOT eta (precise arrival time) if available,
         # fall back to DB snapshot docked_since (within 30s accuracy)
         dock_time = _observed(sailing.vessel_eta) or _observed(
             sailing.vessel_docked_since
         )
+        minutes_docked = None
         if dock_time:
             result["docked_at"] = fmt_time(dock_time)
-            now = current_time()
-            minutes_docked = int((as_utc(now) - as_utc(dock_time)).total_seconds() / 60)
-            if minutes_docked >= 0:
-                if minutes_docked < 60:
-                    result["docked_duration"] = f"{minutes_docked}m"
-                else:
-                    hours = minutes_docked // 60
-                    mins = minutes_docked % 60
-                    result["docked_duration"] = f"{hours}h {mins}m"
+            minutes_docked = _docked_minutes(dock_time)
+            if minutes_docked is not None:
+                result["docked_duration"] = _fmt_duration(minutes_docked)
         delay = (
             sailing.delay_in_minutes
             if sailing.delay_in_minutes
@@ -150,12 +189,23 @@ def _format_vessel_status(sailing) -> dict:
         )
         if sailing.scheduled_departure:
             result["departure_time_label"] = "Est." if delay else "Scheduled"
+            predicted = None
             if delay:
                 predicted = add_elapsed(
                     sailing.scheduled_departure, timedelta(minutes=delay)
                 )
                 result["predicted_departure"] = fmt_time(predicted)
-                # Check if vessel is overdue (10+ min past predicted departure)
+            # Overdue = docked much longer than a typical turn. The legacy check
+            # (now > predicted + 10m) can never fire while delay tracks elapsed
+            # overdue time, since predicted departure then equals now.
+            if (
+                expected_dwell
+                and minutes_docked is not None
+                and minutes_docked > expected_dwell + 10
+            ):
+                result["overdue"] = True
+                result["minutes_overdue"] = minutes_docked - expected_dwell
+            elif predicted is not None and not expected_dwell:
                 now = current_time()
                 minutes_overdue = int(
                     (as_utc(now) - as_utc(predicted)).total_seconds() / 60

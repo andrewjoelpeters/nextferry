@@ -356,6 +356,10 @@ def _annotate_with_vessel_state(
         )
         if docked_since:
             sailing.vessel_docked_since = docked_since
+    if vessel.at_dock and vessel.route_name:
+        expected = DWELL_MEDIAN_MINUTES.get(vessel.route_name[0])
+        if expected is not None:
+            sailing.vessel_expected_dwell_minutes = round(expected)
     if vessel.delay:
         sailing.vessel_delay_minutes = datetime_to_minutes(vessel.delay)
 
@@ -458,11 +462,19 @@ def get_next_sailings_by_boat(
                             vessel.scheduled_departure
                         )
                         s.inbound_vessel_delay_minutes = vessel_first_delay
+                        if vessel.scheduled_departure:
+                            s.inbound_vessel_docked_since = get_docked_since(
+                                vessel.vessel_id, vessel.scheduled_departure.isoformat()
+                            )
                         # Build an EtaBoundedTrace for the inbound vessel's estimated
                         # arrival (vessel still at dock — no WSDOT ETA yet).
                         route_abbrev = _route_abbrev_for_terminal(
                             vessel.departing_terminal_id
                         )
+                        if route_abbrev and route_abbrev in DWELL_MEDIAN_MINUTES:
+                            s.inbound_vessel_expected_dwell_minutes = round(
+                                DWELL_MEDIAN_MINUTES[route_abbrev]
+                            )
                         crossing = (
                             CROSSING_TIME_MINUTES.get(route_abbrev)
                             if route_abbrev

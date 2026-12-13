@@ -267,6 +267,8 @@ class RouteSailing(BaseModel):
     vessel_docked_since: datetime | None = (
         None  # from DB snapshots, fallback when eta is null
     )
+    vessel_expected_dwell_minutes: int | None = None
+    """Median dock dwell (min) for this route; used to flag unusually long dock stays."""
     # Inbound vessel info (preceding sailing heading toward this departure terminal)
     inbound_vessel_name: str | None = None
     inbound_vessel_at_dock: bool | None = None
@@ -275,6 +277,8 @@ class RouteSailing(BaseModel):
     inbound_vessel_from_terminal: str | None = None
     inbound_vessel_scheduled_departure: datetime | None = None
     inbound_vessel_delay_minutes: int | None = None
+    inbound_vessel_docked_since: datetime | None = None
+    inbound_vessel_expected_dwell_minutes: int | None = None
     # Structured prediction for the inbound vessel's arrival at this terminal
     inbound_prediction_trace: PredictionTrace | None = None
     # WSDOT ETA note: when ETA predicts earlier departure than flat propagation
@@ -312,6 +316,7 @@ class DirectionalSailing(RouteSailing):
                     "vessel_eta",
                     "vessel_delay_minutes",
                     "vessel_docked_since",
+                    "vessel_expected_dwell_minutes",
                     "inbound_vessel_name",
                     "inbound_vessel_at_dock",
                     "inbound_vessel_left_dock",
@@ -319,6 +324,8 @@ class DirectionalSailing(RouteSailing):
                     "inbound_vessel_from_terminal",
                     "inbound_vessel_scheduled_departure",
                     "inbound_vessel_delay_minutes",
+                    "inbound_vessel_docked_since",
+                    "inbound_vessel_expected_dwell_minutes",
                     "inbound_prediction_trace",
                     "wsdot_note",
                 }

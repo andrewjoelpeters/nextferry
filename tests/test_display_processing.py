@@ -502,3 +502,80 @@ class TestBuildInboundDetailLines:
         eta_str = eta_time.strftime("%I:%M %p").lstrip("0")
         assert eta_str in lines[0]["text"]
         assert "Seattle" in lines[0]["text"]
+
+
+class TestDockedDurationNote:
+    """Docked-for-X note + long-dock flag on inbound and own-sailing views."""
+
+    def test_inbound_at_dock_shows_duration(self):
+        from backend.display_processing import _build_inbound_detail_lines
+
+        now = datetime.now(PT)
+        sailing = _make_sailing(60)
+        sailing.inbound_vessel_name = "Spokane"
+        sailing.inbound_vessel_at_dock = True
+        sailing.inbound_vessel_from_terminal = "Edmonds"
+        sailing.inbound_vessel_scheduled_departure = now + timedelta(minutes=5)
+        sailing.inbound_vessel_docked_since = now - timedelta(minutes=12)
+        sailing.inbound_vessel_expected_dwell_minutes = 21
+
+        lines = _build_inbound_detail_lines(sailing, "Kingston", "5:45 PM", False)
+        assert "docked 12m" in lines[0]["text"] or "docked 11m" in lines[0]["text"]
+        # Typical turn: no flag line
+        assert all(line["css_class"] != "overdue-alert" for line in lines)
+
+    def test_inbound_long_dock_flagged(self):
+        """Docked 32m vs typical turn ~16m (sea-bi median) -> overdue-alert line."""
+        from backend.display_processing import _build_inbound_detail_lines
+
+        now = datetime.now(PT)
+        sailing = _make_sailing(60)
+        sailing.inbound_vessel_name = "Wenatchee"
+        sailing.inbound_vessel_at_dock = True
+        sailing.inbound_vessel_from_terminal = "Bainbridge Island"
+        sailing.inbound_vessel_scheduled_departure = now - timedelta(minutes=15)
+        sailing.inbound_vessel_docked_since = now - timedelta(minutes=32)
+        sailing.inbound_vessel_expected_dwell_minutes = 16
+
+        lines = _build_inbound_detail_lines(sailing, "Seattle", "10:45 AM", False)
+        assert len(lines) == 3
+        assert (
+            "31m" in lines[0]["text"]
+            or "32m" in lines[0]["text"]
+            or "33m" in lines[0]["text"]
+        )
+        assert lines[1]["css_class"] == "overdue-alert"
+        assert "typical turn" in lines[1]["text"]
+        assert "~16m" in lines[1]["text"]
+
+    def test_own_sailing_overdue_by_dwell_not_elapsed_delay(self):
+        """At-dock vessel past scheduled departure: delay_in_minutes tracks elapsed
+        time, so predicted departure ~= now and the legacy overdue check can never
+        fire. With an expected dwell, docked 35m vs typical 16m flags overdue."""
+        from backend.display_processing import _format_vessel_status
+
+        now = datetime.now(PT)
+        sailing = _make_sailing(-15, delay=15)
+        sailing.vessel_at_dock = True
+        sailing.vessel_eta = now - timedelta(minutes=35)
+        sailing.vessel_expected_dwell_minutes = 16
+
+        result = _format_vessel_status(sailing)
+        assert result["overdue"] is True
+        assert result["minutes_overdue"] in (18, 19, 20)
+        assert result["expected_dwell_minutes"] == 16
+
+    def test_own_sailing_legacy_overdue_without_expected_dwell(self):
+        """Fallback preserved: without expected dwell, 10+ min past predicted
+        departure still flags overdue with legacy semantics."""
+        from backend.display_processing import _format_vessel_status
+
+        now = datetime.now(PT)
+        sailing = _make_sailing(-30, delay=5)
+        sailing.vessel_at_dock = True
+        sailing.vessel_eta = now - timedelta(minutes=40)
+        sailing.vessel_expected_dwell_minutes = None
+
+        result = _format_vessel_status(sailing)
+        assert result["overdue"] is True
+        assert result["minutes_overdue"] >= 10

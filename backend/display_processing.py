@@ -20,6 +20,23 @@ def _get_route_abbrev(departing_terminal_id: int) -> str:
     return "unknown"
 
 
+def _fmt_duration(minutes: int) -> str:
+    if minutes < 60:
+        return f"{minutes}m"
+    return f"{minutes // 60}h {minutes % 60}m"
+
+
+def _docked_minutes(docked_since) -> int | None:
+    """Minutes between docked_since and now (PT-normalized), or None if unknown."""
+    if not docked_since:
+        return None
+    ds = docked_since
+    if ds.tzinfo is None:
+        ds = ds.replace(tzinfo=ZoneInfo("America/Los_Angeles"))
+    mins = int((current_time() - ds).total_seconds() / 60)
+    return mins if mins >= 0 else None
+
+
 def _build_vessel_detail_lines(
     vessel_info: dict,
     departing_terminal_name: str,
@@ -61,12 +78,24 @@ def _build_vessel_detail_lines(
                         "css_class": "detail-overdue",
                     }
                 )
-            lines.append(
-                {
-                    "text": f"Expected to depart {departing_terminal_name} {minutes_overdue}m ago — status uncertain",
-                    "css_class": "overdue-alert",
-                }
-            )
+            expected_dwell = vessel_info.get("expected_dwell_minutes")
+            if expected_dwell and docked_duration:
+                lines.append(
+                    {
+                        "text": (
+                            f"Docked {docked_duration} — longer than a typical turn "
+                            f"(~{expected_dwell}m); departure may slip"
+                        ),
+                        "css_class": "overdue-alert",
+                    }
+                )
+            else:
+                lines.append(
+                    {
+                        "text": f"Expected to depart {departing_terminal_name} {minutes_overdue}m ago — status uncertain",
+                        "css_class": "overdue-alert",
+                    }
+                )
         else:
             if docked_at:
                 dock_str = f"Docked at {docked_at}"
@@ -131,9 +160,29 @@ def _build_inbound_detail_lines(
                 + timedelta(minutes=delay_mins)
             )
         line1 = f"Currently docked at {from_terminal}"
+        docked_mins = _docked_minutes(
+            getattr(sailing, "inbound_vessel_docked_since", None)
+        )
+        expected_dwell = getattr(sailing, "inbound_vessel_expected_dwell_minutes", None)
+        if docked_mins is not None:
+            line1 += f" (docked {_fmt_duration(docked_mins)})"
         if dep_str:
             line1 += f", expected departure {dep_str}"
         lines.append({"text": line1, "css_class": ""})
+        if (
+            docked_mins is not None
+            and expected_dwell
+            and docked_mins > expected_dwell + 10
+        ):
+            lines.append(
+                {
+                    "text": (
+                        f"Docked {_fmt_duration(docked_mins)} — longer than a typical turn "
+                        f"(~{expected_dwell}m); departure may slip"
+                    ),
+                    "css_class": "overdue-alert",
+                }
+            )
 
         # Line 2: bridge through to the departure the user cares about.
         # inbound_prediction_trace.explanation already encodes "(est.)" vs official
@@ -187,32 +236,41 @@ def _format_vessel_status(sailing) -> dict:
     if sailing.vessel_at_dock:
         # Vessel is at dock — boarding/unloading
         result = {"vessel_status": "At Dock", "vessel_status_key": "at_dock"}
+        expected_dwell = getattr(sailing, "vessel_expected_dwell_minutes", None)
+        if expected_dwell:
+            result["expected_dwell_minutes"] = expected_dwell
         # Use WSDOT eta (precise arrival time) if available,
         # fall back to DB snapshot docked_since (within 30s accuracy)
         dock_time = sailing.vessel_eta or sailing.vessel_docked_since
+        minutes_docked = _docked_minutes(dock_time) if dock_time else None
         if dock_time:
             result["docked_at"] = fmt_time(dock_time)
-            now = current_time()
-            if dock_time.tzinfo is None:
-                dock_time = dock_time.replace(tzinfo=ZoneInfo("America/Los_Angeles"))
-            minutes_docked = int((now - dock_time).total_seconds() / 60)
-            if minutes_docked >= 0:
-                if minutes_docked < 60:
-                    result["docked_duration"] = f"{minutes_docked}m"
-                else:
-                    hours = minutes_docked // 60
-                    mins = minutes_docked % 60
-                    result["docked_duration"] = f"{hours}h {mins}m"
+            if minutes_docked is not None:
+                result["docked_duration"] = _fmt_duration(minutes_docked)
         delay = (
             sailing.delay_in_minutes
             if sailing.delay_in_minutes
             else sailing.vessel_delay_minutes
         )
         if sailing.scheduled_departure:
+            predicted = None
             if delay:
                 predicted = sailing.scheduled_departure + timedelta(minutes=delay)
                 result["predicted_departure"] = fmt_time(predicted)
-                # Check if vessel is overdue (10+ min past predicted departure)
+            else:
+                # No delay info — show scheduled departure as expected time
+                result["predicted_departure"] = fmt_time(sailing.scheduled_departure)
+            # Overdue = docked much longer than a typical turn. The legacy check
+            # (now > predicted departure + 10m) can never fire while delay tracks
+            # elapsed overdue time, since predicted departure then equals now.
+            if (
+                expected_dwell
+                and minutes_docked is not None
+                and minutes_docked > expected_dwell + 10
+            ):
+                result["overdue"] = True
+                result["minutes_overdue"] = minutes_docked - expected_dwell
+            elif predicted is not None and not expected_dwell:
                 now = current_time()
                 if predicted.tzinfo is None:
                     predicted = predicted.replace(
@@ -222,9 +280,6 @@ def _format_vessel_status(sailing) -> dict:
                 if minutes_overdue >= 10:
                     result["overdue"] = True
                     result["minutes_overdue"] = minutes_overdue
-            else:
-                # No delay info — show scheduled departure as expected time
-                result["predicted_departure"] = fmt_time(sailing.scheduled_departure)
         return result
     else:
         # Vessel is en route — crossing toward this terminal

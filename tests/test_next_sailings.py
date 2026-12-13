@@ -2,6 +2,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from backend.next_sailings import (
+    _apply_chain_dwell_floor,
     get_directional_schedules,
     get_next_sailings_by_boat,
     get_route_schedule_by_boat,
@@ -635,3 +636,116 @@ class TestEtaBoundedTraces:
         assert bi.inbound_prediction_trace.arrival_source == "estimated_crossing"
         assert bi.inbound_prediction_trace.arriving_terminal_name == "Bainbridge Island"
         assert "(est.)" in bi.inbound_prediction_trace.explanation
+
+
+class TestChainDwellFloor:
+    """Gated dwell-chain floor: only while the previous sailing is still docked."""
+
+    def _sailing(self, sched, delay):
+        s = DirectionalSailing(
+            departing_terminal_id=8,
+            arriving_terminal_id=12,
+            departing_terminal_name="Edmonds",
+            arriving_terminal_name="Kingston",
+            scheduled_departure=sched,
+            vessel_name="Spokane",
+            vessel_position_num=1,
+        )
+        s.delay_in_minutes = delay
+        return s
+
+    def test_worked_example_spokane_dec7(self):
+        """MV Spokane, Dec 7 2026: docked Edmonds 16:04 for the 15:55 sailing,
+        still there at 16:10. Flat said 15m for the 16:40 sailing; actual was 30m.
+        Chain: dep0 = max(15:55, 16:04+20.6m, 16:10) = 16:24.6;
+        dep1 = max(16:40, 16:24.6+25m crossing+20.6m dwell) = 17:10.2 -> delay 30m."""
+        sched0 = datetime(2026, 12, 7, 15, 55, tzinfo=PT)
+        sched1 = datetime(2026, 12, 7, 16, 40, tzinfo=PT)
+        docked = datetime(2026, 12, 7, 16, 4, tzinfo=PT)
+        now = datetime(2026, 12, 7, 16, 10, tzinfo=PT)
+        vessel = _make_vessel(at_dock=True, scheduled_departure=sched0, route="ed-king")
+        vessel.scheduled_departure = sched0
+        sailings = [self._sailing(sched0, 15), self._sailing(sched1, 15)]
+        _apply_chain_dwell_floor(sailings, vessel, "ed-king", docked, now=now)
+        assert sailings[0].delay_in_minutes == 30
+        assert sailings[1].delay_in_minutes == 30
+
+    def test_en_route_vessel_untouched(self):
+        """Gate: en-route vessels keep flat propagation."""
+        sched0 = datetime(2026, 12, 7, 15, 55, tzinfo=PT)
+        sched1 = datetime(2026, 12, 7, 16, 40, tzinfo=PT)
+        vessel = _make_vessel(
+            at_dock=False, scheduled_departure=sched0, route="ed-king"
+        )
+        vessel.scheduled_departure = sched0
+        sailings = [self._sailing(sched0, 15), self._sailing(sched1, 15)]
+        _apply_chain_dwell_floor(
+            sailings, vessel, "ed-king", sched0, now=sched0 + timedelta(minutes=15)
+        )
+        assert [s.delay_in_minutes for s in sailings] == [15, 15]
+
+    def test_chain_below_flat_unchanged(self):
+        """Floor only raises: a chain estimate below flat leaves flat in place."""
+        sched0 = datetime(2026, 12, 7, 15, 55, tzinfo=PT)
+        sched1 = datetime(2026, 12, 7, 16, 40, tzinfo=PT)
+        vessel = _make_vessel(at_dock=True, scheduled_departure=sched0, route="ed-king")
+        vessel.scheduled_departure = sched0
+        # Docked 30m before schedule: dep0 = sched0 (dwell fits in slack) -> chain 0 < flat 5
+        sailings = [self._sailing(sched0, 5), self._sailing(sched1, 5)]
+        _apply_chain_dwell_floor(
+            sailings,
+            vessel,
+            "ed-king",
+            sched0 - timedelta(minutes=30),
+            now=sched0 - timedelta(minutes=20),
+        )
+        assert [s.delay_in_minutes for s in sailings] == [5, 5]
+
+    def test_unknown_route_and_missing_docked_since_noop(self):
+        sched0 = datetime(2026, 12, 7, 15, 55, tzinfo=PT)
+        vessel = _make_vessel(at_dock=True, scheduled_departure=sched0, route="ed-king")
+        vessel.scheduled_departure = sched0
+        sailings = [self._sailing(sched0, 15)]
+        _apply_chain_dwell_floor(sailings, vessel, "unknown", sched0, now=sched0)
+        _apply_chain_dwell_floor(sailings, vessel, "ed-king", None, now=sched0)
+        assert sailings[0].delay_in_minutes == 15
+
+    def test_integration_raises_next_sailing_delay(self, monkeypatch):
+        """Through get_next_sailings_by_boat: at-dock vessel with elapsed delay 15m
+        gets its next sailing floored to the chain estimate (~30m)."""
+        now = _now().replace(second=0, microsecond=0)
+        sched0 = now - timedelta(minutes=15)
+        docked = sched0 + timedelta(minutes=9)
+        vessel = _make_vessel(at_dock=True, scheduled_departure=sched0, route="ed-king")
+        vessel.delay = timedelta(minutes=15)
+        parsed0 = vessel.scheduled_departure
+        sailings = {
+            1: [
+                DirectionalSailing(
+                    departing_terminal_id=8,
+                    arriving_terminal_id=12,
+                    departing_terminal_name="Edmonds",
+                    arriving_terminal_name="Kingston",
+                    scheduled_departure=parsed0,
+                    vessel_name="Walla Walla",
+                    vessel_position_num=1,
+                ),
+                DirectionalSailing(
+                    departing_terminal_id=12,
+                    arriving_terminal_id=8,
+                    departing_terminal_name="Kingston",
+                    arriving_terminal_name="Edmonds",
+                    scheduled_departure=parsed0 + timedelta(minutes=45),
+                    vessel_name="Walla Walla",
+                    vessel_position_num=1,
+                ),
+            ]
+        }
+        monkeypatch.setattr(
+            "backend.next_sailings.get_docked_since", lambda vid, sched: docked
+        )
+        monkeypatch.setattr("backend.next_sailings.current_time", lambda: now)
+        result = get_next_sailings_by_boat(sailings, [vessel])
+        by_sched = {s.scheduled_departure: s for s in result[1]}
+        assert by_sched[parsed0].delay_in_minutes == 30
+        assert by_sched[parsed0 + timedelta(minutes=45)].delay_in_minutes == 30

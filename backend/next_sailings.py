@@ -147,6 +147,10 @@ _TURNAROUND_FLOOR = {"sea-bi": 9.3, "ed-king": 14.8}  # p10: fastest 10%
 _TURNAROUND_CEILING = {"sea-bi": 22.0, "ed-king": 26.0}  # p75
 _CEILING_THRESHOLD = 4  # boats recover from ≤4 min delays
 
+# Median dock dwell (min) by route: clean daytime sailings, Nov 22-Dec 2 2026
+# (n=938 from sailing_events + vessel_snapshots). Used by the chain floor below.
+DWELL_MEDIAN_MINUTES = {"sea-bi": 16.4, "ed-king": 20.6}
+
 
 def predict_eta_bounded_delay(
     current_delay_minutes: float,
@@ -221,6 +225,56 @@ def propigate_delays(
             delay_minutes=delay_minutes,
         )
 
+    return sailings
+
+
+def _apply_chain_dwell_floor(sailings, vessel, route_abbrev, docked_since, now=None):
+    """Raise delays via a dwell-chain floor, only while the vessel is still docked.
+
+    Flat propagation copies the vessel's *elapsed* overdue minutes while its current
+    sailing has not departed yet, understating its final delay (the delay is still
+    growing). In that state only, simulate the remaining chain:
+
+        pred_dep(current) = max(scheduled, docked_since + median_dwell, now)
+        pred_dep(next)    = max(scheduled, pred_dep(current) + crossing + median_dwell)
+
+    and take the delay as a floor over flat propagation for the first two sailings.
+    En-route vessels are untouched: their flat delay already encodes the actual
+    crossing, and backtests show ETA+median-dwell chaining is worse there.
+    """
+    if not sailings or vessel is None or not vessel.at_dock:
+        return sailings
+    dwell = DWELL_MEDIAN_MINUTES.get(route_abbrev)
+    crossing = CROSSING_TIME_MINUTES.get(route_abbrev)
+    if dwell is None or crossing is None or docked_since is None:
+        return sailings
+    if not vessel.scheduled_departure or not sailings[0].scheduled_departure:
+        return sailings
+    if sailings[0].scheduled_departure != vessel.scheduled_departure:
+        return sailings
+    if docked_since.tzinfo is None:
+        docked_since = docked_since.replace(tzinfo=ZoneInfo("America/Los_Angeles"))
+    now = now or current_time()
+    pred_dep = max(
+        vessel.scheduled_departure, docked_since + timedelta(minutes=dwell), now
+    )
+    for i, sailing in enumerate(sailings[:2]):
+        if not sailing.scheduled_departure or sailing.departed:
+            break
+        if i > 0:
+            pred_dep = max(
+                sailing.scheduled_departure,
+                pred_dep + timedelta(minutes=crossing + dwell),
+            )
+        chain_delay = round(
+            (pred_dep - sailing.scheduled_departure).total_seconds() / 60
+        )
+        if sailing.delay_in_minutes is None or chain_delay > sailing.delay_in_minutes:
+            sailing.delay_in_minutes = chain_delay
+            if sailing.prediction_trace is not None:
+                sailing.prediction_trace.delay_minutes = chain_delay
+                sailing.prediction_trace.current_delay_minutes = chain_delay
+                sailing.prediction_trace.predicted_departure = pred_dep
     return sailings
 
 
@@ -329,6 +383,18 @@ def get_next_sailings_by_boat(
             vessel_name=vessel.vessel_name if vessel else None,
             reason="at_dock_delay" if vessel and vessel.at_dock else "en_route_delay",
         )
+
+        # Step 1b: while the vessel is still docked for its current sailing, its
+        # flat delay is only the elapsed overdue time and understates the final
+        # delay. Floor the first two sailings with a dwell-chain estimate.
+        if vessel and vessel.at_dock and vessel.scheduled_departure:
+            route_abbrev = vessel.route_name[0] if vessel.route_name else None
+            docked_since = get_docked_since(
+                vessel.vessel_id, vessel.scheduled_departure.isoformat()
+            )
+            next_sailings = _apply_chain_dwell_floor(
+                next_sailings, vessel, route_abbrev, docked_since
+            )
 
         # Annotate first sailing with live vessel state
         if next_sailings and vessel:

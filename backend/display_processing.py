@@ -26,6 +26,17 @@ def _fmt_duration(minutes: int) -> str:
     return f"{minutes // 60}h {minutes % 60}m"
 
 
+def _fmt_confidence_range(low, high) -> str | None:
+    """'earliest 3:50 PM – latest 4:20 PM' for optional confidence display."""
+    if not low or not high:
+        return None
+
+    def fmt(dt):
+        return dt.strftime("%I:%M %p").lstrip("0")
+
+    return f"earliest {fmt(low)} – latest {fmt(high)}"
+
+
 def _docked_minutes(docked_since) -> int | None:
     """Minutes between docked_since and now (PT-normalized), or None if unknown."""
     if not docked_since:
@@ -77,6 +88,14 @@ def _build_vessel_detail_lines(
                         "text": f"Predicted departure from {departing_terminal_name} at {predicted_departure}",
                         "css_class": "detail-overdue",
                     }
+                )
+            conf_range = _fmt_confidence_range(
+                vessel_info.get("departure_confidence_low_dt"),
+                vessel_info.get("departure_confidence_high_dt"),
+            )
+            if conf_range:
+                lines.append(
+                    {"text": f"Typical departure range: {conf_range}", "css_class": ""}
                 )
             expected_dwell = vessel_info.get("expected_dwell_minutes")
             if expected_dwell and docked_duration:
@@ -183,6 +202,14 @@ def _build_inbound_detail_lines(
                     "css_class": "overdue-alert",
                 }
             )
+        conf_range = _fmt_confidence_range(
+            getattr(sailing, "inbound_departure_confidence_low", None),
+            getattr(sailing, "inbound_departure_confidence_high", None),
+        )
+        if conf_range:
+            lines.append(
+                {"text": f"Typical departure range: {conf_range}", "css_class": ""}
+            )
 
         # Line 2: bridge through to the departure the user cares about.
         # inbound_prediction_trace.explanation already encodes "(est.)" vs official
@@ -239,6 +266,12 @@ def _format_vessel_status(sailing) -> dict:
         expected_dwell = getattr(sailing, "vessel_expected_dwell_minutes", None)
         if expected_dwell:
             result["expected_dwell_minutes"] = expected_dwell
+        conf_low = getattr(sailing, "departure_confidence_low", None)
+        conf_high = getattr(sailing, "departure_confidence_high", None)
+        if conf_low:
+            result["departure_confidence_low_dt"] = conf_low
+        if conf_high:
+            result["departure_confidence_high_dt"] = conf_high
         # Use WSDOT eta (precise arrival time) if available,
         # fall back to DB snapshot docked_since (within 30s accuracy)
         dock_time = sailing.vessel_eta or sailing.vessel_docked_since
@@ -494,6 +527,10 @@ def process_routes_for_display(
                         else ""
                     ),
                     "fill_risk": fill_risk,
+                    "departure_confidence": _fmt_confidence_range(
+                        getattr(sailing, "departure_confidence_low", None),
+                        getattr(sailing, "departure_confidence_high", None),
+                    ),
                     "prediction_trace": (
                         sailing.prediction_trace.model_dump()
                         if sailing.prediction_trace

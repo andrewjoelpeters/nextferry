@@ -749,3 +749,41 @@ class TestChainDwellFloor:
         by_sched = {s.scheduled_departure: s for s in result[1]}
         assert by_sched[parsed0].delay_in_minutes == 30
         assert by_sched[parsed0 + timedelta(minutes=45)].delay_in_minutes == 30
+
+    def test_confidence_band_set_and_ordered(self):
+        """p10/p50/p90 band is stored alongside the single p50 departure."""
+        sched0 = datetime(2026, 12, 7, 15, 55, tzinfo=PT)
+        sched1 = datetime(2026, 12, 7, 16, 40, tzinfo=PT)
+        docked = datetime(2026, 12, 7, 16, 4, tzinfo=PT)
+        now = datetime(2026, 12, 7, 16, 10, tzinfo=PT)
+        vessel = _make_vessel(at_dock=True, scheduled_departure=sched0, route="ed-king")
+        vessel.scheduled_departure = sched0
+        sailings = [self._sailing(sched0, 15), self._sailing(sched1, 15)]
+        _apply_chain_dwell_floor(sailings, vessel, "ed-king", docked, now=now)
+        for s in sailings:
+            assert s.departure_confidence_low is not None
+            assert s.departure_confidence_high is not None
+            assert s.departure_confidence_low <= s.departure_confidence_high
+            # band brackets (or touches) the single predicted departure
+            pred = s.scheduled_departure + timedelta(minutes=s.delay_in_minutes)
+            assert s.departure_confidence_low <= pred <= s.departure_confidence_high
+
+    def test_dwell_quantiles_override_constants(self):
+        """Model quantiles replace route constants for the chain estimate."""
+        sched0 = datetime(2026, 12, 7, 15, 55, tzinfo=PT)
+        sched1 = datetime(2026, 12, 7, 16, 40, tzinfo=PT)
+        vessel = _make_vessel(at_dock=True, scheduled_departure=sched0, route="ed-king")
+        vessel.scheduled_departure = sched0
+        sailings = [self._sailing(sched0, 0), self._sailing(sched1, 0)]
+        _apply_chain_dwell_floor(
+            sailings,
+            vessel,
+            "ed-king",
+            sched0,
+            now=sched0 + timedelta(minutes=10),
+            dwell_quantiles={"p10": 10.0, "p50": 30.0, "p90": 40.0},
+        )
+        # dep0 = max(sched0, sched0+30m, now+10m) = sched0+30m -> delay 30
+        assert sailings[0].delay_in_minutes == 30
+        # dep1 = max(sched1, dep0+25m+30m) = sched0+85m -> delay vs sched1(+45m) = 40
+        assert sailings[1].delay_in_minutes == 40

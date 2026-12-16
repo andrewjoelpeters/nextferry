@@ -671,6 +671,16 @@ class TestEtaBoundedTraces:
         assert bi.inbound_prediction_trace.source == "eta_bounded"
         assert bi.inbound_prediction_trace.arrival_source == "estimated_crossing"
         assert bi.inbound_prediction_trace.arriving_terminal_name == "Bainbridge Island"
+        assert bi.inbound_prediction_trace.predicted_departure == bi_sched
+        assert bi.inbound_prediction_trace.delay_minutes == 0
+        earliest = bi.inbound_prediction_trace.predicted_arrival
+        tight_slot = bi_sailing.model_copy(update={"scheduled_departure": earliest})
+        [tight] = self._future_trips(vessel, tight_slot)
+        assert tight.delay_in_minutes == 10
+        assert (
+            tight.inbound_prediction_trace.predicted_departure
+            == earliest + timedelta(minutes=10)
+        )
         assert "Est." in bi.inbound_prediction_trace.explanation
 
 

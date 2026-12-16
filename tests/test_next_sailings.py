@@ -786,7 +786,12 @@ class TestChainDwellFloor:
         # chain: dep0 = max(sched0, docked+16.4m, now) ~= sched0+25m -> delay 25
         assert by_sched[vessel.scheduled_departure].delay_in_minutes == 25
         # dep1 = max(sched1, dep0+35m crossing+16.4m dwell) -> delay ~28-30
-        assert by_sched[vessel.scheduled_departure + timedelta(minutes=45)].delay_in_minutes >= 28
+        assert (
+            by_sched[
+                vessel.scheduled_departure + timedelta(minutes=45)
+            ].delay_in_minutes
+            >= 28
+        )
 
 
 def test_late_boat_recovers_across_linked_turns_and_midnight(monkeypatch):

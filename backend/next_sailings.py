@@ -7,7 +7,8 @@ from typing import Literal
 
 from backend.config import CROSSING_TIME_MINUTES, ROUTES
 
-from .database import get_docked_since
+from .database import get_docked_since, get_previous_sailing_fullness
+from .dwell_predictor import dwell_predictor
 from .inbound_position import arrival_ceiling
 from .replay import PT, current_time
 from .serializers import (
@@ -204,6 +205,10 @@ def _inbound_eta_fallback(reported, left, now, route):
 # Median dock dwell (min) by route: clean daytime sailings, Nov 22-Dec 2 2026
 # (n=938 from sailing_events + vessel_snapshots). Used by the chain floor below.
 DWELL_MEDIAN_MINUTES = {"sea-bi": 16.4, "ed-king": 20.6}
+# Fallback dwell quantiles (min) when the trained dwell model is unavailable.
+# p10 reuses the turnaround floors above; p90 from the same Nov 22-Dec 2 sample.
+DWELL_P10_MINUTES = dict(_TURNAROUND_FLOOR)
+DWELL_P90_MINUTES = {"sea-bi": 23.9, "ed-king": 27.6}
 
 
 def predict_eta_bounded_delay(
@@ -309,7 +314,9 @@ def propigate_delays(
     return sailings
 
 
-def _apply_chain_dwell_floor(sailings, vessel, route_abbrev, docked_since, now=None):
+def _apply_chain_dwell_floor(
+    sailings, vessel, route_abbrev, docked_since, now=None, dwell_quantiles=None
+):
     """Raise delays via a dwell-chain floor, only while the vessel is still docked.
 
     Flat propagation copies the vessel's *elapsed* overdue minutes while its current
@@ -326,8 +333,20 @@ def _apply_chain_dwell_floor(sailings, vessel, route_abbrev, docked_since, now=N
     if not sailings or vessel is None or not vessel.at_dock:
         return sailings
     dwell = DWELL_MEDIAN_MINUTES.get(route_abbrev)
+    dwell_p10 = DWELL_P10_MINUTES.get(route_abbrev)
+    dwell_p90 = DWELL_P90_MINUTES.get(route_abbrev)
+    if dwell_quantiles:
+        dwell = dwell_quantiles.get("p50", dwell)
+        dwell_p10 = dwell_quantiles.get("p10", dwell_p10)
+        dwell_p90 = dwell_quantiles.get("p90", dwell_p90)
     crossing = CROSSING_TIME_MINUTES.get(route_abbrev)
-    if dwell is None or crossing is None or docked_since is None:
+    if (
+        dwell is None
+        or dwell_p10 is None
+        or dwell_p90 is None
+        or crossing is None
+        or docked_since is None
+    ):
         return sailings
     if not vessel.scheduled_departure or not sailings[0].scheduled_departure:
         return sailings
@@ -339,6 +358,14 @@ def _apply_chain_dwell_floor(sailings, vessel, route_abbrev, docked_since, now=N
     pred_dep = max(
         vessel.scheduled_departure, docked_since + timedelta(minutes=dwell), now
     )
+    conf_low = max(
+        vessel.scheduled_departure, docked_since + timedelta(minutes=dwell_p10), now
+    )
+    conf_high = max(
+        vessel.scheduled_departure,
+        docked_since + timedelta(minutes=dwell_p90),
+        pred_dep,
+    )
     for i, sailing in enumerate(sailings[:2]):
         if not sailing.scheduled_departure or sailing.departed:
             break
@@ -347,9 +374,22 @@ def _apply_chain_dwell_floor(sailings, vessel, route_abbrev, docked_since, now=N
                 sailing.scheduled_departure,
                 pred_dep + timedelta(minutes=crossing + dwell),
             )
+            conf_low = max(
+                sailing.scheduled_departure,
+                conf_low + timedelta(minutes=crossing + dwell_p10),
+            )
+            conf_high = max(
+                sailing.scheduled_departure,
+                conf_high + timedelta(minutes=crossing + dwell_p90),
+                pred_dep,
+            )
         chain_delay = round(
             (pred_dep - sailing.scheduled_departure).total_seconds() / 60
         )
+        # The single headline departure stays the p50-based chain estimate; the
+        # p10/p90 band is stored alongside for optional display only.
+        sailing.departure_confidence_low = conf_low
+        sailing.departure_confidence_high = conf_high
         if sailing.delay_in_minutes is None or chain_delay > sailing.delay_in_minutes:
             sailing.delay_in_minutes = chain_delay
             if sailing.prediction_trace is not None:
@@ -401,6 +441,12 @@ def _predict_return(
                 following.inbound_vessel_expected_dwell_minutes = round(
                     DWELL_MEDIAN_MINUTES[route]
                 )
+            following.inbound_departure_confidence_low = getattr(
+                previous, "departure_confidence_low", None
+            )
+            following.inbound_departure_confidence_high = getattr(
+                previous, "departure_confidence_high", None
+            )
         else:
             following.inbound_vessel_left_dock = previous.vessel_left_dock
             if (
@@ -603,8 +649,34 @@ def get_next_sailings_by_boat(
             docked_since = get_docked_since(
                 vessel.vessel_id, vessel.scheduled_departure.isoformat()
             )
+            if route_abbrev:
+                try:
+                    inbound_fullness = get_previous_sailing_fullness(
+                        vessel.departing_terminal_id,
+                        vessel.scheduled_departure.isoformat(),
+                    )
+                except Exception:
+                    inbound_fullness = None
+                try:
+                    dwell_quantiles = dwell_predictor.predict(
+                        sailing_departure=vessel.scheduled_departure,
+                        departing_terminal_id=vessel.departing_terminal_id,
+                        arriving_terminal_id=vessel.arriving_terminal_id,
+                        route_abbrev=route_abbrev,
+                        inbound_fullness=inbound_fullness,
+                    )
+                except Exception:
+                    dwell_quantiles = None
+                if dwell_quantiles:
+                    # Keep the module-level expected dwell (used for the long-dock
+                    # flag) in sync with the trained p50 for this route.
+                    DWELL_MEDIAN_MINUTES[route_abbrev] = dwell_quantiles["p50"]
             next_sailings = _apply_chain_dwell_floor(
-                next_sailings, vessel, route_abbrev, docked_since
+                next_sailings,
+                vessel,
+                route_abbrev,
+                docked_since,
+                dwell_quantiles=dwell_quantiles,
             )
 
         # Populate debug predictions from sailing traces for this vessel

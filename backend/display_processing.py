@@ -34,6 +34,17 @@ def _fmt_duration(minutes: int) -> str:
     return f"{minutes // 60}h {minutes % 60}m"
 
 
+def _fmt_confidence_range(low, high) -> str | None:
+    """'earliest 3:50 PM – latest 4:20 PM' for optional confidence display."""
+    if not low or not high:
+        return None
+
+    def fmt(dt):
+        return dt.strftime("%I:%M %p").lstrip("0")
+
+    return f"earliest {fmt(low)} – latest {fmt(high)}"
+
+
 def _docked_minutes(docked_since) -> int | None:
     """Minutes between docked_since and now, or None if unknown/future."""
     docked = _observed(docked_since) if not isinstance(docked_since, str) else None
@@ -88,6 +99,14 @@ def _sailing_events(sailing, schedule, info, departure) -> list[SailingEvent]:
                     f" — longer than a typical turn (~{expected_dwell}m)"
                     if dock_time
                     else f"Docked {_fmt_duration(docked_mins)} — longer than a typical turn (~{expected_dwell}m)"
+                )
+            conf_range = _fmt_confidence_range(
+                getattr(sailing, "inbound_departure_confidence_low", None),
+                getattr(sailing, "inbound_departure_confidence_high", None),
+            )
+            if conf_range:
+                dock_time += (
+                    f" · typical range {conf_range}" if dock_time else conf_range
                 )
         else:
             dock_time = info.get("docked_at", "")
@@ -171,6 +190,12 @@ def _format_vessel_status(sailing) -> dict:
         expected_dwell = getattr(sailing, "vessel_expected_dwell_minutes", None)
         if expected_dwell:
             result["expected_dwell_minutes"] = expected_dwell
+        conf_low = getattr(sailing, "departure_confidence_low", None)
+        conf_high = getattr(sailing, "departure_confidence_high", None)
+        if conf_low:
+            result["departure_confidence_low_dt"] = conf_low
+        if conf_high:
+            result["departure_confidence_high_dt"] = conf_high
         # Use WSDOT eta (precise arrival time) if available,
         # fall back to DB snapshot docked_since (within 30s accuracy)
         dock_time = _observed(sailing.vessel_eta) or _observed(

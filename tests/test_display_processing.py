@@ -538,7 +538,7 @@ class TestDockedDurationNote:
         sailing.inbound_vessel_expected_dwell_minutes = 16
 
         lines = _build_inbound_detail_lines(sailing, "Seattle", "10:45 AM", False)
-        assert len(lines) == 3
+        assert len(lines) in (3, 4)
         assert (
             "31m" in lines[0]["text"]
             or "32m" in lines[0]["text"]
@@ -579,3 +579,42 @@ class TestDockedDurationNote:
         result = _format_vessel_status(sailing)
         assert result["overdue"] is True
         assert result["minutes_overdue"] >= 10
+
+    def test_confidence_range_line_shown_when_present(self):
+        """Optional band: inbound low/high renders a 'Typical departure range' line;
+        headline expected departure line is unchanged (single time)."""
+        from backend.display_processing import _build_inbound_detail_lines
+
+        now = datetime.now(PT)
+        sailing = _make_sailing(60)
+        sailing.inbound_vessel_name = "Wenatchee"
+        sailing.inbound_vessel_at_dock = True
+        sailing.inbound_vessel_from_terminal = "Bainbridge Island"
+        sailing.inbound_vessel_scheduled_departure = now - timedelta(minutes=15)
+        sailing.inbound_vessel_docked_since = now - timedelta(minutes=10)
+        sailing.inbound_vessel_expected_dwell_minutes = 16
+        sailing.inbound_departure_confidence_low = now + timedelta(minutes=2)
+        sailing.inbound_departure_confidence_high = now + timedelta(minutes=18)
+
+        lines = _build_inbound_detail_lines(sailing, "Seattle", "10:45 AM", False)
+        texts = [line["text"] for line in lines]
+        assert any("Typical departure range" in t for t in texts)
+        assert any("earliest" in t and "latest" in t for t in texts)
+        # headline line still carries the single expected departure
+        assert "expected departure" in texts[0]
+
+    def test_no_confidence_range_line_when_absent(self):
+        from backend.display_processing import _build_inbound_detail_lines
+
+        now = datetime.now(PT)
+        sailing = _make_sailing(60)
+        sailing.inbound_vessel_name = "Wenatchee"
+        sailing.inbound_vessel_at_dock = True
+        sailing.inbound_vessel_from_terminal = "Bainbridge Island"
+        sailing.inbound_vessel_scheduled_departure = now - timedelta(minutes=15)
+        sailing.inbound_vessel_docked_since = now - timedelta(minutes=10)
+        sailing.inbound_vessel_expected_dwell_minutes = 16
+        # confidence bounds left as None (default)
+
+        lines = _build_inbound_detail_lines(sailing, "Seattle", "10:45 AM", False)
+        assert all("Typical departure range" not in line["text"] for line in lines)

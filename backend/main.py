@@ -11,21 +11,23 @@ from typing import Any
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
-from fastapi import FastAPI, Form, Request
+from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from .data_collector import collect_data
 from .database import (
-    get_docked_since,
+    get_connection,
     get_metrics_data,
     get_sailing_event_count,
     get_snapshot_count,
     init_db,
 )
 from .display_processing import process_routes_for_display
+from .drive_on import build_outlook
 from .fill_predictor import fill_predictor
+from .live_data import build_ferry_data
 from .metrics import track_request
 from .next_sailings import (
     CACHED_DELAYS,
@@ -33,15 +35,38 @@ from .next_sailings import (
     get_next_sailings,
     get_vessels_with_delays,
 )
+from .refresh_watchdog import refresh_watchdog
 from .replay import activate_replay, current_time, get_replay_time
-from .sailing_space import get_sailing_space_lookup
-from .utils import datetime_to_minutes
+from .sailing_space import build_sailing_space_lookup
+from .wsdot_client import get_sailing_space
 
 logger = logging.getLogger(__name__)
 GITHUB_NEW_ISSUE_URL = "https://github.com/andrewjoelpeters/nextferry/issues/new"
 
 # Global caches - shared by all users
 _sailings_cache: dict[str, Any] | None = None
+
+
+def _build_sailings_cache() -> dict[str, Any]:
+    routes = get_next_sailings()
+    try:
+        terminals = get_sailing_space()
+    except Exception as exc:
+        logger.warning("Failed to fetch sailing space: %s", exc)
+        terminals = []
+    now = current_time()
+    stamp = int(now.timestamp())
+    with contextlib.closing(get_connection()) as conn:
+        rows = build_outlook(conn, routes, terminals, stamp)
+    return {
+        "routes": process_routes_for_display(
+            routes, build_sailing_space_lookup(terminals), rows
+        ),
+        "last_updated": now.strftime("%I:%M:%S %p").lstrip("0"),
+        "cached_at": now,
+        "snapshot_time": stamp,
+        "poll_seconds": 30,
+    }
 
 
 async def update_sailings_cache():
@@ -52,19 +77,9 @@ async def update_sailings_cache():
         try:
             logger.info("Updating shared sailings cache")
 
-            def _build_cache():
-                routes_data = get_next_sailings()
-                space_lookup = get_sailing_space_lookup()
-                return process_routes_for_display(routes_data, space_lookup)
-
-            processed_routes = await asyncio.to_thread(_build_cache)
-
-            _sailings_cache = {
-                "routes": processed_routes,
-                "last_updated": current_time().strftime("%I:%M:%S %p").lstrip("0"),
-                "cached_at": current_time(),
-            }
-            logger.info(f"Cache updated with {len(processed_routes)} routes")
+            with refresh_watchdog("Railway board refresh"):
+                _sailings_cache = await asyncio.to_thread(_build_sailings_cache)
+            logger.info("Cache updated with %d routes", len(_sailings_cache["routes"]))
 
         except Exception as e:
             logger.error(f"Error updating sailings cache: {e}")
@@ -179,7 +194,7 @@ templates = Jinja2Templates(directory="templates")
 def _compute_asset_version() -> str:
     """Hash local static assets to produce a short cache-busting token."""
     h = hashlib.md5()
-    for name in sorted(["style.css", "alerts.js"]):
+    for name in sorted(["style.css", "alerts.js", "space-history.js"]):
         p = Path("static") / name
         if p.exists():
             h.update(p.read_bytes())
@@ -372,10 +387,52 @@ async def service_worker():
     )
 
 
+def collector_output():
+    return Path(os.getenv("NEXTFERRY_LIVE_DIR", "live"))
+
+
+@app.get("/drive-on", response_class=HTMLResponse)
+async def drive_on_page(request: Request):
+    return templates.TemplateResponse(
+        "index.html",
+        {"request": request, "view": "timetable", "drive_on_enabled": True},
+    )
+
+
+@app.get("/map", response_class=HTMLResponse)
+async def map_page(request: Request):
+    return templates.TemplateResponse(
+        "index.html",
+        {
+            "request": request,
+            "view": "map",
+            "drive_on_enabled": (collector_output() / "outlook.json").is_file(),
+        },
+    )
+
+
+@app.get("/live/{artifact}")
+async def drive_on_data(artifact: str):
+    if artifact not in {"outlook.json", "timetable.json"}:
+        raise HTTPException(404)
+    path = collector_output() / artifact
+    if not path.is_file():
+        raise HTTPException(503, "Collector snapshot unavailable")
+    return FileResponse(
+        path, media_type="application/json", headers={"Cache-Control": "no-cache"}
+    )
+
+
 @app.get("/", response_class=HTMLResponse)
 async def home(request: Request):
     """Serve the main page"""
-    return templates.TemplateResponse("index.html", {"request": request})
+    return templates.TemplateResponse(
+        "index.html",
+        {
+            "request": request,
+            "drive_on_enabled": (collector_output() / "outlook.json").is_file(),
+        },
+    )
 
 
 @app.get("/next-sailings", response_class=HTMLResponse)
@@ -383,32 +440,25 @@ async def get_next_sailings_html(request: Request):
     """Return cached sailings data - same for all users"""
     logger.info("Serving shared sailings cache")
 
-    # If cache isn't ready yet (app just started), do one sync fetch
-    if _sailings_cache is None:
-        logger.info("Cache not ready, doing initial fetch")
-        try:
-            routes_data = get_next_sailings()
-            processed_routes = process_routes_for_display(routes_data)
-            return templates.TemplateResponse(
-                "next_sailings_fragment.html",
-                {
-                    "request": request,
-                    "routes": processed_routes,
-                    "last_updated": current_time().strftime("%I:%M:%S %p").lstrip("0"),
-                },
-            )
-        except Exception as e:
-            return templates.TemplateResponse(
-                "error_fragment.html", {"request": request, "error": str(e)}
-            )
+    try:
+        cache = (
+            _sailings_cache
+            if _sailings_cache is not None
+            else await asyncio.to_thread(_build_sailings_cache)
+        )
+    except Exception as exc:
+        return templates.TemplateResponse(
+            "error_fragment.html", {"request": request, "error": str(exc)}
+        )
 
-    # Serve from shared cache
+    replay_time = get_replay_time()
     return templates.TemplateResponse(
         "next_sailings_fragment.html",
         {
+            **cache,
             "request": request,
-            "routes": _sailings_cache["routes"],
-            "last_updated": _sailings_cache["last_updated"],
+            "replay_now": int(replay_time.timestamp()) if replay_time else None,
+            "drive_on_enabled": (collector_output() / "outlook.json").is_file(),
         },
     )
 
@@ -423,32 +473,7 @@ async def get_map_tab(request: Request):
 async def get_ferry_positions():
     """Return enriched ferry position data as JSON for the map"""
     try:
-        ferry_data = get_vessels_with_delays()
-        result = []
-        for v in ferry_data:
-            data = v.model_dump(by_alias=True)
-            # Add docked_since from DB snapshots when WSDOT Eta is null
-            if v.at_dock and v.eta is None and v.scheduled_departure:
-                docked_since = get_docked_since(
-                    v.vessel_id, v.scheduled_departure.isoformat()
-                )
-                data["DockedSince"] = docked_since.isoformat() if docked_since else None
-            else:
-                data["DockedSince"] = None
-            # Add computed delay fields (not in WSDOT response)
-            if v.delay is not None:
-                delay_minutes = datetime_to_minutes(v.delay)
-                data["DelayMinutes"] = delay_minutes
-                if v.scheduled_departure:
-                    predicted = v.scheduled_departure + timedelta(minutes=delay_minutes)
-                    data["PredictedDeparture"] = predicted.isoformat()
-                else:
-                    data["PredictedDeparture"] = None
-            else:
-                data["DelayMinutes"] = None
-                data["PredictedDeparture"] = None
-            result.append(data)
-        return result
+        return build_ferry_data(get_vessels_with_delays())
     except Exception as e:
         return {"error": str(e)}
 
@@ -501,6 +526,15 @@ async def get_metrics_data_endpoint(days: int = 30):
     return get_metrics_data(days=days)
 
 
+@app.get("/health/ready", status_code=204)
+async def ready():
+    if (
+        _sailings_cache is None
+        or (current_time() - _sailings_cache["cached_at"]).total_seconds() > 120
+    ):
+        raise HTTPException(status_code=503, detail="Sailings cache is not fresh")
+
+
 @app.get("/debug/cache-status")
 async def debug_cache_status():
     """Debug endpoint to check cache status"""
@@ -513,7 +547,10 @@ async def debug_cache_status():
         "last_updated": _sailings_cache["last_updated"],
         "cache_age_seconds": cache_age_seconds,
         "routes_count": len(_sailings_cache["routes"]),
-        "cached_delays": CACHED_DELAYS,
+        "cached_delays": {
+            route: {position: delay for position, (_, _, delay) in entries.items()}
+            for route, entries in CACHED_DELAYS.items()
+        },
     }
 
 

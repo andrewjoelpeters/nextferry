@@ -11,6 +11,7 @@ Agent workflow:
 
 import pytest
 
+from backend.utils import parse_ms_date
 from tests.scenarios import (
     scenario_at_dock_overdue,
     scenario_en_route_delayed,
@@ -81,6 +82,25 @@ class TestAtDockOverdue:
 # ===================================================================
 
 
+def test_spokane_can_reach_bainbridge_before_recorded_docking():
+    scenario = scenario_en_route_delayed()
+    spokane = _find_vessel(scenario["vessels"], "Spokane")
+    bainbridge_departure = parse_ms_date(spokane["ScheduledDeparture"])
+    docked = parse_ms_date(spokane["Eta"])
+    seattle = next(
+        leg
+        for leg in scenario["schedules"][5]["TerminalCombos"]
+        if leg["DepartingTerminalName"] == "Seattle"
+    )
+    last_crossing_arrival = max(
+        parse_ms_date(trip["ArrivingTime"])
+        for trip in seattle["Times"]
+        if trip["VesselID"] == spokane["VesselID"]
+        and parse_ms_date(trip["DepartingTime"]) < bainbridge_departure
+    )
+    assert last_crossing_arrival <= docked < bainbridge_departure
+
+
 @pytest.mark.parametrize("replay_client", [scenario_en_route_delayed()], indirect=True)
 class TestEnRouteDelayed:
     def test_en_route_delay_computed(self, replay_client):
@@ -108,6 +128,32 @@ class TestEnRouteDelayed:
         html = replay_client.get("/next-sailings").text
         assert "Walla Walla" in html
         assert "Spokane" in html
+
+    def test_docked_spokane_has_earlier_bainbridge_assignment(self, replay_client):
+        html = replay_client.get("/next-sailings").text
+        bainbridge = html.split('data-departing="Bainbridge Island">', 1)[1].split(
+            'data-departing="Seattle">', 1
+        )[0]
+        rows = bainbridge.split('data-vessel="')[1:]
+        assert rows[0].startswith('Spokane"')
+        assert "<strong>2:05 PM</strong>" in rows[0]
+        assert rows[1].startswith('Walla Walla"')
+        assert "<strong>Est. 2:30 PM</strong>" in rows[1]
+
+    def test_return_departure_allows_turnaround(self, replay_client):
+        html = replay_client.get("/next-sailings").text
+        assert "Est. 2:30 PM" in html and "10 min late" in html
+        assert "<dt>Departed Seattle</dt><dd>1:15 PM</dd>" in html
+        assert "<dt>Arrives Bainbridge</dt><dd>Est. 2:20 PM</dd>" in html
+        assert "<dt>Departs Bainbridge</dt><dd>Est. 2:30 PM</dd>" in html
+        assert "<dt>Docked Bainbridge</dt><dd>1:45 PM (15m ago)</dd>" in html
+        assert "<dt>Departs Bainbridge</dt><dd>Scheduled 2:05 PM</dd>" in html
+        predictions = replay_client.get("/debug/predictions").json()["70"]["sailings"]
+        returning = next(
+            s for s in predictions if s["departing"] == "Bainbridge Island"
+        )
+        assert returning["delay"] == 10
+        assert returning["trace"]["turnaround_source"] == "p10_floor"
 
     def test_predictions_debug(self, replay_client):
         replay_client.get("/next-sailings")  # trigger computation
@@ -263,3 +309,59 @@ class TestMultiRoute:
             lat, lon = v["Latitude"], v["Longitude"]
             assert 47.0 <= lat <= 49.0, f"{v['VesselName']} lat {lat} out of range"
             assert -123.5 <= lon <= -122.0, f"{v['VesselName']} lon {lon} out of range"
+
+
+@pytest.mark.parametrize("replay_client", [scenario_at_dock_overdue()], indirect=True)
+def test_board_uses_latest_feed_when_collector_count_was_withdrawn(
+    replay_client, tmp_path, monkeypatch
+):
+    import json
+
+    from backend.database import get_connection
+    from backend.drive_on import record_outlook
+    from backend.replay import current_time
+    from backend.wsdot_client import get_vessel_positions
+
+    vessel = get_vessel_positions()[0]
+    observed = int(current_time().timestamp()) - 30
+    row = {
+        "origin": vessel.departing_terminal_id,
+        "destination": vessel.arriving_terminal_id,
+        "vessel": vessel.vessel_name,
+        "scheduled": int(vessel.scheduled_departure.timestamp()),
+        "observed": observed,
+        "departure": int(vessel.scheduled_departure.timestamp()),
+        "remaining": 41,
+        "capacity": 197,
+        "state": "unknown",
+        "version": "recent-slope-v2",
+        "availability": "reported",
+        "fill": None,
+        "points": [[observed, 41]],
+    }
+    with get_connection() as conn:
+        record_outlook(conn, [row])
+    monkeypatch.setenv("NEXTFERRY_LIVE_DIR", str(tmp_path))
+    (tmp_path / "outlook.json").write_text(
+        json.dumps({"now": observed, "interval": 60, "sailings": [row]})
+    )
+    # The scenario's current space feed has withdrawn the count.
+    board = replay_client.get("/next-sailings").text
+    assert "Last report · 41 spaces at" in board
+    assert "41 spaces left" not in board
+
+
+@pytest.mark.parametrize("replay_client", [scenario_at_dock_overdue()], indirect=True)
+def test_map_uses_docking_observation_for_future_eta(replay_client, monkeypatch):
+    from datetime import timedelta
+
+    from backend.replay import current_time
+    from backend.wsdot_client import get_vessel_positions
+
+    vessel = get_vessel_positions()[0]
+    vessel.eta = current_time() + timedelta(minutes=10)
+    docked = current_time() - timedelta(minutes=4)
+    monkeypatch.setattr("backend.main.get_vessels_with_delays", lambda: [vessel])
+    monkeypatch.setattr("backend.live_data.get_docked_since", lambda *_: docked)
+    data = replay_client.get("/ferry-data").json()
+    assert data[0]["DockedSince"] == docked.isoformat()

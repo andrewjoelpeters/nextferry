@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arrival reminder · Next Ferry preview</title>
+<link rel="stylesheet" href="../static/style.css">
+<style>
+  .reminder-inline { border-block-start: 1px solid #d8e3ea; padding-block-start: .75rem; margin-block-start: .75rem; max-width: 34rem; }
+  .reminder-inline label { display:block; font-weight:650; color: var(--ocean-midnight); }
+  .reminder-controls { display:flex; align-items:center; flex-wrap:wrap; gap:.45rem; margin-top:.4rem; }
+  .reminder-controls input { width:3.7rem; min-height:44px; font:inherit; color:var(--ocean-midnight); border:1px solid #b8c9d7; border-radius:6px; background:white; padding:.4rem; text-align:center; }
+  .reminder-inline .sailing-actions { display:flex; flex-wrap:wrap; margin-top:.3rem; }
+  #trip > .sailing-summary { display:grid; grid-template-columns:minmax(max-content,1fr) 44px auto; align-items:baseline; column-gap:.35rem; padding-block:.25rem; }
+  .sailing-summary .trigger { align-self:center; width:44px; height:44px; margin:0; padding:0; border:0; background:transparent; display:flex; flex-direction:column; justify-content:center; gap:1px; }
+  .trigger #lead { font-size:.65rem; line-height:1; white-space:nowrap; }
+  .trigger #lead:empty { display:none; }
+  #details-toggle { width:100%; min-height:44px; font:inherit; background:transparent; border:0; padding:0; cursor:pointer; text-align:start; }
+  #trip .departure-clock { cursor:pointer; }
+  .chevron { width:.48rem; height:.48rem; border:solid #526578; border-width:0 1px 1px 0; transform:rotate(45deg); margin:0 .15rem 0 .4rem; }
+  #details-toggle[aria-expanded="true"] .chevron { transform:rotate(225deg); }
+  #editor { margin:0; max-width:none; padding:.75rem 1rem; background:var(--wave-foam); }
+  .reminder-hint { margin:.25rem 0 0; color:var(--deck-gray); font-size:.75rem; line-height:1.4; }
+  .trigger[data-active] svg { fill:currentColor; }
+  .reminder-controls { margin:0; }
+  .reminder-controls button { min-width:44px; min-height:44px; border:0; background:transparent; color:var(--ocean-deep); cursor:pointer; }
+  .reminder-controls #save { display:grid; place-items:center; margin-inline-start:auto; background:white; border:1px solid #b8c9d7; border-radius:6px; }
+  [hidden] { display:none !important; }
+</style>
+<header class="app-bar"><div class="app-bar-inner"><h1>When's the Next Ferry?</h1><nav class="tab-nav" aria-label="Ferry views"><span class="tab-button" aria-current="page">Sailings</span><span class="tab-button">Map</span></nav></div></header>
+<main id="tab-content"><div class="next-sailings-container"><section class="route-section"><div class="terminals-grid"><div class="terminal-card">
+<div class="route-heading"><h2>Bainbridge <span class="route-destination">→ Seattle</span></h2></div>
+<div class="sailings-list">
+<div class="sailing-item"><div class="sailing-summary"><div class="sailing-row-main"><strong class="time-until-prominent">5m</strong><strong class="departure-clock">2:05 PM</strong></div><span class="vessel-status">Already at the dock</span></div></div>
+<article class="sailing-item" id="trip">
+<div class="sailing-summary">
+<button type="button" class="sailing-row-main" id="details-toggle" aria-expanded="false" aria-controls="timeline" aria-label="Sailing details for Walla Walla">
+<strong class="time-until-prominent">30m</strong><span class="chevron" aria-hidden="true"></span>
+</button>
+<button class="alert-btn trigger" id="edit" aria-controls="editor" aria-expanded="false" aria-label="Set arrival reminder" title="Set arrival reminder"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M10 20a2 2 0 0 0 4 0"/></svg><span id="lead"></span></button>
+<label for="details-toggle" class="departure-clock" data-level="moderate"><strong>Est. 2:30 PM</strong><small>10 min late</small></label>
+</div>
+<form class="reminder-inline" id="editor" hidden>
+<div class="reminder-controls">
+<input id="minutes" type="number" min="1" max="60" value="10" required aria-describedby="reminder-hint" aria-label="Minutes before docking at Bainbridge">
+<label for="minutes">min before docking at Bainbridge</label>
+<button type="submit" id="save" aria-label="Confirm reminder" title="Confirm reminder"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"/></svg></button>
+<button type="button" id="remove" aria-label="Turn off reminder" hidden>Turn off</button>
+</div>
+<p class="reminder-hint" id="reminder-hint">Sends a push notification to this device.</p>
+</form>
+<div class="vessel-live-info" id="timeline" hidden><div class="sailing-detail-heading"><strong>Walla Walla</strong><small>Scheduled departure 2:20 PM</small></div>
+<dl class="leg-timeline"><div class="leg-event observed"><dt>Departed Seattle</dt><dd>1:15 PM</dd></div><div class="leg-event"><dt>Arrives Bainbridge</dt><dd>Est. 2:20 PM</dd></div><div class="leg-event departure-event"><dt>Departs Bainbridge</dt><dd>Est. 2:30 PM</dd></div></dl>
+</div></article>
+<div class="sailing-item"><div class="sailing-summary"><div class="sailing-row-main"><strong class="time-until-prominent">2h 25m</strong><strong class="departure-clock">4:25 PM</strong></div></div></div>
+</div></div></div></section></div></main>
+<script>
+let saved = null;
+const detailsToggle = document.getElementById('details-toggle');
+detailsToggle.onclick = () => {
+  timeline.hidden = !timeline.hidden;
+  detailsToggle.setAttribute('aria-expanded', String(!timeline.hidden));
+};
+function showEditor(open) {
+  editor.hidden = !open;
+  edit.setAttribute('aria-expanded', String(open));
+  lead.textContent = saved ? saved + ' min' : '';
+  edit.toggleAttribute('data-active', Boolean(saved));
+  edit.title = saved ? 'Edit reminder · ' + saved + ' min before docking at Bainbridge' : 'Set arrival reminder';
+  edit.setAttribute('aria-label', edit.title);
+  remove.hidden = !saved;
+  minutes.value = saved || 10;
+  (open ? minutes : edit).focus({preventScroll:true});
+}
+edit.onclick = () => showEditor(editor.hidden);
+editor.onsubmit = event => { event.preventDefault(); saved = minutes.valueAsNumber; showEditor(false); };
+remove.onclick = () => { saved = null; showEditor(false); };
+editor.onkeydown = event => { if (event.key === 'Escape') showEditor(false); };
+</script></html>

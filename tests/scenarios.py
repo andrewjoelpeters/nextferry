@@ -8,18 +8,19 @@ All schedules are timed so tests are deterministic regardless of when
 the test actually executes.
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
-PT = timezone(timedelta(hours=-7))
+PT = ZoneInfo("America/Los_Angeles")
 
-_SEA = {"id": 3, "name": "Seattle", "abbrev": "SEA"}
-_BI = {"id": 7, "name": "Bainbridge Island", "abbrev": "BI"}
+_SEA = {"id": 7, "name": "Seattle", "abbrev": "SEA"}
+_BI = {"id": 3, "name": "Bainbridge Island", "abbrev": "BI"}
 _ED = {"id": 8, "name": "Edmonds", "abbrev": "ED"}
 _KING = {"id": 12, "name": "Kingston", "abbrev": "KING"}
 
 
 def _ms_date(dt: datetime) -> str:
-    return f"/Date({int(dt.timestamp() * 1000)}-0700)/"
+    return f"/Date({int(dt.timestamp() * 1000)}{dt:%z})/"
 
 
 def _make_sailing(
@@ -31,7 +32,9 @@ def _make_sailing(
 ) -> dict:
     return {
         "DepartingTime": _ms_date(dep_time),
-        "ArrivingTime": _ms_date(dep_time + timedelta(minutes=35)),
+        "ArrivingTime": _ms_date(
+            dep_time + timedelta(minutes=35 if route_ids == [5] else 25)
+        ),
         "VesselName": vessel_name,
         "VesselPositionNum": vessel_pos,
         "LoadingRule": 0,
@@ -63,12 +66,24 @@ def _schedule_block(
     ]
 
 
-def _sea_bi_schedule(now: datetime) -> dict:
-    base = now.replace(hour=5, minute=0, second=0, microsecond=0)
-    seattle = _schedule_block(base, 20, 70, "Walla Walla", 1, 70, [5])
-    bainbridge = _schedule_block(
-        base + timedelta(minutes=35), 20, 70, "Spokane", 2, 62, [5]
-    )
+def _sea_bi_schedule(walla_seattle: datetime) -> dict:
+    # Each boat crosses the Sound and returns every 140 minutes. Its next
+    # departure from the opposite shore is 70 minutes after the outbound trip.
+    spokane_bainbridge = walla_seattle.replace(hour=14, minute=5)
+    seattle, bainbridge = [], []
+    for first, name, pos, vessel_id, outbound, returning in [
+        (walla_seattle, "Walla Walla", 1, 70, seattle, bainbridge),
+        (spokane_bainbridge, "Spokane", 2, 62, bainbridge, seattle),
+    ]:
+        start = first - timedelta(minutes=4 * 140)
+        outbound.extend(_schedule_block(start, 9, 140, name, pos, vessel_id, [5]))
+        returning.extend(
+            _schedule_block(
+                start + timedelta(minutes=70), 9, 140, name, pos, vessel_id, [5]
+            )
+        )
+    seattle.sort(key=lambda trip: trip["DepartingTime"])
+    bainbridge.sort(key=lambda trip: trip["DepartingTime"])
     return {
         "ScheduleID": 101,
         "ScheduleName": "Summer 2026",
@@ -103,7 +118,7 @@ def _sea_bi_schedule(now: datetime) -> dict:
 
 
 def _ed_king_schedule(now: datetime) -> dict:
-    base = now.replace(hour=5, minute=30, second=0, microsecond=0)
+    base = now.replace(hour=6, minute=10, second=0, microsecond=0)
     edmonds = _schedule_block(base, 16, 80, "Puyallup", 1, 45, [6])
     kingston = _schedule_block(
         base + timedelta(minutes=40), 16, 80, "Puyallup", 1, 45, [6]
@@ -147,10 +162,10 @@ def _vessel(
     pos: int,
     departing: dict,
     arriving: dict,
-    lat: float,
-    lon: float,
-    speed: float,
-    heading: int,
+    lat: float | None,
+    lon: float | None,
+    speed: float | None,
+    heading: int | None,
     at_dock: bool,
     left_dock: datetime | None,
     eta: datetime | None,
@@ -177,7 +192,6 @@ def _vessel(
         "ScheduledDeparture": (
             _ms_date(scheduled_departure) if scheduled_departure else None
         ),
-        "TimeStamp": _ms_date(_now()),
         "OpRouteAbbrev": [route],
         "VesselPositionNum": pos,
         "SortSeq": pos,
@@ -201,6 +215,8 @@ def _scenario(
     now: datetime | None = None,
 ) -> dict:
     t = now or _now()
+    for vessel in vessels:
+        vessel["TimeStamp"] = _ms_date(t)
     return {
         "captured_at": t.isoformat(),
         "vessels": vessels,
@@ -254,11 +270,11 @@ def scenario_at_dock_overdue():
                 True,
                 None,
                 now - timedelta(minutes=10),
-                now.replace(hour=14, minute=55),
+                now.replace(hour=14, minute=5),
                 "sea-bi",
             ),
         ],
-        schedules={5: _sea_bi_schedule(now)},
+        schedules={5: _sea_bi_schedule(sched)},
     )
 
 
@@ -271,12 +287,14 @@ def scenario_en_route_delayed():
     """Vessel en route Seattle→Bainbridge with a 5-minute delay.
 
     LeftDock(13:15) - ScheduledDeparture(13:10) = 5 min delay.
-    Flat-propagated to all future sailings.
+    Spokane departs Bainbridge at 14:05. Walla Walla arrives at 14:20,
+    the scheduled time of its own return sailing.
     """
     now = _now()
     sched = now.replace(hour=13, minute=10)
     left = sched + timedelta(minutes=5)  # 13:15
     eta = now + timedelta(minutes=20)  # 14:20
+    spokane_departure = now.replace(hour=14, minute=5)
     return _scenario(
         vessels=[
             _vessel(
@@ -308,11 +326,11 @@ def scenario_en_route_delayed():
                 True,
                 None,
                 now - timedelta(minutes=15),
-                now.replace(hour=14, minute=55),
+                spokane_departure,
                 "sea-bi",
             ),
         ],
-        schedules={5: _sea_bi_schedule(now)},
+        schedules={5: _sea_bi_schedule(sched)},
     )
 
 
@@ -353,20 +371,20 @@ def scenario_just_departed():
                 62,
                 "Spokane",
                 2,
-                _BI,
                 _SEA,
-                47.6228,
-                -122.5095,
-                0.0,
-                90,
-                True,
-                None,
-                now - timedelta(minutes=20),
-                now.replace(hour=14, minute=55),
+                _BI,
+                47.61,
+                -122.42,
+                14.0,
+                280,
+                False,
+                now.replace(hour=12, minute=55),
+                now.replace(hour=13, minute=30),
+                now.replace(hour=12, minute=55),
                 "sea-bi",
             ),
         ],
-        schedules={5: _sea_bi_schedule(now)},
+        schedules={5: _sea_bi_schedule(sched)},
         now=now,
     )
 
@@ -414,11 +432,11 @@ def scenario_null_fields():
                 True,
                 None,
                 now - timedelta(minutes=10),
-                now.replace(hour=14, minute=55),
+                now.replace(hour=14, minute=5),
                 "sea-bi",
             ),
         ],
-        schedules={5: _sea_bi_schedule(now)},
+        schedules={5: _sea_bi_schedule(now.replace(hour=13, minute=10))},
     )
 
 
@@ -444,7 +462,7 @@ def scenario_normal_ops():
                 270,
                 True,
                 None,
-                now - timedelta(minutes=55),
+                now - timedelta(minutes=10),
                 now.replace(hour=14, minute=20),
                 "sea-bi",
             ),
@@ -461,11 +479,11 @@ def scenario_normal_ops():
                 True,
                 None,
                 now - timedelta(minutes=10),
-                now.replace(hour=14, minute=55),
+                now.replace(hour=14, minute=5),
                 "sea-bi",
             ),
         ],
-        schedules={5: _sea_bi_schedule(now)},
+        schedules={5: _sea_bi_schedule(now.replace(hour=14, minute=20))},
     )
 
 
@@ -491,7 +509,7 @@ def scenario_multi_route():
                 270,
                 True,
                 None,
-                now - timedelta(minutes=55),
+                now - timedelta(minutes=10),
                 now.replace(hour=14, minute=20),
                 "sea-bi",
             ),
@@ -508,7 +526,7 @@ def scenario_multi_route():
                 True,
                 None,
                 now - timedelta(minutes=10),
-                now.replace(hour=14, minute=55),
+                now.replace(hour=14, minute=5),
                 "sea-bi",
             ),
             _vessel(
@@ -524,12 +542,190 @@ def scenario_multi_route():
                 True,
                 None,
                 now - timedelta(minutes=5),
-                now.replace(hour=14, minute=30),
+                now.replace(hour=14, minute=10),
                 "ed-king",
             ),
         ],
         schedules={
-            5: _sea_bi_schedule(now),
+            5: _sea_bi_schedule(now.replace(hour=14, minute=20)),
             6: _ed_king_schedule(now),
         },
     )
+
+
+def scenario_wenatchee_late_night():
+    """Reconstruct the Nov 28 22:49 snapshot with its published evening trip assignments.
+
+    Only the vessel's six relevant departures are included. The schedule feed's
+    arrival clocks, exact GPS position, speed and heading were not preserved.
+    """
+    now = datetime(2026, 11, 28, 22, 49, tzinfo=PT)
+    midnight = (now + timedelta(days=1)).replace(hour=0, minute=0)
+    scheduled = now.replace(hour=21, minute=45)
+    schedule = _sea_bi_schedule(scheduled)
+    schedule["ScheduleName"] = "November 28 evening reconstruction"
+    seattle, bainbridge = schedule["TerminalCombos"]
+    for direction, departures in [
+        (
+            seattle,
+            [scheduled, now.replace(hour=23, minute=15), midnight.replace(minute=45)],
+        ),
+        (
+            bainbridge,
+            [now.replace(minute=30), midnight, midnight.replace(hour=1, minute=25)],
+        ),
+    ]:
+        direction["Times"] = []
+        for dep in departures:
+            trip = _make_sailing(dep, "Wenatchee", 1, 37, [5])
+            trip["ArrivingTime"] = None
+            direction["Times"].append(trip)
+    vessel = _vessel(
+        37,
+        "Wenatchee",
+        1,
+        _SEA,
+        _BI,
+        None,
+        None,
+        None,
+        None,
+        False,
+        now.replace(minute=19, second=45),
+        now.replace(minute=52),
+        scheduled,
+        "sea-bi",
+    )
+    raw = _scenario([vessel], {5: schedule}, now=now)
+    raw["sailing_space"] = [
+        {
+            "TerminalID": _BI["id"],
+            "TerminalName": _BI["name"],
+            "DepartingSpaces": [
+                {
+                    "Departure": _ms_date(dep),
+                    "IsCancelled": False,
+                    "VesselID": 37,
+                    "VesselName": "Wenatchee",
+                    "MaxSpaceCount": 197,
+                    "SpaceForArrivalTerminals": [
+                        {
+                            "TerminalID": _SEA["id"],
+                            "TerminalName": _SEA["name"],
+                            "ReservableSpaceCount": 0,
+                            "DriveUpSpaceCount": count,
+                            "MaxSpaceCount": 197,
+                        }
+                    ],
+                }
+                for dep, count in [
+                    (midnight, 188),
+                    (midnight.replace(hour=1, minute=25), 197),
+                ]
+            ],
+        }
+    ]
+    raw["space_history"] = [
+        {
+            "origin": _BI["id"],
+            "destination": _SEA["id"],
+            "scheduled": int(dep.timestamp()),
+            "vessel": "Wenatchee",
+            "observed": int(seen.timestamp()),
+            "remaining": count,
+            "capacity": 197,
+        }
+        # Published 22:22 snapshot and subsequent reports for each departure.
+        # The 22:34 and 22:40 archive readings are at minute precision.
+        for dep, seen, count in [
+            (now.replace(minute=30), now.replace(minute=22, second=1), 177),
+            (now.replace(minute=30), now.replace(minute=32, second=30), 160),
+            (midnight, now.replace(minute=22, second=1), 197),
+            (midnight, now.replace(minute=34), 197),
+            (midnight, now.replace(minute=40), 194),
+        ]
+    ]
+    return raw
+
+
+def scenario_schedule_reset(cancelled_count=3):
+    """The terminal cancels slots while a two-hour-old assignment lingers."""
+    now = _now()
+    departures = [
+        now + timedelta(minutes=offset) for offset in (-120, 10, 55, 100, 145, 190)
+    ]
+    ships = [
+        ("Walla Walla", 1, 70),
+        ("Spokane", 2, 62),
+        ("Walla Walla", 1, 70),
+        ("Spokane", 2, 62),
+        ("Walla Walla", 1, 70),
+        ("Spokane", 2, 62),
+    ]
+    trips = list(zip(departures, ships, strict=True))
+    raw = _scenario([], now=now)
+    raw["vessels"] = [
+        dict(
+            _vessel(
+                70,
+                "Walla Walla",
+                1,
+                _SEA,
+                _BI,
+                None,
+                None,
+                None,
+                None,
+                True,
+                None,
+                now - timedelta(minutes=125),
+                departures[0],
+                "sea-bi",
+            ),
+            TimeStamp=_ms_date(now),
+        ),
+    ]
+    raw["schedules"] = {
+        "5": {
+            "TerminalCombos": [
+                {
+                    "DepartingTerminalID": _SEA["id"],
+                    "DepartingTerminalName": _SEA["name"],
+                    "ArrivingTerminalID": _BI["id"],
+                    "ArrivingTerminalName": _BI["name"],
+                    "SailingNotes": "",
+                    "Times": [
+                        _make_sailing(stamp, name, position, vessel_id, [5])
+                        for stamp, (name, position, vessel_id) in trips
+                    ],
+                }
+            ],
+        }
+    }
+    raw["sailing_space"] = [
+        {
+            "TerminalID": _SEA["id"],
+            "TerminalName": _SEA["name"],
+            "DepartingSpaces": [
+                {
+                    "Departure": _ms_date(stamp),
+                    "IsCancelled": index < cancelled_count,
+                    "VesselID": vessel_id,
+                    "VesselName": name,
+                    "MaxSpaceCount": 144,
+                    "SpaceForArrivalTerminals": [
+                        {
+                            "TerminalID": _BI["id"],
+                            "TerminalName": _BI["name"],
+                            "DriveUpSpaceCount": 22,
+                            "ReservableSpaceCount": 0,
+                            "MaxSpaceCount": 144,
+                        }
+                    ],
+                }
+                for index, (stamp, (name, _, vessel_id)) in enumerate(trips)
+            ],
+        }
+    ]
+
+    return raw

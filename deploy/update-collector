@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Installed root-owned and run as the existing collector account.
+set -euo pipefail
+[[ $# == 1 && $1 =~ ^[0-9a-f]{40}$ ]]
+sha=$1
+cd "$HOME/nextferry"
+export PATH="$HOME/.local/bin:$PATH"
+exec 9>"$HOME/.nextferry-release.lock"
+flock -w 120 9
+git diff --quiet HEAD --
+git fetch origin +refs/heads/main:refs/remotes/origin/main
+git merge-base --is-ancestor "$sha" refs/remotes/origin/main
+previous=$(git rev-parse HEAD)
+# The existing unit uses this checkout's .venv and external collector-data.
+# Resolve the tool before stopping the running process.
+command -v uv >/dev/null
+activate() {
+  git switch --detach "$1" &&
+    uv sync --locked &&
+    sudo -n systemctl start nextferry-collector.service &&
+    systemctl is-active --quiet nextferry-collector.service
+}
+sudo -n systemctl stop nextferry-collector.service
+if ! activate "$sha"; then
+  echo "Activation failed; restoring $previous" >&2
+  activate "$previous"
+  exit 1
+fi

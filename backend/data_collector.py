@@ -11,29 +11,37 @@ from .database import (
     insert_sailing_space_batch,
     insert_vessel_snapshots_batch,
 )
-from .serializers import FlatSailingSpace, SailingSpace, Vessel
+from .sailing_space import reported_count, space_reports
+from .serializers import FlatSailingSpace, Vessel
 from .wsdot_client import get_sailing_space, get_vessel_positions
 
 logger = logging.getLogger(__name__)
 
 
-def flatten_sailing_space(sailing_space: SailingSpace):
-    return [
-        FlatSailingSpace(
-            departing_terminal_id=sailing_space.terminal_id,
-            departing_terminal_name=sailing_space.terminal_name,
-            departure_time=space.departure,
-            vessel_name=space.vessel_name,
-            vessel_id=space.vessel_id,
-            arriving_terminal_id=arrival.terminal_id,
-            arriving_terminal_name=arrival.terminal_name,
-            max_space_count=arrival.max_space_count,
-            drive_up_space_count=arrival.drive_up_space_count,
-            reservable_space_count=arrival.reservable_space_count,
+def flatten_sailing_space(terminals):
+    flattened = []
+    for report in space_reports(terminals).values():
+        if not report:
+            continue
+        sailing_space, space, arrival = report
+        count = reported_count(space, arrival)
+        if count is None:
+            continue
+        flattened.append(
+            FlatSailingSpace(
+                departing_terminal_id=sailing_space.terminal_id,
+                departing_terminal_name=sailing_space.terminal_name,
+                departure_time=space.departure,
+                vessel_name=space.vessel_name,
+                vessel_id=space.vessel_id,
+                arriving_terminal_id=arrival.terminal_id,
+                arriving_terminal_name=arrival.terminal_name,
+                max_space_count=arrival.max_space_count,
+                drive_up_space_count=count,
+                reservable_space_count=arrival.reservable_space_count,
+            )
         )
-        for space in sailing_space.departing_spaces
-        for arrival in space.space_for_arrival_terminals
-    ]
+    return flattened
 
 
 def next_two_departures_per_route(
@@ -53,9 +61,10 @@ def next_two_departures_per_route(
     return result
 
 
-def store_vessels_to_db(vessels: list[Vessel]):
+def store_vessels_to_db(vessels: list[Vessel], *, received_at: datetime | None = None):
     """Insert vessel positions into SQLite for historical accumulation."""
     collected_at = datetime.now(ZoneInfo("America/Los_Angeles")).isoformat()
+    position_received_at = received_at.isoformat() if received_at else collected_at
     batch = []
     for v in vessels:
         route_abbrev = v.route_name[0] if v.route_name else None
@@ -79,6 +88,8 @@ def store_vessels_to_db(vessels: list[Vessel]):
                 v.eta.isoformat() if v.eta else None,
                 v.scheduled_departure.isoformat() if v.scheduled_departure else None,
                 v.vessel_position_num,
+                v.timestamp.isoformat() if v.timestamp else None,
+                position_received_at,
             )
         )
     insert_vessel_snapshots_batch(batch)
@@ -122,11 +133,7 @@ async def collect_data():
 
             logger.info("Fetching sailing space data")
             sailing_spaces = get_sailing_space()
-            flattened = [
-                flat
-                for space in sailing_spaces
-                for flat in flatten_sailing_space(space)
-            ]
+            flattened = flatten_sailing_space(sailing_spaces)
             filtered = next_two_departures_per_route(flattened)
             store_sailing_space_to_db(filtered)
 

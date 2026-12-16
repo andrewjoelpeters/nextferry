@@ -34,6 +34,76 @@ def init_db():
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(
             """
+            CREATE TABLE IF NOT EXISTS drive_on_replays (
+                artifact TEXT, observed INTEGER, payload BLOB NOT NULL,
+                PRIMARY KEY(artifact, observed)
+            ) WITHOUT ROWID;
+
+            CREATE TABLE IF NOT EXISTS shadow_collection (
+                observed INTEGER PRIMARY KEY,
+                generated REAL NOT NULL,
+                source TEXT NOT NULL,
+                fill_status TEXT NOT NULL
+            ) WITHOUT ROWID;
+
+            CREATE TABLE IF NOT EXISTS dock_arrival_shadow (
+                observed INTEGER PRIMARY KEY,
+                generated REAL NOT NULL,
+                fleet_received REAL NOT NULL,
+                payload TEXT NOT NULL
+            ) WITHOUT ROWID;
+
+            CREATE TABLE IF NOT EXISTS dock_dwell_shadow (
+                origin INTEGER, destination INTEGER, scheduled INTEGER, vessel TEXT,
+                observed INTEGER, departure INTEGER, candidate INTEGER, version TEXT,
+                PRIMARY KEY(origin,destination,scheduled,vessel,observed)
+            ) WITHOUT ROWID;
+
+            CREATE TABLE IF NOT EXISTS inbound_dwell_shadow (
+                origin INTEGER, destination INTEGER, scheduled INTEGER, vessel TEXT,
+                observed INTEGER, candidate INTEGER, version TEXT NOT NULL,
+                PRIMARY KEY(origin,destination,scheduled,vessel,observed)
+            ) WITHOUT ROWID;
+
+            CREATE TABLE IF NOT EXISTS outlook_clocks (
+                observed INTEGER PRIMARY KEY,
+                generated REAL NOT NULL,
+                space_received REAL
+            ) WITHOUT ROWID;
+
+            CREATE TABLE IF NOT EXISTS delay_fill_shadow (
+                observed INTEGER NOT NULL,
+                origin INTEGER NOT NULL, destination INTEGER NOT NULL,
+                scheduled INTEGER NOT NULL, vessel TEXT NOT NULL, version TEXT NOT NULL,
+                generated REAL NOT NULL,
+                space_received REAL NOT NULL, fleet_received REAL NOT NULL,
+                forecast_state TEXT NOT NULL, widened_state TEXT NOT NULL,
+                calendar REAL NOT NULL, space_trend REAL NOT NULL, vessel_risk REAL NOT NULL,
+                phase TEXT NOT NULL, additional_minutes REAL, inputs TEXT NOT NULL,
+                PRIMARY KEY(observed,origin,destination,scheduled,vessel,version)
+            ) WITHOUT ROWID;
+
+            CREATE TABLE IF NOT EXISTS stale_assignment_shadow (
+                observed INTEGER NOT NULL, origin INTEGER NOT NULL,
+                destination INTEGER NOT NULL, scheduled INTEGER NOT NULL,
+                vessel TEXT NOT NULL, version TEXT NOT NULL,
+                generated REAL NOT NULL, fleet_received REAL NOT NULL,
+                position_reported REAL NOT NULL, reverse_dock REAL NOT NULL,
+                reverse_underway REAL NOT NULL, reverse_dock_received REAL NOT NULL,
+                reverse_underway_received REAL NOT NULL, reverse_scheduled REAL NOT NULL,
+                reverse_left_dock REAL NOT NULL,
+                PRIMARY KEY(observed,origin,destination,scheduled,vessel,version)
+            ) WITHOUT ROWID;
+
+            CREATE TABLE IF NOT EXISTS drive_on_history (
+                origin INTEGER, destination INTEGER, scheduled INTEGER, vessel TEXT,
+                observed INTEGER, departure INTEGER, remaining INTEGER, capacity INTEGER,
+                state TEXT, fill INTEGER, version TEXT, availability TEXT,
+                PRIMARY KEY(origin,destination,scheduled,vessel,observed)
+            ) WITHOUT ROWID;
+
+            CREATE INDEX IF NOT EXISTS idx_drive_on_scheduled ON drive_on_history(scheduled);
+
             CREATE TABLE IF NOT EXISTS vessel_snapshots (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 collected_at TEXT NOT NULL,
@@ -54,8 +124,26 @@ def init_db():
                 eta TEXT,
                 scheduled_departure TEXT,
                 vessel_position_num INTEGER,
+                position_reported_at TEXT,
+                position_received_at TEXT,
                 UNIQUE(collected_at, vessel_id)
             );
+
+            CREATE TABLE IF NOT EXISTS departure_positions (
+                poll_minute INTEGER NOT NULL,
+                vessel_id INTEGER NOT NULL,
+                received_at REAL NOT NULL,
+                ambiguous INTEGER NOT NULL,
+                reported_at REAL,
+                origin INTEGER,
+                destination INTEGER,
+                scheduled REAL,
+                left_dock REAL,
+                at_dock INTEGER,
+                latitude REAL,
+                longitude REAL,
+                PRIMARY KEY(poll_minute, vessel_id)
+            ) WITHOUT ROWID;
 
             CREATE TABLE IF NOT EXISTS sailing_events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -90,6 +178,17 @@ def init_db():
 
             CREATE INDEX IF NOT EXISTS idx_snapshots_vessel_time
                 ON vessel_snapshots(vessel_id, collected_at);
+            CREATE INDEX IF NOT EXISTS idx_inbound_dwell_receipt
+                ON vessel_snapshots(vessel_id, unixepoch(collected_at) DESC)
+                WHERE in_service=1 AND at_dock=0;
+            CREATE INDEX IF NOT EXISTS idx_snapshot_docking
+                ON vessel_snapshots(vessel_id, scheduled_departure, collected_at)
+                WHERE at_dock = 1;
+            CREATE TABLE IF NOT EXISTS sailing_event_progress (
+                singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+                last_snapshot_id INTEGER NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_sailing_events_scheduled
                 ON sailing_events(scheduled_departure);
             CREATE INDEX IF NOT EXISTS idx_sailing_events_route
@@ -118,6 +217,15 @@ def init_db():
                 ON page_views(visitor_hash, timestamp);
             """
         )
+        # Hold the write lock across the schema check so two startups can migrate
+        # a collector database safely.
+        conn.execute("BEGIN IMMEDIATE")
+        columns = {
+            row[1] for row in conn.execute("PRAGMA table_info(vessel_snapshots)")
+        }
+        for column in ("position_reported_at", "position_received_at"):
+            if column not in columns:
+                conn.execute(f"ALTER TABLE vessel_snapshots ADD COLUMN {column} TEXT")
         conn.commit()
         logger.info(f"Database initialized at {get_db_path()}")
     finally:
@@ -185,7 +293,7 @@ def insert_vessel_snapshot(
 
 
 def insert_vessel_snapshots_batch(snapshots: list):
-    """Insert multiple vessel snapshots in one transaction."""
+    """Insert snapshots, with null clocks for legacy 18-column tuples."""
     conn = get_connection()
     try:
         conn.executemany(
@@ -196,10 +304,11 @@ def insert_vessel_snapshots_batch(snapshots: list):
                 arriving_terminal_id, arriving_terminal_name,
                 latitude, longitude, speed, heading,
                 in_service, at_dock, left_dock, eta,
-                scheduled_departure, vessel_position_num
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                scheduled_departure, vessel_position_num, position_reported_at,
+                position_received_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            snapshots,
+            ((*row, None, None) if len(row) == 18 else row for row in snapshots),
         )
         conn.commit()
         logger.info(f"Inserted {conn.total_changes} vessel snapshots")
@@ -236,6 +345,16 @@ def extract_sailing_events():
     """
     conn = get_connection()
     try:
+        # Capture a consistent batch. A failed run rolls back both the events
+        # and the cursor, including the initial backfill of existing databases.
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT last_snapshot_id FROM sailing_event_progress WHERE singleton=1"
+        ).fetchone()
+        previous = row[0] if row else 0
+        latest = conn.execute("SELECT MAX(id) FROM vessel_snapshots").fetchone()[0]
+        if latest is None or latest == previous:
+            return
         conn.execute(
             """
             INSERT OR IGNORE INTO sailing_events (
@@ -256,15 +375,22 @@ def extract_sailing_events():
                 CAST(strftime('%w', scheduled_departure) AS INTEGER) AS day_of_week,
                 CAST(strftime('%H', scheduled_departure) AS INTEGER) AS hour_of_day
             FROM vessel_snapshots
-            WHERE left_dock IS NOT NULL
+            WHERE id > ? AND id <= ?
+              AND at_dock = 0
+              AND julianday(left_dock) <= julianday(collected_at)
+              AND left_dock IS NOT NULL
               AND scheduled_departure IS NOT NULL
               AND left_dock != ''
               AND scheduled_departure != ''
             GROUP BY vessel_id, scheduled_departure
             HAVING MAX(collected_at)
-            """
+            """,
+            (previous, latest),
         )
         inserted = conn.total_changes
+        conn.execute(
+            "INSERT OR REPLACE INTO sailing_event_progress VALUES(1, ?)", (latest,)
+        )
         conn.commit()
         if inserted > 0:
             logger.info(f"Extracted {inserted} new sailing events")
@@ -428,34 +554,75 @@ def get_docked_since(vessel_id: int, scheduled_departure: str) -> datetime | Non
 
 
 def get_departed_sailing_space(
-    departing_terminal_id: int, departure_time: str
-) -> dict | None:
-    """Get the last known space snapshot for a departed sailing.
-
-    Returns the most recent snapshot before the sailing departed,
-    giving us the actual car count on board.
-    """
+    departing_terminal_id,
+    departure_time,
+    *,
+    arriving_terminal_id,
+    vessel_name,
+    actual_departure=None,
+):
+    """Last trustworthy report for this exact sailing, through observed departure."""
     conn = get_connection()
     try:
-        row = conn.execute(
+        scheduled = datetime.fromisoformat(departure_time)
+        cutoff = int((actual_departure or scheduled).timestamp())
+        # Read backward until we find a count or evidence that the boat was replaced.
+        history = conn.execute(
             """
-            SELECT
-                max_space_count,
-                drive_up_space_count
-            FROM sailing_space_snapshots
-            WHERE departing_terminal_id = ?
-              AND departure_time = ?
-              AND collected_at <= ?
-              AND max_space_count > 0
-            ORDER BY collected_at DESC
-            LIMIT 1
+            SELECT observed, remaining, capacity, vessel, availability, state
+            FROM drive_on_history WHERE origin=? AND destination=? AND scheduled=? AND observed<=?
+            ORDER BY observed DESC, vessel=?
             """,
-            (departing_terminal_id, departure_time, departure_time),
-        ).fetchone()
-        if row:
+            (
+                departing_terminal_id,
+                arriving_terminal_id,
+                int(scheduled.timestamp()),
+                cutoff,
+                vessel_name,
+            ),
+        )
+        published = False
+        for observed, remaining, total, name, availability, state in history:
+            published = True
+            if (
+                name != vessel_name
+                or availability in ("ambiguous", "reassigned")
+                or state == "cancelled"
+            ):
+                return None
+            if remaining is not None and total and 0 <= remaining <= total:
+                return {
+                    "max_space_count": total,
+                    "drive_up_space_count": remaining,
+                    "observed": observed,
+                }
+        if published:
+            return None
+        # Before outlook recording was introduced, only raw timestamped reports exist.
+        reports = conn.execute(
+            """
+            SELECT unixepoch(collected_at), vessel_name, vessel_id, drive_up_space_count, max_space_count
+            FROM sailing_space_snapshots
+            WHERE departing_terminal_id=? AND departure_time=? AND arriving_terminal_id=?
+              AND unixepoch(collected_at)<=?
+            ORDER BY julianday(collected_at) DESC
+            """,
+            (departing_terminal_id, departure_time, arriving_terminal_id, cutoff),
+        )
+        latest = None
+        for row in reports:
+            if latest and row[0] != latest[0]:
+                break
+            if row[1] != vessel_name or not row[4] or not 0 <= row[3] <= row[4]:
+                return None
+            if latest and tuple(row) != tuple(latest):
+                return None
+            latest = row
+        if latest:
             return {
-                "max_space_count": row["max_space_count"],
-                "drive_up_space_count": row["drive_up_space_count"],
+                "max_space_count": latest[4],
+                "drive_up_space_count": latest[3],
+                "observed": latest[0],
             }
         return None
     finally:

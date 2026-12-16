@@ -22,6 +22,7 @@ from sklearn.ensemble import (
 )
 
 from .database import get_connection
+from .drive_on import outcome
 
 logger = logging.getLogger(__name__)
 
@@ -72,16 +73,28 @@ class FillRiskPredictor:
                     departing_terminal_id,
                     arriving_terminal_id,
                     departing_terminal_name,
+                    vessel_name,
                     departure_time,
                     collected_at,
                     drive_up_space_count,
                     max_space_count
                 FROM sailing_space_snapshots
                 WHERE departure_time IS NOT NULL
-                  AND departure_time != ''
+                  AND departure_time != '' AND drive_up_space_count BETWEEN 0 AND max_space_count AND max_space_count > 0
                 ORDER BY departing_terminal_id, departure_time, collected_at
                 """
             ).fetchall()
+            departures = {
+                (
+                    r["departing_terminal_id"],
+                    r["arriving_terminal_id"],
+                    r["departure_time"],
+                    r["vessel_name"],
+                ): datetime.fromisoformat(r["actual_departure"]).timestamp()
+                for r in conn.execute(
+                    "SELECT departing_terminal_id, arriving_terminal_id, scheduled_departure AS departure_time, vessel_name, actual_departure FROM sailing_events WHERE actual_departure IS NOT NULL"
+                )
+            }
         finally:
             conn.close()
 
@@ -92,7 +105,12 @@ class FillRiskPredictor:
         # Group by sailing identity
         sailings = {}
         for row in rows:
-            key = (row["departing_terminal_id"], row["departure_time"])
+            key = (
+                row["departing_terminal_id"],
+                row["arriving_terminal_id"],
+                row["departure_time"],
+                row["vessel_name"],
+            )
             if key not in sailings:
                 sailings[key] = {
                     "departing_terminal_id": row["departing_terminal_id"],
@@ -130,20 +148,23 @@ class FillRiskPredictor:
                 sailing["arriving_terminal_id"],
             )
 
-            # Check if this sailing ever hit 0 spaces
-            did_fill = 0
-            fill_minutes_before = None
-            for snap in sailing["snapshots"]:
-                if snap["drive_up_space_count"] == 0:
-                    try:
-                        snap_time = datetime.fromisoformat(snap["collected_at"])
-                        minutes_before = (dep_time - snap_time).total_seconds() / 60
-                        if minutes_before > 0:  # only count pre-departure fills
-                            did_fill = 1
-                            fill_minutes_before = minutes_before
-                            break  # first time it hit 0
-                    except (ValueError, TypeError):
-                        continue
+            samples = [
+                (
+                    datetime.fromisoformat(item["collected_at"]).timestamp(),
+                    item["drive_up_space_count"],
+                )
+                for item in sailing["snapshots"]
+            ]
+            did_fill, first_zero = outcome(
+                samples, samples[0][0] - 1, departures.get(_key)
+            )
+            if did_fill is None:
+                continue
+            fill_minutes_before = (
+                (dep_time.timestamp() - first_zero) / 60
+                if first_zero is not None
+                else None
+            )
 
             training_rows.append(
                 {
@@ -158,6 +179,8 @@ class FillRiskPredictor:
                 }
             )
 
+        if len(training_rows) < MINIMUM_FILL_SAILINGS:
+            return None
         df = pd.DataFrame(training_rows)
         logger.info(
             f"Built fill risk training data: {len(df)} sailings, "
@@ -303,7 +326,7 @@ class FillRiskPredictor:
                 fills_minutes_before = max(
                     0, round(self.regressor.predict(features)[0])
                 )
-                label = f"Often full ~{fills_minutes_before}m early"
+                label = f"Often full about {fills_minutes_before} min before departure"
             else:
                 label = "Often fills up"
         elif fill_prob >= 0.3:

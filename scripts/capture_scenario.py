@@ -11,6 +11,7 @@ Usage:
 import argparse
 import json
 import os
+import time
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -19,6 +20,7 @@ import requests
 from dotenv import load_dotenv
 
 from backend.config import ROUTES
+from scripts.check_publication_timing import fetch, fetch_json
 
 load_dotenv()
 
@@ -78,11 +80,66 @@ def capture():
     return scenario, now
 
 
+def capture_window(polls, every, board_url=None):
+    if not API_KEY:
+        raise SystemExit("WSDOT_API_KEY not set — add it to .env")
+    params = {"apiaccesscode": API_KEY}
+    yield {
+        "schedule_receipts": {
+            str(route): fetch_json(
+                f"{BASE}/schedule/rest/scheduletoday/{route}/false",
+                expected=dict,
+                params=params,
+            )
+            for route in ROUTE_IDS
+        }
+    }
+    for index in range(polls):
+        started = time.monotonic()
+        row = {}
+        if board_url:
+            row = dict(
+                source=board_url,
+                outlook=fetch(board_url, "outlook"),
+                fleet=fetch_json(f"{board_url}/ferry-data", expected=list),
+            )
+        row["vessels_wsf"] = fetch_json(
+            f"{BASE}/vessels/rest/vessellocations", expected=list, params=params
+        )
+        row["terminal_space"] = fetch_json(
+            f"{BASE}/terminals/rest/terminalsailingspace", expected=list, params=params
+        )
+        yield row
+        if index + 1 < polls:
+            time.sleep(max(0, started + every - time.monotonic()))
+
+
 def main():
     parser = argparse.ArgumentParser(description="Capture WSDOT API snapshot")
     parser.add_argument("--name", help="Scenario name (default: timestamp)")
+    parser.add_argument("--polls", type=int, help="Emit clocked WSF receipts as NDJSON")
+    parser.add_argument(
+        "--every", type=int, default=30, help="Seconds between clocked polls"
+    )
+    parser.add_argument(
+        "--board-url",
+        help="Also read the public outlook and fleet on each clocked poll",
+    )
     args = parser.parse_args()
-
+    if args.polls is not None:
+        if args.name or args.polls < 1 or args.every < 15:
+            parser.error(
+                "Clocked capture requires positive polls, at least 15 seconds, and no --name"
+            )
+        for row in capture_window(
+            args.polls,
+            args.every,
+            args.board_url.rstrip("/") if args.board_url else None,
+        ):
+            print(json.dumps(row, separators=(",", ":")), flush=True)
+        return
+    if args.board_url:
+        parser.error("--board-url requires --polls")
     scenario, now = capture()
 
     filename = f"{args.name}.json" if args.name else now.strftime("%Y-%m-%dT%H_%M.json")

@@ -1,8 +1,9 @@
 from datetime import datetime, timedelta
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, computed_field, field_validator
+from pydantic import BaseModel, Field, PrivateAttr, computed_field, field_validator
 
+from .replay import PT
 from .sailing_id import make_sailing_id
 from .utils import parse_ms_date
 
@@ -11,6 +12,7 @@ from .utils import parse_ms_date
 class Vessel(BaseModel):
     vessel_id: int = Field(alias="VesselID")
     vessel_name: str = Field(alias="VesselName")
+    _unique_fleet_identity: bool | None = PrivateAttr(default=None)
     # Mmsi: Optional[int]
 
     departing_terminal_id: int | None = Field(alias="DepartingTerminalID")
@@ -64,7 +66,7 @@ class Vessel(BaseModel):
 
 class RawDeparture(BaseModel):
     scheduled_departure: datetime | None = Field(alias="DepartingTime")
-    # arriving_time: Optional[datetime] = Field(alias="ArrivingTime")
+    scheduled_arrival: datetime | None = Field(None, alias="ArrivingTime")
     vessel_name: str = Field(alias="VesselName")
     vessel_position_num: int = Field(alias="VesselPositionNum")
     # Routes: List[int]
@@ -77,6 +79,19 @@ class RawDeparture(BaseModel):
     @classmethod
     def parse_datetime(cls, value):
         return parse_ms_date(value)
+
+    @field_validator("scheduled_arrival", mode="wrap")
+    @classmethod
+    def parse_optional_arrival(cls, value, handler):
+        try:
+            arrival = handler(parse_ms_date(value) if isinstance(value, str) else value)
+            return (
+                arrival.astimezone(PT)
+                if arrival and arrival.utcoffset() is not None
+                else None
+            )
+        except (ValueError, OverflowError, OSError):
+            return None
 
 
 class RawDirectionalSchedule(BaseModel):
@@ -112,8 +127,8 @@ class ArrivalTerminal(BaseModel):
     # display_reservable_space: bool = Field(alias="DisplayReservableSpace")
     reservable_space_count: int | None = Field(alias="ReservableSpaceCount")
     # reservable_space_hex_color: Optional[str] = Field(alias="ReservableSpaceHexColor")
-    # display_drive_up_space: bool = Field(alias="DisplayDriveUpSpace")
-    drive_up_space_count: int = Field(alias="DriveUpSpaceCount")
+    display_drive_up_space: bool = Field(default=True, alias="DisplayDriveUpSpace")
+    drive_up_space_count: int | None = Field(default=None, alias="DriveUpSpaceCount")
     # drive_up_space_hex_color: str = Field(alias="DriveUpSpaceHexColor")
     max_space_count: int = Field(alias="MaxSpaceCount")
     # arrival_terminal_ids: List[int] = Field(alias="ArrivalTerminalIDs")
@@ -154,6 +169,12 @@ def _fmt(dt: datetime) -> str:
     return dt.strftime("%I:%M %p").lstrip("0")
 
 
+class PositionEtaShadow(BaseModel):
+    reported_at: datetime
+    arrival: datetime
+    departure: datetime
+
+
 class EtaBoundedTrace(BaseModel):
     """Trace for delays predicted via ETA + turnaround bounds."""
 
@@ -164,14 +185,16 @@ class EtaBoundedTrace(BaseModel):
     """ETA at the destination terminal."""
     arrival_source: Literal["wsdot_eta", "estimated_crossing"]
     """Whether the arrival time is an official WSDOT ETA or our own crossing estimate."""
+    rejected_wsdot_eta: datetime | None = None
+    position_eta_shadow: PositionEtaShadow | None = None
     arriving_terminal_name: str
     """Name of the terminal where the vessel arrives before the predicted departure."""
     turnaround_minutes: float
     """Turnaround constant used, in minutes."""
     turnaround_source: str
-    """Which turnaround bound was applied: 'p10_floor' or 'p75_ceiling'."""
+    """The active bound (p10/p75) or observed delay when neither bound applies."""
     predicted_departure: datetime
-    """Computed estimated departure time: predicted_arrival + turnaround."""
+    """The estimated departure, including any whole-minute rounding."""
     delay_minutes: int
     """Final predicted delay in whole minutes."""
 
@@ -179,12 +202,14 @@ class EtaBoundedTrace(BaseModel):
     @property
     def explanation(self) -> str:
         """Human-readable description of this prediction step."""
-        est_label = " (est.)" if self.arrival_source == "estimated_crossing" else ""
+        arrival_source = " (WSDOT)" if self.arrival_source == "wsdot_eta" else ""
+        if self.rejected_wsdot_eta is not None:
+            arrival_source = " (crossing estimate)"
         delay_label = f" (+{self.delay_minutes} min)" if self.delay_minutes > 0 else ""
         return (
-            f"Expected to arrive {self.arriving_terminal_name} "
-            f"~{_fmt(self.predicted_arrival)}{est_label}; "
-            f"expected departure {_fmt(self.predicted_departure)}{delay_label}"
+            f"Arrives {self.arriving_terminal_name} · Est. "
+            f"{_fmt(self.predicted_arrival)}{arrival_source}. "
+            f"Departs · Est. {_fmt(self.predicted_departure)}{delay_label}"
         )
 
 
@@ -217,7 +242,9 @@ class FlatPropagationTrace(BaseModel):
             delay_label = (
                 f" (+{self.delay_minutes} min)" if self.delay_minutes > 0 else ""
             )
-            return f"{verb}; expected departure {_fmt(self.predicted_departure)}{delay_label}"
+            return (
+                f"{verb}. Departs · Est. {_fmt(self.predicted_departure)}{delay_label}"
+            )
         return verb
 
 
@@ -240,7 +267,7 @@ class RePropagatedTrace(BaseModel):
             f"{self.delay_minutes} min delay" if self.delay_minutes > 0 else "On time"
         )
         if self.predicted_departure:
-            return f"{delay_label}; expected departure {_fmt(self.predicted_departure)}"
+            return f"{delay_label}. Departs · Est. {_fmt(self.predicted_departure)}"
         return f"{delay_label} (propagated)"
 
 
@@ -253,6 +280,7 @@ PredictionTrace = Annotated[
 
 class RouteSailing(BaseModel):
     scheduled_departure: datetime | None
+    scheduled_arrival: datetime | None = None
     delay_in_minutes: int | None = None
     vessel_name: str
     vessel_position_num: int
@@ -260,6 +288,7 @@ class RouteSailing(BaseModel):
     # Structured prediction metadata explaining how delay_in_minutes was derived
     prediction_trace: PredictionTrace | None = None
     # Live vessel state for the current/next sailing
+    live_vessel_id: int | None = None
     vessel_at_dock: bool | None = None
     vessel_left_dock: datetime | None = None
     vessel_eta: datetime | None = None
@@ -270,6 +299,7 @@ class RouteSailing(BaseModel):
     # Inbound vessel info (preceding sailing heading toward this departure terminal)
     inbound_vessel_name: str | None = None
     inbound_vessel_at_dock: bool | None = None
+    inbound_vessel_docked_at: datetime | None = None
     inbound_vessel_left_dock: datetime | None = None
     inbound_vessel_eta: datetime | None = None
     inbound_vessel_from_terminal: str | None = None
@@ -298,32 +328,7 @@ class DirectionalSailing(RouteSailing):
         )
 
     def to_route_sailing(self) -> RouteSailing:
-        return RouteSailing(
-            **self.model_dump(
-                include={
-                    "scheduled_departure",
-                    "delay_in_minutes",
-                    "vessel_name",
-                    "vessel_position_num",
-                    "departed",
-                    "prediction_trace",
-                    "vessel_at_dock",
-                    "vessel_left_dock",
-                    "vessel_eta",
-                    "vessel_delay_minutes",
-                    "vessel_docked_since",
-                    "inbound_vessel_name",
-                    "inbound_vessel_at_dock",
-                    "inbound_vessel_left_dock",
-                    "inbound_vessel_eta",
-                    "inbound_vessel_from_terminal",
-                    "inbound_vessel_scheduled_departure",
-                    "inbound_vessel_delay_minutes",
-                    "inbound_prediction_trace",
-                    "wsdot_note",
-                }
-            )
-        )
+        return RouteSailing(**self.model_dump(include=set(RouteSailing.model_fields)))
 
 
 class DirectionalSchedule(BaseModel):

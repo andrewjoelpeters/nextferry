@@ -372,7 +372,11 @@ def test_inbound_docked_events_use_card_departure_instead_of_trace_minimum(
     ][0]
     assert row["estimated_departure"] == own
     assert row["events"] == [
-        {"label": "Docked Bainbridge Island", "time": "1:45 PM", "kind": "observed"},
+        {
+            "label": "Docked Bainbridge Island",
+            "time": "1:45 PM (15m ago)",
+            "kind": "observed",
+        },
         {
             "label": "Departs Bainbridge Island",
             "time": f"{prefix} {outbound}",
@@ -529,3 +533,65 @@ def test_board_countdown_uses_elapsed_time_across_pacific_clock_change(
         "sailings"
     ][0]
     assert card["time_until"] == "26m"
+
+
+class TestDockedDurationNote:
+    """Docked-for-X note + long-dock flag on the event-timeline display."""
+
+    def _inbound_sailing(self, docked_minutes_ago, expected_dwell):
+        now = datetime.now(PT)
+        sailing = _make_sailing(60)
+        sailing.inbound_vessel_name = "Wenatchee"
+        sailing.inbound_vessel_at_dock = True
+        sailing.inbound_vessel_from_terminal = "Bainbridge Island"
+        sailing.inbound_vessel_scheduled_departure = now + timedelta(minutes=5)
+        sailing.inbound_vessel_docked_at = now - timedelta(minutes=docked_minutes_ago)
+        sailing.inbound_vessel_expected_dwell_minutes = expected_dwell
+        return sailing
+
+    def test_inbound_long_dock_flagged_in_event(self):
+        """Docked 32m vs typical turn ~16m (sea-bi median) -> flag in Docked event."""
+        sailing = self._inbound_sailing(32, 16)
+        row = process_routes_for_display([_make_route([sailing])])[0]["schedules"][0][
+            "sailings"
+        ][0]
+        docked_event = next(e for e in row["events"] if e["label"].startswith("Docked"))
+        assert "32m" in docked_event["time"] or "31m" in docked_event["time"]
+        assert "longer than a typical turn" in docked_event["time"]
+        assert "~16m" in docked_event["time"]
+
+    def test_inbound_typical_dock_not_flagged(self):
+        sailing = self._inbound_sailing(12, 21)
+        row = process_routes_for_display([_make_route([sailing])])[0]["schedules"][0][
+            "sailings"
+        ][0]
+        docked_event = next(e for e in row["events"] if e["label"].startswith("Docked"))
+        assert "longer than a typical turn" not in docked_event["time"]
+
+    def test_own_sailing_overdue_by_dwell(self):
+        """Docked 35m vs typical 16m flags overdue even though delay tracks elapsed."""
+        from backend.display_processing import _format_vessel_status
+
+        now = datetime.now(PT)
+        sailing = _make_sailing(-15, delay=15)
+        sailing.vessel_at_dock = True
+        sailing.vessel_eta = now - timedelta(minutes=35)
+        sailing.vessel_expected_dwell_minutes = 16
+
+        result = _format_vessel_status(sailing)
+        assert result["overdue"] is True
+        assert result["minutes_overdue"] in (18, 19, 20)
+        assert result["expected_dwell_minutes"] == 16
+
+    def test_own_sailing_legacy_overdue_without_expected_dwell(self):
+        from backend.display_processing import _format_vessel_status
+
+        now = datetime.now(PT)
+        sailing = _make_sailing(-30, delay=5)
+        sailing.vessel_at_dock = True
+        sailing.vessel_eta = now - timedelta(minutes=40)
+        sailing.vessel_expected_dwell_minutes = None
+
+        result = _format_vessel_status(sailing)
+        assert result["overdue"] is True
+        assert result["minutes_overdue"] >= 10

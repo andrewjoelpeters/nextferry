@@ -26,6 +26,7 @@ from .database import (
 )
 from .display_processing import process_routes_for_display
 from .drive_on import build_outlook
+from .dwell_predictor import dwell_predictor
 from .fill_predictor import fill_predictor
 from .live_data import build_ferry_data
 from .metrics import track_request
@@ -88,7 +89,7 @@ async def update_sailings_cache():
 
 
 async def retrain_fill_model_daily():
-    """Background task to load/train fill risk model, then retrain daily at 2 AM Pacific."""
+    """Background task to load/train fill risk + dwell models, then retrain daily at 2 AM Pacific."""
     logger.info("Attempting to load saved fill risk model...")
     fill_predictor.load()
 
@@ -104,6 +105,21 @@ async def retrain_fill_model_daily():
                 logger.info("Fill risk training skipped (insufficient data)")
         except Exception as e:
             logger.error(f"Initial fill risk training failed: {e}")
+
+    logger.info("Attempting to load saved dwell model...")
+    dwell_predictor.load()
+    if not dwell_predictor.is_trained:
+        logger.info("No dwell model found, attempting background train...")
+        try:
+            if dwell_predictor.train():
+                dwell_predictor.save()
+                logger.info(
+                    f"Initial dwell model trained on {dwell_predictor.training_data_size} sailings"
+                )
+            else:
+                logger.info("Dwell training skipped (insufficient data)")
+        except Exception as e:
+            logger.error(f"Initial dwell training failed: {e}")
 
     while True:
         try:
@@ -123,6 +139,11 @@ async def retrain_fill_model_daily():
                 fill_predictor.save()
                 logger.info(
                     f"Fill risk model retrained on {fill_predictor.training_data_size} sailings"
+                )
+            if dwell_predictor.train():
+                dwell_predictor.save()
+                logger.info(
+                    f"Dwell model retrained on {dwell_predictor.training_data_size} sailings"
                 )
 
         except asyncio.CancelledError:
@@ -155,7 +176,7 @@ async def lifespan(app: FastAPI):
         logger.info("Starting data collector background tasks")
         tasks.append(asyncio.create_task(collect_data()))
 
-        logger.info("Starting fill model retraining task")
+        logger.info("Starting fill + dwell model retraining task")
         tasks.append(asyncio.create_task(retrain_fill_model_daily()))
     else:
         logger.info("Replay mode: skipping data collector and model retraining")
@@ -567,6 +588,15 @@ async def debug_model_status():
             ),
             "training_data_size": fill_predictor.training_data_size,
             "fill_rate": fill_predictor.fill_rate,
+        },
+        "dwell_model": {
+            "is_trained": dwell_predictor.is_trained,
+            "last_trained": (
+                dwell_predictor.last_trained.isoformat()
+                if dwell_predictor.last_trained
+                else None
+            ),
+            "training_data_size": dwell_predictor.training_data_size,
         },
         "database": {
             "snapshot_count": get_snapshot_count(),

@@ -595,3 +595,40 @@ class TestDockedDurationNote:
         result = _format_vessel_status(sailing)
         assert result["overdue"] is True
         assert result["minutes_overdue"] >= 10
+
+    def test_confidence_range_line_shown_when_present(self):
+        """Optional band: inbound low/high renders a typical-range suffix on the
+        Docked event; headline expected departure stays a single time."""
+        now = datetime.now(PT)
+        sailing = _make_sailing(60)
+        sailing.inbound_vessel_name = "Wenatchee"
+        sailing.inbound_vessel_at_dock = True
+        sailing.inbound_vessel_from_terminal = "Bainbridge Island"
+        sailing.inbound_vessel_scheduled_departure = now - timedelta(minutes=15)
+        sailing.inbound_vessel_docked_at = now - timedelta(minutes=10)
+        sailing.inbound_vessel_expected_dwell_minutes = 16
+        sailing.inbound_departure_confidence_low = now + timedelta(minutes=2)
+        sailing.inbound_departure_confidence_high = now + timedelta(minutes=18)
+
+        row = process_routes_for_display([_make_route([sailing])])[0]["schedules"][0][
+            "sailings"
+        ][0]
+        docked_event = next(e for e in row["events"] if e["label"].startswith("Docked"))
+        assert "typical range" in docked_event["time"]
+        assert "earliest" in docked_event["time"] and "latest" in docked_event["time"]
+
+    def test_no_confidence_range_line_when_absent(self):
+        now = datetime.now(PT)
+        sailing = _make_sailing(60)
+        sailing.inbound_vessel_name = "Wenatchee"
+        sailing.inbound_vessel_at_dock = True
+        sailing.inbound_vessel_from_terminal = "Bainbridge Island"
+        sailing.inbound_vessel_scheduled_departure = now - timedelta(minutes=15)
+        sailing.inbound_vessel_docked_at = now - timedelta(minutes=10)
+        sailing.inbound_vessel_expected_dwell_minutes = 16
+        # confidence bounds left as None (default)
+
+        row = process_routes_for_display([_make_route([sailing])])[0]["schedules"][0][
+            "sailings"
+        ][0]
+        assert all("typical range" not in e["time"] for e in row["events"])

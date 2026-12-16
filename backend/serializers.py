@@ -298,6 +298,10 @@ class RouteSailing(BaseModel):
     )
     vessel_expected_dwell_minutes: int | None = None
     """Median dock dwell (min) for this route; used to flag unusually long dock stays."""
+    departure_confidence_low: datetime | None = None
+    """Earliest plausible departure (p10 dwell). Optional detail only."""
+    departure_confidence_high: datetime | None = None
+    """Latest plausible departure (p90 dwell). Optional detail only."""
     # Inbound vessel info (preceding sailing heading toward this departure terminal)
     inbound_vessel_name: str | None = None
     inbound_vessel_at_dock: bool | None = None
@@ -308,6 +312,10 @@ class RouteSailing(BaseModel):
     inbound_vessel_scheduled_departure: datetime | None = None
     inbound_vessel_delay_minutes: int | None = None
     inbound_vessel_expected_dwell_minutes: int | None = None
+    inbound_departure_confidence_low: datetime | None = None
+    """Earliest plausible departure of the inbound vessel's current sailing (p10 dwell)."""
+    inbound_departure_confidence_high: datetime | None = None
+    """Latest plausible departure of the inbound vessel's current sailing (p90 dwell)."""
     # Structured prediction for the inbound vessel's arrival at this terminal
     inbound_prediction_trace: PredictionTrace | None = None
     # WSDOT ETA note: when ETA predicts earlier departure than flat propagation

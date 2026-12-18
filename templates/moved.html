@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#00643c">
+    <title>Next Ferry has moved</title>
+    <style>
+        body { font-family: system-ui, sans-serif; margin: 0; background: #e8f5e9; color: #14342a; }
+        main { max-width: 560px; margin: 0 auto; padding: 32px 20px 48px; }
+        h1 { font-size: 1.5rem; margin: 0 0 8px; }
+        a.open { display: block; text-align: center; background: #00643c; color: #fff;
+                 font-size: 1.1rem; font-weight: 600; text-decoration: none;
+                 padding: 14px 20px; border-radius: 10px; margin: 20px 0 8px; }
+        .url { text-align: center; color: #4a6b5d; font-size: .9rem; word-break: break-all; }
+        ol { line-height: 1.55; padding-left: 1.3em; }
+        section { background: #fff; border-radius: 10px; padding: 4px 16px 12px; margin: 14px 0; }
+        section.recommended { outline: 3px solid #00643c; }
+        section h2 { font-size: 1.05rem; margin: 14px 0 6px; }
+        li { margin: 6px 0; }
+    </style>
+</head>
+<body>
+<main>
+    <h1>⛴️ Next Ferry has moved</h1>
+    <p>This old address is being retired. The app now lives at its new home &mdash;
+       please finish the move below so you keep getting live sailings and arrival alerts.</p>
+
+    <a class="open" href="{{ new_url }}">Open Next Ferry at its new home</a>
+    <p class="url">{{ new_url }}</p>
+
+    <ol>
+        <li>Tap the button above to open Next Ferry at the new address.</li>
+        <li>Add it to your home screen so it opens like an app:</li>
+    </ol>
+
+    <section id="ios-steps">
+        <h2>iPhone (Safari)</h2>
+        <ol>
+            <li>Tap the <strong>Share</strong> button.</li>
+            <li>Tap <strong>Add to Home Screen</strong>, then <strong>Add</strong>.</li>
+        </ol>
+    </section>
+
+    <section id="android-steps">
+        <h2>Android (Chrome)</h2>
+        <ol>
+            <li>Tap the <strong>⋮ menu</strong>.</li>
+            <li>Tap <strong>Install app</strong> (or <strong>Add to Home screen</strong>).</li>
+        </ol>
+    </section>
+
+    <ol start="3">
+        <li>Delete the old Next Ferry icon from your home screen.</li>
+    </ol>
+
+    <script>
+        // Highlight the install steps for this device; both stay visible otherwise.
+        const ua = navigator.userAgent;
+        const ios = /iPhone|iPad|iPod/.test(ua) ||
+            (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+        const android = /Android/.test(ua);
+        if (ios) document.getElementById('ios-steps').classList.add('recommended');
+        if (android) document.getElementById('android-steps').classList.add('recommended');
+    </script>
+</main>
+</body>
+</html>

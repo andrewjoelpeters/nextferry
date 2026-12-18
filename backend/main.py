@@ -5,14 +5,14 @@ import json
 import logging
 import os
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Form, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -412,8 +412,42 @@ def collector_output():
     return Path(os.getenv("NEXTFERRY_LIVE_DIR", "live"))
 
 
+# Grace period for the move to the Cloudflare-hosted origin. Set
+# NEXTFERRY_MOVED_TO (new origin URL) on the old Railway deployment only;
+# when unset, page routes serve the app as before. Until the grace date,
+# page routes show a "moved" interstitial asking users to re-install the
+# PWA and re-enable alerts on the new origin (installed PWAs and push
+# subscriptions are origin-bound and cannot migrate). After it, page
+# routes redirect straight to the new origin. API, fragment, debug and
+# health routes are unaffected either way.
+MOVED_GRACE_UNTIL_DEFAULT = "2027-03-12"
+
+
+def moved_response(request: Request):
+    new_origin = os.getenv("NEXTFERRY_MOVED_TO", "").rstrip("/")
+    if not new_origin:
+        return None
+    new_url = new_origin + request.url.path
+    if request.url.query:
+        new_url += f"?{request.url.query}"
+    try:
+        until = date.fromisoformat(
+            os.getenv("NEXTFERRY_MOVED_UNTIL", MOVED_GRACE_UNTIL_DEFAULT)
+        )
+    except ValueError:
+        until = date.fromisoformat(MOVED_GRACE_UNTIL_DEFAULT)
+    if date.today() > until:
+        return RedirectResponse(new_url, status_code=301)
+    return templates.TemplateResponse(
+        "moved.html", {"request": request, "new_url": new_url}
+    )
+
+
 @app.get("/drive-on", response_class=HTMLResponse)
 async def drive_on_page(request: Request):
+    moved = moved_response(request)
+    if moved is not None:
+        return moved
     return templates.TemplateResponse(
         "index.html",
         {"request": request, "view": "timetable", "drive_on_enabled": True},
@@ -422,6 +456,9 @@ async def drive_on_page(request: Request):
 
 @app.get("/map", response_class=HTMLResponse)
 async def map_page(request: Request):
+    moved = moved_response(request)
+    if moved is not None:
+        return moved
     return templates.TemplateResponse(
         "index.html",
         {
@@ -447,6 +484,9 @@ async def drive_on_data(artifact: str):
 @app.get("/", response_class=HTMLResponse)
 async def home(request: Request):
     """Serve the main page"""
+    moved = moved_response(request)
+    if moved is not None:
+        return moved
     return templates.TemplateResponse(
         "index.html",
         {
